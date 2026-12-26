@@ -1,0 +1,8 @@
+# A 1 V step rings on an open line: bounce diagram, voltage and current over time
+new
+theme dark
+example line small
+set transient_clock.t 5.25
+set probe 0.65
+set shown_delays 10
+picture line-ringing.png 1000x740 1.6 --replace

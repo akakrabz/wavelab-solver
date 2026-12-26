@@ -1,0 +1,8 @@
+# E and H of a wave that fades in a slightly lossy material
+new
+theme dark
+example media imperfect
+set view 3-d
+set show.reference off
+set clock.t 0.15
+picture wave-lossy.png 1000x660 1.6 --replace

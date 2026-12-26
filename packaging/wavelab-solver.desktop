@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Wavelab Solver
+GenericName=Field and Circuit Simulator
+Comment=Simulate and explore waves, lines, antennas and fields
+Exec=wavelab-solver %f
+Icon=wavelab-solver
+Terminal=false
+Categories=Science;Electronics;
+Keywords=RF;Smith chart;transmission line;antenna;electromagnetics;S-parameters;
+MimeType=application/x-wavelab+toml;

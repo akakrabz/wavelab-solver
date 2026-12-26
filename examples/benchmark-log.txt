@@ -1,0 +1,25 @@
+# Time this computer and keep the result in a text file.
+#
+#   wavelab-solver --run examples/benchmark-log.txt
+#
+# Writes benchmark.txt into the folder that `folder` shows, over an older one.
+# Close other programs first: whatever else runs takes part of the processor.
+
+system
+usage
+
+# drawing, each tab for one second
+tab line
+performance 1
+tab antenna
+performance 1
+tab field
+performance 1
+
+# the field solver, on the processor only
+benchmark quick cpu
+
+# With an NVIDIA card, run `benchmark setup` once and take the # off the next line.
+# benchmark quick
+
+log benchmark.txt --replace

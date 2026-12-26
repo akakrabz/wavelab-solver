@@ -1,0 +1,19 @@
+# Coarse and fine agree far away
+# See: a microphone 12 mm beside a can on a 40 mm board at 20 kHz, solved twice. With 992 unknowns it hears +8.6 dB straight up and a deepest dip of −5.4 dB; with 1,915, on the screen, the same to a tenth of a dB.
+# Try: `set acoustics.detail coarse`, then `solve`: the curves do not visibly move.
+new
+theme dark
+tab acoustics
+example acoustics 3
+part remove c1
+set acoustics.detail coarse
+set acoustics.board.width 40mm
+set acoustics.board.depth 40mm
+set acoustics.m1.x 0
+part add can c1 12mm 0
+set acoustics.frequency 20kHz
+solve
+set acoustics.view pattern
+report
+set acoustics.detail fine
+solve

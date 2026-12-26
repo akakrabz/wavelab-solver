@@ -1,0 +1,24 @@
+# How deep does a radio wave get into seawater? Skin depth from 10 kHz to 100 GHz.
+#
+#   wavelab-solver --run examples/skin-depth.txt | grep -e -- -e regime -e "δ = "
+#
+# A good conductor has δ = 1 / sqrt(pi f mu sigma): 100 times the frequency, a tenth of
+# the depth. Once σ/ωε is far below 1, the depth no longer depends on the frequency.
+# The model keeps σ = 4 S/m and εr = 81. Real water absorbs much more above a few GHz.
+new
+example media seawater, 10 kHz
+print -- 10 kHz: metres deep, which is why submarines are called at such low frequencies
+report
+print -- 1 MHz: a tenth of that
+set frequency 1MHz
+report
+print -- 1 GHz: σ/ωε is near 1, and neither shortcut formula fits
+set frequency 1GHz
+report
+print -- 100 GHz: hardly deeper or shallower than at 1 GHz
+set frequency 100GHz
+report
+print -- 10 kHz into copper instead: 0.66 mm
+example media copper
+set frequency 10kHz
+report

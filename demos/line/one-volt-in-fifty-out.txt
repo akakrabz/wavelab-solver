@@ -1,0 +1,12 @@
+# One volt in, fifty volts out
+# See: An open λ/4 line looks like a short to this 1 Ω generator, so 1 A flows in, and at the open end it has become 1 A × 50 Ω = 50 V. This is resonance, the way a Tesla coil gets its sparks, with a gain of Z₀ / Rg.
+# Try: `set length_wl 0.24` is 4 % off resonance, and only 15.2 V are left.
+new
+theme dark
+tab line
+set generator_r 1
+set load open
+set length_wl 0.25
+set show.impedance off
+set probe 0.5
+set clock.t 0.32

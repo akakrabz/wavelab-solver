@@ -1,0 +1,8 @@
+# 64 ultrasonic transducers steer a beam along a raster scan; the small lobes beside it are grating lobes
+new
+theme dark
+example ultrasound raster
+set ultrasound.clock.playing off
+set ultrasound.clock.t 0
+set look.no_captions on
+picture raster-scan.png 900x750 1.7778 --replace

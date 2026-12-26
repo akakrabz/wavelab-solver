@@ -1,0 +1,25 @@
+# How a cell tower looks down
+# See: eight dipoles on a mast, 0.8 λ apart, with a phase step of 40°. The beam points 8° below the horizon on every side at once, 8° wide, and D stays at 12.8.
+# Try: `set field.phase_deg 0` and `set field.tilt_deg 8`: a mast that leans looks down on the right, and up on the left.
+new
+theme dark
+tab field
+set linked off
+set axis collinear
+set elements 8
+set spacing_wl 0.8
+set phase_deg 40
+set look.no_captions on
+set show.arrows off
+set show.gizmo off
+set slice.times_r on
+set slice.detail high
+set slice.weak_fades off
+set slice.opacity 1
+set show.box off
+set box_half_wl 9
+set camera.projection perspective
+set camera.yaw_deg -78
+set camera.pitch_deg 11
+set camera.distance_wl 29.5
+set camera.target_wl [0, 0, -0.8]

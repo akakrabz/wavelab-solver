@@ -1,0 +1,25 @@
+# Huygens: points make a flat front
+# See: 32 point sources in phase, λ/4 apart. Each sends circles; together they send straight crests as wide as the row, and circles only from its two ends.
+# Try: `set field.elements 1`: a single point, and nothing but circles.
+new
+theme dark
+tab field
+set linked off
+set look.no_captions on
+set show.arrows off
+set show.gizmo off
+set show.box off
+set show.floor off
+set slice.detail high
+set slice.weak_fades off
+set slice.opacity 1
+set slice.times_r off
+set element isotropic
+set elements 32
+set spacing_wl 0.25
+set box_half_wl 8
+set slice.plane x-y
+set camera.yaw_deg -62
+set camera.pitch_deg 42
+set camera.distance_wl 21
+set camera.target_wl [0.5, 0, -0.5]

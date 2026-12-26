@@ -1,0 +1,11 @@
+# 1.25 λ: most gain straight ahead
+# See: Make a dipole longer and its flat ring gets stronger, up to about 1.25 λ: 5.16 dBi, 3.0 dB more than the half-wave dipole. The price is a pair of small lobes, 10.3 dB down at 31° from the wire.
+# Try: `set length_wl 1.5` goes too far: the small lobes take over, the best direction jumps to 43° from the wire and the gain falls to 3.5 dBi.
+new
+theme dark
+tab antenna
+set element dipole
+set length_wl 1.25
+set frequency 300MHz
+set view cuts
+set elevation_cursor_deg 31.1

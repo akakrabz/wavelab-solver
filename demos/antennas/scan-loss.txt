@@ -1,0 +1,14 @@
+# Asked for 30°, got 35.6°
+# See: Eight dipoles end to end, steered to 30° from the wire. A dipole sends little that way and pulls the sum toward 90°, so the beam lands at 35.6°, although the array factor below has its peak at 30° (yellow).
+# Try: `set element isotropic` takes the pattern of the element away, and the beam stands at 30.0°.
+new
+theme dark
+tab antenna
+set element dipole
+set axis collinear
+set elements 8
+set spacing_wl 0.5
+set steer_deg 30
+set view cuts
+set elevation_cursor_deg 30
+set show.sketch off

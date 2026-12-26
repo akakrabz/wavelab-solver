@@ -1,0 +1,27 @@
+# Antiphase: power leaves along the row
+# See: two dipoles λ/2 apart, one the negative of the other. On the plane midway between them their waves cancel, the dark line; along the row the half-wave path puts them in step. D = 2.80.
+# Try: `set field.spacing_wl 0.125`: this is the W8JK of the radio amateurs. The waves nearly cancel everywhere, and still D rises to 3.93.
+new
+theme dark
+tab field
+set linked off
+set look.no_captions on
+set show.arrows off
+set show.gizmo off
+set show.box off
+set show.floor off
+set slice.detail high
+set slice.weak_fades off
+set slice.opacity 1
+set slice.times_r on
+set elements 2
+set spacing_wl 0.5
+set phase_deg 180
+set box_half_wl 4
+set slice.plane x-y
+set flow.on on
+set flow.packets 3000
+set camera.yaw_deg -58
+set camera.pitch_deg 42
+set camera.distance_wl 12
+set camera.target_wl [0.4, 0.2, -0.3]

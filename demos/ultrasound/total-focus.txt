@@ -1,0 +1,20 @@
+# One focus is not enough
+# See: a 3 MHz sector scan whose sending beam is focused at 15 mm. The points near that depth are sharp; the deeper ones grow whiskers, and the last is 2.2 mm wide.
+# Try: `set ultrasound.imaging.method total-focus`: each element sends once and the computer focuses on every point. The whiskers vanish, the last point is 1.6 mm wide.
+new
+theme dark
+tab ultrasound
+set medium.name soft-tissue
+set array.layout line
+set array.elements 64
+set array.frequency 3MHz
+set array.pitch 0.25mm
+set array.diameter 0.22mm
+set view imaging
+set imaging.scene phantom
+set imaging.method sector
+set imaging.send_focus 15mm
+set imaging.snr_db no-noise
+set imaging.half_angle_deg 30
+set imaging.chosen_point 4
+set imaging.map_only on

@@ -1,0 +1,16 @@
+# Why a sensor is blind up close
+# See: a transducer with Q = 20 goes on ringing after its burst, as long as sound needs for 21 cm and back. The echo of the rod at 10 cm lies on top of that ringing.
+# Try: `set ultrasound.time.q 5`: now it is quiet after 6.5 cm, and the echo stands alone.
+new
+theme dark
+tab ultrasound
+set array.layout line
+set array.elements 1
+set array.pitch 10mm
+set array.diameter 10mm
+set drive.target [0, 0, 0.1]
+set view time-domain
+set time.signal transducer
+set time.q 20
+set time.obstacle cylinder
+set clock.t 5

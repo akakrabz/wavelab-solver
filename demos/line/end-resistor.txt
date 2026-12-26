@@ -1,0 +1,16 @@
+# End resistor: clean everywhere, but 51 mA
+# See: A driver of 15 Ω with 50 Ω at the end of the line: one edge, no echo, and every gate along the line sees it clean. The price is a level of only 2.54 V, and 50.8 mA for as long as the output is high.
+# Try: `set transient_load_r 100` needs only 28.7 mA, but the edge overshoots to 3.38 V before it settles at 2.87 V.
+new
+theme dark
+tab line
+set mode transient
+set show.current off
+set generator_voltage 3.3
+set transient_generator_r 15
+set transient_load_r 50
+set transient_length 150mm
+set velocity_factor 0.5
+set shown_delays 4
+set probe 0.5
+set transient_clock.t 0.75

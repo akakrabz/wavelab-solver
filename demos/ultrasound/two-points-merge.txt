@@ -1,0 +1,18 @@
+# Two points, just not resolved
+# See: bat16 looks at two points 52 mm apart, half a metre away. That is 0.8 λR/D, less than the beam is wide, and they melt into one spot.
+# Try: `set ultrasound.imaging.pair_gap 1.2`: at 78 mm a valley opens between them, and one can count to two.
+new
+theme dark
+tab ultrasound
+set array.layout line
+set array.elements 16
+set array.pitch 4.29mm
+set array.diameter 2.6mm
+set view imaging
+set imaging.scene pair
+set imaging.pair across
+set imaging.pair_gap 0.8
+set imaging.range 0.75
+set imaging.half_angle_deg 40
+set imaging.range_db 25
+set imaging.map_only on

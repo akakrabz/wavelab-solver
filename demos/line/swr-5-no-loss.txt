@@ -1,0 +1,13 @@
+# SWR 5, and all the power arrives
+# See: 10 Ω on a 50 Ω line is SWR 5, and 44 % of the forward power comes back. But 3λ/4 of line turn 10 Ω into the 250 Ω of this generator, the returned wave goes out again, and 100 % arrive: a high SWR alone loses nothing.
+# Try: `set loss_db 1` brings the loss: 58.6 % arrive, where a matched line with 1 dB would bring 79.4 %.
+new
+theme dark
+tab line
+set generator_r 250
+set load_r 10
+set load_x 0
+set length_wl 0.75
+set show.impedance off
+set probe 0.333
+set clock.t 0.1

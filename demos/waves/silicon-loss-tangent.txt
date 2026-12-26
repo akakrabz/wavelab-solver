@@ -1,0 +1,10 @@
+# Silicon at 15 GHz: metal or insulator?
+# See: Neither: in silicon of 10 Ω·cm the conduction current equals the displacement current at 15.4 GHz, σ/ωε = 1. Every material looks like this at that point: H 22.5° behind E and 22.6 dB lost per wavelength.
+# Try: `set frequency 1GHz` makes it nearly a metal, σ/ωε = 15, and `set frequency 100GHz` a dielectric, 0.15.
+new
+theme dark
+tab media
+set frequency 15.36GHz
+set medium.eps_r 11.7
+set medium.conductivity 10
+set window_wl 1.5

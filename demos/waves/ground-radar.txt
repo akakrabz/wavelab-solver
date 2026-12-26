@@ -1,0 +1,14 @@
+# Ground radar: a pulse 1.15 m down
+# See: A 400 MHz burst in damp soil (εr = 9) runs at c/3, 10 ns per metre, and has 49 % of its height left after 1.15 m; dashed is the same burst without loss. An echo from there has the same way home.
+# Try: `set medium.conductivity 0.1` makes it wet clay: δ falls from 1.6 m to 16 cm, 53 dB per metre each way, and the radar is blind.
+new
+theme dark
+tab media
+set signal pulse
+set frequency 400MHz
+set medium.eps_r 9
+set medium.conductivity 0.01
+set window_wl 12
+set pulse_cycles 2
+set show.h off
+set clock.t 8

@@ -1,4 +1,4 @@
-# Open GPU field and circuit solver: build plan
+# Wavelab Solver: build plan
 
 24 December 2026
 
@@ -8,15 +8,18 @@ Build one Linux app that ships as a single AppImage: a Rust window with a comman
 
 Start with the app shell, then lines and eye diagrams, then Palace. Each step gives you something you can use.
 
+**Where it stands on 24 December 2026:** phase 1, the app shell, is done. Phases 2 to 6 are not started: there is no line solver, no eye diagram and no Palace in the app yet. This plan was written before phase 1 was built. Where the result differs, a line marked *Since then* says so, and [phase 1](#phase-1-done) has the list.
+
 Small pilots shaped the plan:
 
 - **Palace’s method saves a lot of memory.** For the same board-shaped problem, factoring everything takes 16 GB. Factoring only the coarse level, as Palace does, takes 1.4 GB.
+- **Your card helps a little today and could help a lot.** On the direct solver, the RTX 3060 is 1.8 times as fast as your CPU in double precision, which is what Palace uses. In single precision it is 5.5 times as fast.
 - **Monte Carlo alone cannot finish an eye diagram.** Reaching an error rate of 1e-12 would take about 13 hours per board. A statistical method took 0.35 seconds, so Monte Carlo is better used to vary the board.
 - **The AppImage works for the window.** Wavelab, packed the same way, became one 5.8 MB file that starts.
 
-Not tested yet: Palace inside an AppImage, and any cuDSS run on your graphics card.
+Not tested yet: Palace itself, on the CPU or the GPU, and Palace inside an AppImage.
 
-Three choices are yours: the licence, whether lines or 3D fields come first, and when to measure your card. They are at the end.
+Three choices are still yours: the licence, whether lines or 3D fields come first, and whether single precision in Palace is worth a try later. They are [at the end](#decisions-for-you), below the decisions already made.
 
 ## Scope
 
@@ -34,6 +37,7 @@ The first target is boards, connectors and interconnect: lines, vias, buses and 
 | SPICE models from field results | Build | 4 |
 | GPU direct solver (cuDSS) | Palace, as an add-on file | 5 |
 | Co-simulation with nonlinear circuits | Build on ngspice | 6 |
+| Sound around a board: microphones, cans, edges | Build, boundary elements | with 2 |
 | Antennas, open boundaries, periodic cells | Palace has them; add to the window on demand | later |
 | Integral-equation and ray-tracing solvers | Leave out | none |
 | Thermal, multipaction, encrypted vendor parts | Leave out | none |
@@ -45,6 +49,8 @@ You download one AppImage, make it executable and start it. The Rust window, the
 ![One window: blocks, plots and a console that shows everything](img/window.png)
 
 *Sketch of the main window; names, values and messages are examples*
+
+*Since then:* the console is not a panel in the window but a real terminal beside it, the default one of your desktop.
 
 ### Console
 
@@ -62,14 +68,16 @@ Every button runs a console command, and the console shows it. Anything you can 
 | `source steps.txt` | Runs a list of commands from a file |
 | `help` and `clear` | Lists the commands, empties the console |
 
-The command line has history on the arrow keys and completes names with Tab. Without the window, `field-solver --run steps.txt` does the same work in a terminal.
+*Since then:* `load`, `save`, `set`, `stop`, `help` and `clear` work. `run` runs a command file, for which `source` is a second name. `connect`, `plot`, `export` and running a simulation come with phases 2 to 4. [console.md](console.md) lists what works today.
+
+The command line has history on the arrow keys and completes names with Tab. Without the window, `wavelab-solver --run steps.txt` does the same work in a terminal. A `benchmark` command, also a button, tells you whether your graphics card is worth using.
 
 ### Output and errors
 
 - **Simulator output** appears live, line by line, marked with the program it came from.
 - **Errors** say what failed, where, and what to try next. The simulator’s own message stays one click away.
 - **A crash in Palace** ends that run only. The window stays open and the project is safe.
-- **The full log** is saved with the project.
+- **The full log** is saved with the project. *Since then:* `log FILE` saves it to a file of its own.
 
 ### What goes in the file
 
@@ -80,9 +88,11 @@ The command line has history on the arrow keys and completes names with Tab. Wit
 | Palace with CUDA and cuDSS | Separate add-on file that the app finds by itself |
 | NVIDIA driver | Never included; the app uses the one on your computer |
 
-The GPU part stays separate because most people do not need it, and because NVIDIA’s terms may not allow us to ship cuDSS.
+The GPU part stays separate because most people do not need it, and because its NVIDIA libraries alone take 0.9 GB unpacked. The cuDSS licence does allow shipping its files inside an app, with conditions.
 
 I tested the packaging with Wavelab, which uses the same Rust window toolkit. It became a single 5.8 MB AppImage that started here in a virtual display. That build needs a Linux from 2022 or later (glibc 2.35). Palace inside an AppImage is not tested yet, and it will make the file much larger.
+
+*Since then:* the AppImage of phase 1 is 7.7 MB. It holds the window, the console and the benchmark. NVIDIA's libraries stay outside; `benchmark setup` downloads them.
 
 ## What already exists
 
@@ -94,7 +104,7 @@ Palace already does the hardest part, including GPU runs with cuDSS. What I did 
 | [Gmsh](https://gmsh.info/) (GPL 2 or later) | Meshing with a CAD kernel | GPL, so our own code should not link to it | Runs as a separate program inside the AppImage |
 | [scikit-rf](https://scikit-rf.readthedocs.io/en/latest/api/generated/skrf.vectorFitting.VectorFitting.html) | Networks, vector fitting, passivity, SPICE export | Python, no solver of its own | Reference for the network code |
 | [ngspice](https://ngspice.sourceforge.io/shared.html) (BSD) | Full SPICE, loadable as a library | No field solver | Circuit engine in phase 6 |
-| [Wavelab](https://sc.vops.ch/) | Smith chart, line theory, plotting and 3D views in Rust | Closed-form models, no meshes | Window toolkit and shared RF code |
+| [Wavelab](https://sc.vops.ch/) | Smith chart, line theory, plotting and 3D views in Rust | Closed-form models, no meshes | Window toolkit and shared RF code; since then all of it is merged into this app |
 
 ## Architecture
 
@@ -108,7 +118,7 @@ Three rules keep it open and portable:
 
 - **One Rust workspace, small crates.** The solvers have no window code, so they also run from the console, from scripts and in tests.
 - **Palace and Gmsh run as separate programs.** A crash or a full memory in one of them cannot take the window down with it.
-- **Wavelab comes in as a git submodule.** Its `rf-core` crate already has line, matching and transient code under the MIT licence. Cargo cannot fetch it directly: with Cargo 1.100, your SHA-256 repository fails with “unknown remote object format”. A submodule worked in my test, as long as the new repository uses SHA-256 too.
+- **Wavelab comes in as a git submodule.** *Since then:* dropped. Its code was copied into this repository, so no submodule is needed. The plan was: Its `rf-core` crate already has line, matching and transient code under the MIT licence. Cargo cannot fetch it directly: with Cargo 1.100, your SHA-256 repository fails with “unknown remote object format”. A submodule worked in my test, as long as the new repository uses SHA-256 too.
 
 ## Field solver
 
@@ -148,9 +158,46 @@ I counted the factor entries exactly with a small C program and checked the coun
 
 **cuDSS is already an option in Palace.** It needs a Palace built with CUDA and cuDSS, and then one line in the settings file selects it. That build is the phase 5 add-on.
 
-**Measure before investing in the GPU.** An RTX 3060 does [12.74 TFLOPS in single precision but only 0.199 in double](https://sysrqmts.com/gpus/nvidia/geforce-30/rtx-3060), and Palace works in double. On your card the GPU version may not beat your CPU by much.
+**What your card can do.** I wrote a small benchmark, `scripts/gpu-bench.sh` in the repository, and ran it on a computer with an RTX 3060 and an i7-11700K. It uses the kind of matrix Palace hands to its direct solver, here with 472,170 unknowns.
+
+|  | Factor once | Solve once | One frequency (1 factor, 50 solves) | Against the CPU |
+| --- | --: | --: | --: | --: |
+| CPU, 8 cores | 2.8 s | 97 ms | 7.7 s | 1× |
+| RTX 3060, double precision | 3.2 s | 21 ms | 4.3 s | 1.8× |
+| RTX 3060, single precision | 0.68 s | 14 ms | 1.4 s | 5.5× |
+
+Palace uses cuDSS in double precision, and a gaming card is slow at that. The single-precision answers reached full accuracy after five cheap repair steps in double. The 50 solves are my guess at a typical run.
+
+Work on this has started in Palace itself. An open [draft change](https://github.com/awslabs/palace/pull/1331) from December 2026 adds a single-precision build. On an RTX 5070 Ti, its author measured whole runs 1.4 to 2 times as fast. It leaves out the sparse direct solvers, cuDSS included, and it stalls at low frequencies on fine meshes. The pilot above ran into the same problem.
+
+The CPU solver here is our own code. At this size it is as fast as Intel’s MKL PARDISO, which also took 2.7 s to factor. At 105,510 unknowns PARDISO was about twice as fast.
 
 cuDSS runs on NVIDIA cards only. Palace also has an AMD build, which would use its other solvers.
+
+## Sound around a board
+
+The app also solves sound, because bat16 is a sound problem: 16 microphones, 40 kHz, and cans that reflect. Palace solves Maxwell's equations only.
+
+**The method is boundary elements.** The air around a board is uniform, so only the surface of the board and its parts is meshed. Two consequences matter:
+
+- **No outer boundary to choose.** Sound leaves to infinity exactly, so there is no absorbing layer and no box around the board.
+- **One factorisation for all microphones.** The matrix depends on the shape and the frequency only. By reciprocity, each microphone sends instead of hearing, and its far field is its directivity.
+
+I compared it with volume elements for a 130 × 85 mm board with three cans at 40 kHz, where the wavelength is 8.6 mm:
+
+| Method | Unknowns | Memory, single | Memory, double |
+| --- | --: | --: | --: |
+| Volume, 130 × 85 × 40 mm of air, 10 points per wavelength | 0.71 million | 4.7 GB | 9.4 GB |
+| Volume, 12 points per wavelength | 1.24 million | 9.7 GB | 19.4 GB |
+| Surface, 8 even elements per wavelength | 25,000 | 5.1 GB | 10.2 GB |
+
+The volume figures count the factor's entries for a regular grid; I did not run that solver. The surface figure falls further when only the busy places are fine.
+
+**Built in 0.0.1-alpha.** The Acoustics tab does this. Against exact answers and a separate 3-D wave simulation the far field agrees within 0.2 dB rms. On an RTX 3060 the example board with 19,897 unknowns and 16 microphones solves in 27 seconds in the app. Of these the solver itself takes about 8: 2.0 s to fill the matrix, 3.9 s to factorise, 2.5 s for the microphones (measured at 19,082 unknowns). Not built yet: a full-board Monte Carlo run, and a comparison with a measured board.
+
+**Left out:** whole rooms. Five metres are 583 wavelengths, far too much for either method. Ray and echo models in the Ultrasound tab do that, fed by the solved patterns.
+
+**Later:** the transducer as a circuit (a resonant R-L-C with 2.4 nF beside it) in the SPICE phase, and L and C extraction for the boost converter in the phase that imports boards.
 
 ## Line parameters
 
@@ -233,6 +280,32 @@ Start with a small app that opens, loads and saves, and ship it as an AppImage f
 
 Phases 2 and 3 do not depend on each other, so you can swap them if you want 3D fields sooner. Each phase ends with a version you can use.
 
+### Phase 1: done
+
+*24 December 2026*
+
+| Part | What exists now |
+| --- | --- |
+| Window | All six tabs of Wavelab: Smith chart, waves in media, transmission line, antennas, field in 3-D, ultrasound. New among the antennas: a J-pole with its matching section. [lab.md](lab.md) describes them |
+| Console | Opens in your default terminal. Buttons and typed commands do the same. Tab completes names, `record` writes what you do to a command file. [console.md](console.md) |
+| Without a window | `--run FILE` runs a command file, `send` gives a command to the open app |
+| Project files | `save` and `load`: one text file with every setting of every tab. [settings.md](settings.md) lists the settings |
+| Sessions | What was open before a `load`, `new`, `quit` or crash comes back with `restore` |
+| Pictures | `picture` saves the open tab as a PNG, at any size |
+| Computer | `usage`, `performance` and `system` |
+| Benchmark | `benchmark` times the solver on processor and NVIDIA card |
+| AppImage | One file of 7.7 MB, without Palace |
+
+**How it was checked.** 799 automatic tests, and `scripts/check-numbers.py`: it compares 68,727 numbers that the tabs print with formulas written a second time, and finds none off. The J-pole was compared with NEC-2. The app also ran under i3 and Sway.
+
+**Not done from the tests below.** The AppImage was started on small Ubuntu 22.04 and 26.04 systems, but not yet on clean Fedora and Arch installs.
+
+**What phase 2 has to add**
+
+- The line solver, networks and eye diagrams themselves, and with them `connect`, `plot` and `export`.
+- Touchstone files: `load` opens projects only.
+- A command to start a simulation. The plan called it `run via`, but `run` now runs a command file.
+
 ## Verification
 
 A field solver that is wrong still draws a convincing picture, so each part gets a test with a known answer before it gets a user interface.
@@ -258,13 +331,25 @@ The pass marks are my starting values.
 | Palace inside an AppImage | Its parallel launcher may expect fixed folders, but an AppImage gets a new folder at every start | Try it at the very start of phase 3, before anything depends on it |
 | Meshing real boards | Thin copper on wide boards gives badly shaped elements, or no mesh at all | Start with single vias and connectors, not whole boards |
 | Palace changes quickly | Its settings file can change between versions | Ship one fixed version and update on purpose |
-| GPU gives little | A gaming card is slow in double precision | Measure before building the add-on |
-| NVIDIA licence | We may not be allowed to ship cuDSS | Keep it out of the main AppImage |
+| GPU gives little | The direct solver gains 1.8 times on an RTX 3060, and a whole Palace run may gain less | The CPU version comes first; the add-on is phase 5 |
+| NVIDIA licence | cuDSS may not end up under an open-source licence | Keep it a separate file, out of the main AppImage |
 
-On licences I am working from [NVIDIA’s CUDA terms](https://docs.nvidia.com/cuda/eula/index.html), which do not mention cuDSS. Read the terms that come with cuDSS before you publish anything that uses it. I am not a lawyer.
+The licence that comes with cuDSS 1.0 lets you ship its binary files inside an app that adds real function of its own. It forbids any use that would put cuDSS itself under an open-source licence, so keep it a separate file that is loaded at run time. Read it yourself before you publish; I am not a lawyer.
+
+### Decided since the plan was written
+
+| Question | Decision |
+| --- | --- |
+| One repository or a submodule? | One. All of Wavelab is merged in, not only `rf-core` |
+| Web version? | None for this app. Wavelab's own stays in its repository |
+| Where is the console? | In your default terminal, not in a panel of the window |
+| Where does the benchmark run? | In a process of its own, so that a crash in a driver cannot take the window down |
+| How do NVIDIA's libraries get there? | `benchmark setup` downloads them once. They are not in the AppImage |
 
 ### Decisions for you
 
+All three are still open.
+
 1. **Licence.** I suggest MIT, the same as Wavelab. Palace and Gmsh keep their own licences and ship beside our code.
 2. **Lines or fields first?** I suggest lines and eye diagrams before Palace, because they are quicker to finish. Swap phases 2 and 3 if 3D matters more to you.
-3. **When to measure your graphics card.** Nothing has touched it yet. The test would load it heavily for a few minutes.
+3. **Single precision in Palace?** On your card it could make the cuDSS part about three times as fast. The open draft does not cover cuDSS, so this would be a real contribution to Palace. Decide in phase 5, once the rest works.

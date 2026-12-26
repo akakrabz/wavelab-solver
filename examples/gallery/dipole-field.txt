@@ -1,0 +1,27 @@
+# The electric field of a dipole 1.5 wavelengths long: colour is the vertical part, arrows show its direction
+new
+theme dark
+tab field
+example 2
+set look.no_captions on
+set field.length_wl 1.5
+set field.box_half_wl 3
+set field.show.arrows off
+set field.show.box off
+set field.show.gizmo off
+set field.show.floor off
+set field.slice.times_r on
+set field.slice.detail high
+set field.slice.weak_fades off
+set field.slice.opacity 1
+set field.glyphs.on on
+set field.glyphs.density dense
+set field.glyphs.length log
+set field.glyphs.outline off
+set field.camera.projection orthographic
+set field.camera.distance_wl 8.7
+set field.camera.yaw_deg -90
+set field.camera.pitch_deg 0
+set field.camera.target_wl [0.28, 0, 0]
+pause
+picture dipole-field.png 720x600 2.25 --replace

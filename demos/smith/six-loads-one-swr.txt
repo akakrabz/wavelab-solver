@@ -1,0 +1,12 @@
+# Six loads, one SWR
+# See: 25 Ω, 100 Ω and four loads with a reactance all reflect a third of the voltage: SWR 2, one circle round the centre. An SWR meter cannot tell them apart; that takes the angle of Γ, and so a network analyser.
+# Try: `set z0 75` spreads the same six loads from SWR 1.33 (100 Ω) to SWR 3 (25 Ω).
+# Picture: 1200x800 dark 1.8
+new
+theme dark
+tab smith
+set points '[{ name = "100 Ω", impedance = [100, 0], colour = "#e69f00" }, { name = "62.5 + j37.5 Ω", impedance = [62.5, 37.5], colour = "#56b4e9" }, { name = "40 + j30 Ω", impedance = [40, 30], colour = "#35c48f" }, { name = "25 Ω", impedance = [25, 0], colour = "#ff6b4a" }, { name = "40 − j30 Ω", impedance = [40, -30], colour = "#cc79a7" }, { name = "62.5 − j37.5 Ω", impedance = [62.5, -37.5], colour = "#f0e442" }]'
+set compass_circles [0.333333]
+set selected none
+set show.rim off
+set view.zoom 2.1

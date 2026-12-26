@@ -1,0 +1,15 @@
+# Hansen and Woodyard: 2.5 dB for nothing?
+# See: The same ten end-fire sources with 108° per step instead of 90° never add up fully, yet the beam shrinks from 69° to 39° and the gain rises from 10 to 12.5 dBi. The bill is the side lobes: -9.1 dB instead of -13.
+# Try: `set phase_deg -120` is too much of a good thing: the lobe at 41° beats the beam and the gain falls to 6.7 dBi.
+new
+theme dark
+tab antenna
+set element isotropic
+set elements 10
+set spacing_wl 0.25
+set phase_deg -108
+set view cuts
+set cut_phi_deg 0
+set active_cursor azimuth
+set azimuth_cursor_deg 51.25
+set elevation_cursor_deg 38.75

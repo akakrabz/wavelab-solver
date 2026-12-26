@@ -1,0 +1,13 @@
+# λ/10 is not short
+# See: A 15 cm trace at 100 MHz on a board (velocity factor 0.5) is λ/10 long: the driver holds 1 V at one end, and the open end has 1 V / cos 36° = 1.24 V. A wire is a plain wire only below about λ/20.
+# Try: `set length_wl 0.05` makes it λ/20, and the far end is only 5 % high, 1.05 V.
+new
+theme dark
+tab line
+set generator_r 0
+set velocity_factor 0.5
+set load open
+set length_wl 0.1
+set probe 0.5
+set show.impedance off
+set clock.t 0.04

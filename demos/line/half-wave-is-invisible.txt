@@ -1,0 +1,13 @@
+# A half-wave line hides its own Z₀
+# See: 50 Ω at both ends and 300 Ω cable between them, half a wavelength long: the generator sees 50 Ω again, and all the power arrives. The cable pays for it with SWR 6 and 3 V in the middle, where a 50 Ω cable has 0.5 V.
+# Try: `set length_wl 0.475` lowers the frequency by 5 %: Z in becomes 51.2 − j46.2 Ω and only 82.8 % of the power arrives.
+new
+theme dark
+tab line
+set z0 300
+set load_r 50
+set load_x 0
+set length_wl 0.5
+set probe 0.5
+set show.current off
+set clock.t 0.2

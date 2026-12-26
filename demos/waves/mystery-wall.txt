@@ -1,0 +1,14 @@
+# What is the wall? SWR 3 tells
+# See: An exam problem backwards: in the air the SWR is 3 and E has its minimum right at the wall. A minimum there means η₂ = η₁/3, so εr = 9 (with μr = 1), and the reflected wave has half the height and a quarter of the power.
+# Try: `set medium.eps_r 1` and then `set medium.mu_r 9` gives SWR 3 again, but with the maximum at the wall: the SWR alone does not tell.
+new
+theme dark
+tab media
+set scene two-media
+set frequency 3GHz
+set medium.eps_r 9
+set medium.conductivity 0
+set window_wl 6
+set show.h off
+set show.parts on
+set clock.t 0.2

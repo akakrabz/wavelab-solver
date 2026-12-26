@@ -1,0 +1,9 @@
+# Matching 100 + j50 ohm to 50 ohm: 0.375 wavelengths along the line (red), then an open stub in parallel (green)
+new
+theme light
+example smith 4
+set smith.construction.solution second
+set smith.show.extrema off
+set smith.show.swr_circle off
+set smith.view.zoom 0.95
+picture smith-stub.png 900x900 1.7778 --replace

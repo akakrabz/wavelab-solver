@@ -1,0 +1,17 @@
+# Beam squint: 20 % up, 5° off
+# See: A row for 10 GHz, 15 mm between elements and 90° per step, beams 30.0° off broadside; at 12 GHz the same phases send it to 24.6°. Where the beam should be (yellow line) it is now 12.6 dB down.
+# Try: `set spacing_wl 0.5` is the same board at 10 GHz: the beam is back at 60° from the row.
+new
+theme dark
+tab antenna
+set frequency 12GHz
+set element dipole
+set elements 16
+set spacing_wl 0.6
+set phase_deg -90
+set scale db
+set view cuts
+set active_cursor azimuth
+set azimuth_cursor_deg 60
+set elevation_cursor_deg 60
+set show.sketch off

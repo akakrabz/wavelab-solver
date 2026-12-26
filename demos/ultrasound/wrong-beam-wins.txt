@@ -1,0 +1,11 @@
+# When the wrong beam wins
+# See: 10 mm parts are 1.16 λ apart. Steered to 35°, the board sends a grating lobe to −16°, and it is 3.2 dB stronger than the beam, because each part itself is louder near its own axis.
+# Try: `set ultrasound.array.frequency 20kHz`: now the pitch is 0.58 λ, and only the wanted beam is left.
+# Picture: 1200x800 dark 1.2
+new
+theme dark
+tab ultrasound
+set drive.law steer
+set drive.off_axis_deg 35
+set beam.show wave
+set beam.map_height 0.3

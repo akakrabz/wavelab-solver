@@ -1,0 +1,16 @@
+# The series resistor and its trap
+# See: Driver 15 Ω plus 35 Ω in series make 50 Ω: half a step, 1.65 V, runs out, doubles at the open end to a clean 3.3 V and dies in the resistor. But a second gate halfway (yellow) waits at 1.65 V for a whole T, right at the switching level.
+# Try: `set probe 0.1` moves that gate close to the driver, where the half level lasts 1.8 T.
+new
+theme dark
+tab line
+set mode transient
+set show.current off
+set generator_voltage 3.3
+set transient_generator_r 50
+set transient_load_open on
+set transient_length 150mm
+set velocity_factor 0.5
+set shown_delays 4
+set probe 0.5
+set transient_clock.t 1.2

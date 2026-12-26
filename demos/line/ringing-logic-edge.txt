@@ -1,0 +1,16 @@
+# 3.3 V logic that reaches 5 V
+# See: A strong driver (15 Ω) switches a 15 cm trace of 50 Ω that ends at a gate, so nearly open. The first wave of 2.54 V doubles there to 5.08 V, the next echo pulls it down to 2.34 V, and it takes a dozen nanoseconds (T = 1 ns) to calm down.
+# Try: `set transient_generator_r 50` adds 35 Ω in series with the driver, and the first edge ends at 3.3 V and stays.
+new
+theme dark
+tab line
+set mode transient
+set show.current off
+set generator_voltage 3.3
+set transient_generator_r 15
+set transient_load_open on
+set transient_length 150mm
+set velocity_factor 0.5
+set shown_delays 6
+set probe 0.5
+set transient_clock.t 3.25

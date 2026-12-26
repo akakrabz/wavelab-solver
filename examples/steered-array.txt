@@ -1,0 +1,32 @@
+# Steer eight dipoles in steps of 15 degrees and save a picture of each step.
+#
+#   wavelab-solver --run examples/steered-array.txt
+#
+# Writes steer-90.png to steer-30.png into the folder that `folder` shows, over older
+# ones of the same name. The angle counts from the line of the array: 90 is broadside.
+# The half-power beam width grows from 12.8 degrees at broadside to 28.8 degrees at 30.
+
+new
+tab antenna
+set element dipole
+set elements 8
+set spacing_wl 0.5
+set scale db
+set view cuts
+
+set steer_deg 90
+report
+picture steer-90.png 1200x800 2 --replace
+
+set steer_deg 75
+picture steer-75.png 1200x800 2 --replace
+
+set steer_deg 60
+picture steer-60.png 1200x800 2 --replace
+
+set steer_deg 45
+picture steer-45.png 1200x800 2 --replace
+
+set steer_deg 30
+report
+picture steer-30.png 1200x800 2 --replace

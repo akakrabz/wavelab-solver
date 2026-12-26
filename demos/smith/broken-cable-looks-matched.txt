@@ -1,0 +1,18 @@
+# The antenna is gone, the SWR good
+# See: The antenna has broken off, so the far end is a pure capacitor with SWR ∞, but the wave loses 10 dB on the way there and 10 dB on the way back. It spirals inward 10 turns in 5 λ, and the meter shows SWR 1.22: a long lossy cable makes any antenna look good.
+# Try: `set construction.loss_db 20` shrinks the spiral to |Γ| = 0.01, SWR 1.02, inside the blue circle of the 10 dB cable.
+# Picture: 1200x800 dark 1.8
+new
+theme dark
+tab smith
+set points '[{ name = "broken end: SWR ∞", gamma = [0.9612616, -0.2756373], colour = "#e69f00" }, { name = "meter: SWR 1.22", gamma = [0.096126, -0.027564], colour = "#56b4e9" }]'
+set selected 1
+set construction.kind move
+set construction.from [0.9612616, -0.2756373]
+set construction.distance_wl 5
+set construction.loss_db 10
+set show.extrema off
+set show.radial off
+set show.rim off
+set view.zoom 0.95
+set view.center [0.55, 0]

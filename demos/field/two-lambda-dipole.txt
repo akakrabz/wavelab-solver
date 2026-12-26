@@ -1,0 +1,25 @@
+# The dipole that is deaf broadside
+# See: a dipole 2 λ long. Its halves carry as much current up as down, so straight out from the middle everything cancels: four beams go out 57° from the wire, with D = 2.53. Arrows show the mean power.
+# Try: `set field.length_wl 1`: at half the length all of the current flows one way, and the beam is broadside with D = 2.41.
+new
+theme dark
+tab field
+set linked off
+set look.no_captions on
+set show.arrows off
+set show.gizmo off
+set show.box off
+set slice.detail high
+set slice.weak_fades off
+set slice.opacity 1
+set slice.times_r on
+set length_wl 2
+set box_half_wl 4
+set slice.quantity ez
+set glyphs.on on
+set glyphs.show power-flow
+set glyphs.where x-z
+set camera.projection orthographic
+set camera.yaw_deg -90
+set camera.pitch_deg 0
+set camera.distance_wl 11

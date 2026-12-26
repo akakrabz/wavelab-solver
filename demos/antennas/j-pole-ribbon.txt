@@ -1,0 +1,15 @@
+# A J-pole made of TV ribbon
+# See: The roll-up J-pole of 300 Ω ribbon cable for the 2 m band: the plastic slows the wave to 0.82 c, so the section is 42.5 cm and not 52, while the radiator stays 99 cm. The thin wire costs bandwidth: 3.4 MHz for SWR 2.
+# Try: `set j_pole.section_wl 0.2523` is the section of someone who forgot the plastic: the SWR jumps over 50.
+new
+theme dark
+tab antenna
+set element j-pole
+set frequency 146MHz
+set j_pole.wire_diameter 0.75mm
+set j_pole.spacing 8mm
+set j_pole.velocity_factor 0.82
+set j_pole.radiator_wl 0.4836
+set j_pole.section_wl 0.2069
+set j_pole.tap_wl 0.0117
+set view match

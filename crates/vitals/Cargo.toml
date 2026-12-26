@@ -1,0 +1,13 @@
+[package]
+name = "vitals"
+description = "What the computer is and how much of it this process uses"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+libloading = "0.9"
+libc = "0.2" # clocks of other processes; already in the tree

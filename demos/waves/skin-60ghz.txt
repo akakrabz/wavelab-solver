@@ -1,0 +1,12 @@
+# 60 GHz stops in your skin
+# See: Skin at 60 GHz (εr = 7.98, σ = 36.4 S/m) sends 38 % of the power back, and what gets in fades with δ = 0.48 mm. Within 1.1 mm 99 % of that is heat, so a hand in the way ends the link.
+# Try: `set frequency 28GHz`, `set medium.eps_r 16.55` and `set medium.conductivity 25.8` is the same skin at 28 GHz: twice as deep, 0.92 mm, and still only skin.
+new
+theme dark
+tab media
+set scene two-media
+set frequency 60GHz
+set medium.eps_r 7.98
+set medium.conductivity 36.4
+set window_wl 2
+set clock.t 0.1

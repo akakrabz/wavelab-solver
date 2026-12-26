@@ -1,0 +1,20 @@
+[package]
+name = "console"
+description = "Commands typed in a terminal, run by the app: words, help, completion, socket, line editor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+# poll, terminal modes, job control and file locks without unsafe
+rustix = { version = "1", features = ["event", "fs", "process", "termios"] }
+unicode-width = "0.2"
+
+[dev-dependencies]
+rustix = { version = "1", features = ["pty"] }
+# shows what a person would see on the screen
+vt100 = "0.16"

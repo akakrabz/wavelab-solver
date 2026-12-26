@@ -1,0 +1,19 @@
+# Phases alone cannot steer short bursts
+# See: bat16 as a sender aimed at 30° with 3-cycle bursts. All elements fire at once with the right phases, so the bursts arrive one after the other: no beam, only a smear along the dashed line.
+# Try: `set ultrasound.time.true_delays on`: now the elements also start one after the other, and the burst flies along the line in one piece.
+new
+theme dark
+tab ultrasound
+set array.layout line
+set array.elements 16
+set array.pitch 4.29mm
+set array.diameter 2.6mm
+set drive.law steer
+set drive.off_axis_deg 30
+set view time-domain
+set time.obstacle none
+set time.true_delays off
+set time.cycles 3
+set time.show wave
+set time.map_only on
+set clock.t 1.45

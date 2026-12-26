@@ -1,0 +1,17 @@
+# Fox hunt: aim with the null
+# See: Two dipoles 0.1 λ apart in antiphase have a beam 91° wide, useless for a bearing. The null at 90° is sharp: 2° beside it (yellow) the signal is still 29 dB down.
+# Try: `set phase_deg 170` is one cable 10° too short: the null swings from 90° to 74°, and your bearing is 16° wrong.
+new
+theme dark
+tab antenna
+set frequency 146MHz
+set element dipole
+set elements 2
+set spacing_wl 0.1
+set phase_deg 180
+set scale db
+set floor_db -40
+set azimuth_cursor_deg 88
+set elevation_cursor_deg 30
+set show.sketch off
+set active_cursor azimuth

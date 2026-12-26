@@ -1,0 +1,18 @@
+# Four dipoles 1.5 wavelengths apart: grating lobes as strong as the wanted beam leave at 48 degrees from the row
+new
+theme light
+tab antenna
+set look.no_captions on
+set antenna.show.pattern_plot off
+set antenna.show.sketch off
+set antenna.scale db
+set antenna.element dipole
+set antenna.length_wl 0.5
+set antenna.elements 4
+set antenna.spacing_wl 1.5
+set antenna.steer_deg 90
+set antenna.view wave
+set antenna.cut_phi_deg 90
+set antenna.elevation_cursor_deg 30
+set antenna.azimuth_cursor_deg 48.19
+picture grating-lobes.png 960x640 1.6667 --replace

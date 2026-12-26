@@ -1,0 +1,11 @@
+# A focus 10 cm above an 8 x 8 board, in the look "golden"
+new
+theme light
+set look.style golden
+example ultrasound focused
+set ultrasound.view 3-d
+set ultrasound.clock.playing off
+set ultrasound.space.camera.yaw_deg -65
+set ultrasound.space.camera.pitch_deg 30
+set look.no_captions on
+picture focus-golden.png 900x750 1.7778 --replace

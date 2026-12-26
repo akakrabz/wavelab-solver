@@ -1,0 +1,14 @@
+# TDR: find the wet joint
+# See: A step of 1 V from 50 Ω into 50 Ω cable holds 0.5 V until the echo is back after 2T = 374 ns, which puts the fault at 0.66 c × 374 ns / 2 = 37 m. The fall to 0.333 V says what it is: Γ = −0.167 / 0.5 = −1/3, so 25 Ω, a joint full of water.
+# Try: `set transient_load_open on` cuts the cable at the same place, and the echo goes up instead, to 1 V.
+new
+theme dark
+tab line
+set mode transient
+set show.current off
+set transient_generator_r 50
+set transient_load_r 25
+set transient_length 37
+set shown_delays 4
+set probe 0.5
+set transient_clock.t 1.36

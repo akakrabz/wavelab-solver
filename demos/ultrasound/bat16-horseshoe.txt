@@ -1,0 +1,15 @@
+# bat16 hears a horseshoe bat twice
+# See: a greater horseshoe bat calls near 82 kHz. At that pitch the microphones are 1.02 λ apart, and a beam at 30° has a twin at −28° that is just as strong: left or right, bat16 cannot say.
+# Try: `set ultrasound.array.frequency 45kHz`: a common pipistrelle. The spacing is 0.56 λ, and there is one beam up to 51°.
+# Picture: 1200x800 dark 1.2
+new
+theme dark
+tab ultrasound
+set array.layout line
+set array.elements 16
+set array.pitch 4.29mm
+set array.diameter 2.6mm
+set array.frequency 82kHz
+set drive.law steer
+set drive.off_axis_deg 30
+set beam.show db

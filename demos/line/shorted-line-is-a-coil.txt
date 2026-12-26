@@ -1,0 +1,13 @@
+# A shorted line climbs like a coil
+# See: Through 5 Ω into a short the current cannot jump to 1 V / 5 Ω = 200 mA, it climbs there in steps of 2T. The stairs follow a coil of L = Z₀·T = 758 nH with L / Rg = 10 T.
+# Try: `set transient_generator_r 10` climbs twice as fast, and only to 100 mA, as L / R says.
+new
+theme dark
+tab line
+set mode transient
+set show.current off
+set transient_generator_r 5
+set transient_load_r 0
+set shown_delays 24
+set probe 0.5
+set transient_clock.t 14.5

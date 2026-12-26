@@ -1,0 +1,28 @@
+# A straight wire makes E spin
+# See: the path that the tip of E draws in one period, round a short vertical dipole. About 0.3 λ beside the axis it is a circle: there the radial and the sideways part of E are equal and 90° apart.
+# Try: `set field.element dipole`: a half-wave wire does the same, all along both sides of it.
+new
+theme dark
+tab field
+set linked off
+set look.no_captions on
+set show.arrows off
+set show.gizmo off
+set show.box off
+set slice.detail high
+set slice.weak_fades off
+set slice.opacity 1
+set slice.times_r on
+set element hertzian
+set box_half_wl 1
+set show.floor off
+set slice.quantity amplitude
+set glyphs.on on
+set glyphs.show ellipses
+set glyphs.density dense
+set glyphs.where x-z
+set camera.projection orthographic
+set camera.yaw_deg -90
+set camera.pitch_deg 0
+set camera.distance_wl 2.2
+set camera.target_wl [0.2, 0, 0]

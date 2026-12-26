@@ -1,0 +1,19 @@
+# The standing wave that holds beads
+# See: a 40 kHz board and a hard wall 43 mm in front of it, ten half waves. Out and back add to a standing wave: in the dark lines, 4.3 mm apart, there is almost no pressure. A levitator parks its beads there.
+# Try: `set ultrasound.array.frequency 25kHz`: the lines move apart to 6.9 mm, half of the new wavelength.
+new
+theme dark
+tab ultrasound
+set array.layout line
+set array.elements 5
+set array.pitch 12mm
+set array.diameter 9mm
+set drive.law focus
+set drive.target [0, 0, 0.03907]
+set view time-domain
+set time.signal continuous
+set time.obstacle wall
+set time.show peak
+set time.map_only on
+set clock.t 8
+set time.brightness 0.7

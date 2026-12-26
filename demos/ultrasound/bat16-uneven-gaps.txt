@@ -1,0 +1,14 @@
+# Half of bat16, without the ghost
+# See: eight microphones are off, but unevenly. The gaps no longer repeat, so no second beam adds up: the worst lobe is 8.5 dB down, and the beam is 9.6° wide, as sharp as with all 16.
+# Try: `set ultrasound.array.dead_elements [1, 3, 5, 7, 9, 11, 13, 15]`: every second one off is also eight, and a full second beam appears at −30°.
+# Picture: 1200x800 dark 1.2
+new
+theme dark
+tab ultrasound
+set array.layout line
+set array.elements 16
+set array.pitch 4.29mm
+set array.diameter 2.6mm
+set array.dead_elements [4, 5, 7, 9, 10, 12, 13, 14]
+set drive.law steer
+set drive.off_axis_deg 30

@@ -1,0 +1,13 @@
+# A quarter-wave match works at 3f too
+# See: A 100 Ω section matches 200 Ω to 50 Ω where it is λ/4 long. Here it is the same piece at three times the frequency, 3λ/4 long: Z in is 50 Ω again and 100 % arrive.
+# Try: `set length_wl 0.5` is twice the frequency, where a half wave only repeats the load: Z in = 200 Ω, 64 % arrive.
+new
+theme dark
+tab line
+set z0 100
+set load_r 200
+set load_x 0
+set length_wl 0.75
+set probe 0.667
+set show.current off
+set clock.t 0.1

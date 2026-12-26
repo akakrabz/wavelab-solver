@@ -1,0 +1,22 @@
+# An acoustic vortex: the phases of 64 transducers turn twice round the axis, and so does the phase of the beam
+new
+theme dark
+tab ultrasound
+example 12
+set look.style studio
+set look.background "#0b1020,#1c2740"
+set look.no_captions on
+set ultrasound.drive.turns 2
+set ultrasound.space.surface_by_phase on
+set ultrasound.space.surface_opacity 1
+set ultrasound.space.surface_12db off
+set ultrasound.space.slice_xz off
+set ultrasound.space.slice_yz off
+set ultrasound.space.aim off
+set ultrasound.space.box off
+set ultrasound.space.bead off
+set ultrasound.space.camera.pitch_deg 35
+set ultrasound.space.camera.distance 0.25
+set ultrasound.space.camera.target [0.012, 0.012, 0.047]
+pause
+picture vortex.png 800x560 2 --replace

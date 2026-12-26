@@ -1,0 +1,14 @@
+# 75 Ω cable between 50 Ω boxes
+# See: Both boxes are right, the cable is not: the step starts at 0.6 V, the load first gets 0.48 V, and after three trips everything is within 1 % of the 0.5 V that DC asks for. Both ends reflect only −0.2, so the second echo has 0.2² = 4 %.
+# Try: `set z0 93` takes 93 Ω cable, and the load starts at 0.455 V with a second echo of 9 %.
+new
+theme dark
+tab line
+set mode transient
+set show.current off
+set z0 75
+set transient_generator_r 50
+set transient_load_r 50
+set shown_delays 5
+set probe 0.5
+set transient_clock.t 2.2

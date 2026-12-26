@@ -1,0 +1,26 @@
+# Too close to measure this antenna
+# See: twelve dipoles and a probe 7 λ in front of them. The crests look perfect, but E is 6.4 dB below what the pattern promises: the far field starts at 2D²/λ = 61 λ.
+# Try: `set field.elements 4`: the shorter row has its far field from 5 λ on, and the same probe reads 0.1 dB low.
+new
+theme dark
+tab field
+set linked off
+set look.no_captions on
+set show.arrows off
+set show.gizmo off
+set show.box off
+set show.floor off
+set slice.detail high
+set slice.weak_fades off
+set slice.opacity 1
+set slice.times_r on
+set elements 12
+set box_half_wl 8
+set slice.plane x-y
+set probe.on on
+set probe.offset_wl [0, -7, 0]
+set probe.inset off
+set camera.yaw_deg 34
+set camera.pitch_deg 33
+set camera.distance_wl 20
+set camera.target_wl [0, -0.6, -0.8]

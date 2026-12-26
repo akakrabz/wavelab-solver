@@ -1,0 +1,14 @@
+# Big against the wave, narrow in beam
+# See: one 10 mm transducer at 150 kHz, 4.4 λ wide. The first silent direction is at sin θ = 1.22 λ/D, 16°, and the ring beside it is 17.6 dB down: the same rings as round a star in a telescope.
+# Try: `set ultrasound.array.frequency 40kHz`: only 1.2 λ wide, it has no silent direction and is 75° wide.
+# Picture: 1200x800 dark 1.2
+new
+theme dark
+tab ultrasound
+set array.layout line
+set array.elements 1
+set array.diameter 10mm
+set array.frequency 150kHz
+set drive.law flat
+set beam.show db
+set beam.map_height 0.06

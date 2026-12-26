@@ -1,0 +1,13 @@
+# The shadow of a can
+# See: sound goes the same way back, so the microphone sends here: 30 kHz, λ = 11.4 mm, beside a can 12.5 mm wide. The near side of the can is bright; behind it the board lies in a shadow, with a streak more than 30 dB down.
+# Try: `set acoustics.slice.plane x-y`, then `set acoustics.slice.at 10mm`: the slice lies flat, 10 mm over the board, and shows the shadow from above.
+new
+theme dark
+tab acoustics
+example acoustics 3
+part remove c1
+set acoustics.detail coarse
+part add can c1 6mm 0
+set acoustics.frequency 30kHz
+solve
+set acoustics.view scene

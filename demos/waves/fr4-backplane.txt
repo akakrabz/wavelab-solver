@@ -1,0 +1,11 @@
+# 20 inches of FR-4 at 10 GHz
+# See: A tan δ of 0.02 looks small, but 35 wavelengths add up: 0.96 dB per inch, so after 20 inches 11 % of the field is left, 19 dB down. The copper has not lost anything yet.
+# Try: `set medium.eps_r 3.66` and then `set medium.conductivity 0.00753` is an RF laminate with tan δ = 0.0037: 6.4 dB/m instead of 37.7.
+new
+theme dark
+tab media
+set frequency 10GHz
+set medium.eps_r 4.3
+set medium.conductivity 0.04784
+set window_wl 35.13
+set show.h off

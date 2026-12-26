@@ -1,0 +1,27 @@
+# Push the phase too far, on purpose
+# See: ten dipoles λ/4 apart. A phase step of −90° points the beam along the row with D = 12; Hansen and Woodyard take −108° and get D = 22.7 from the same wires, for higher side lobes.
+# Try: `set field.phase_deg -90`: seen from above, the beam widens from 39° to 69° between its half-power points.
+new
+theme dark
+tab field
+set linked off
+set look.no_captions on
+set show.arrows off
+set show.gizmo off
+set show.box off
+set show.floor off
+set slice.detail high
+set slice.weak_fades off
+set slice.opacity 1
+set slice.times_r on
+set elements 10
+set spacing_wl 0.25
+set phase_deg -108
+set box_half_wl 6
+set slice.plane x-y
+set flow.on on
+set flow.packets 3000
+set camera.yaw_deg -58
+set camera.pitch_deg 34
+set camera.distance_wl 16.5
+set camera.target_wl [0.8, 0.2, -0.3]

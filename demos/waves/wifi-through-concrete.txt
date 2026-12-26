@@ -1,0 +1,12 @@
+# Wi-Fi meets 20 cm of concrete
+# See: 5.5 GHz goes into a concrete wall (εr = 5.24, σ = 0.175 S/m), and 84 % of the power gets through the surface. The way through costs the rest: 125 dB/m, so 25 dB after 20 cm, where the picture ends.
+# Try: `set frequency 2.45GHz` and then `set medium.conductivity 0.093` is the old band: 66 dB/m, only 13 dB for the same wall.
+new
+theme dark
+tab media
+set scene two-media
+set frequency 5.5GHz
+set medium.eps_r 5.24
+set medium.conductivity 0.1753
+set window_wl 8.41
+set show.h off

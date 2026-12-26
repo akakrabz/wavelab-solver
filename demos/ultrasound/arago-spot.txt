@@ -1,0 +1,20 @@
+# Loud in the middle of the shadow
+# See: a flat wave meets a strip 32 mm or 3.8 λ wide. Behind it are two dark lines and between them, on the axis, sound again: both edges are equally far from there, so their waves arrive in step.
+# Try: `set ultrasound.time.show peak`: the loudest pressure so far, with the bright line down the middle of the shadow.
+# Picture: 840x560 dark 1.05
+new
+theme dark
+tab ultrasound
+set array.layout line
+set array.elements 24
+set array.pitch 5mm
+set array.diameter 4.5mm
+set drive.law flat
+set view time-domain
+set time.signal continuous
+set time.obstacle none
+set time.paint '[[-0.0145, 0.06, 0.0015, "rigid"], [-0.013533, 0.06, 0.0015, "rigid"], [-0.012567, 0.06, 0.0015, "rigid"], [-0.0116, 0.06, 0.0015, "rigid"], [-0.010633, 0.06, 0.0015, "rigid"], [-0.0096665, 0.06, 0.0015, "rigid"], [-0.0086998, 0.06, 0.0015, "rigid"], [-0.0077331, 0.06, 0.0015, "rigid"], [-0.0067664, 0.06, 0.0015, "rigid"], [-0.0057997, 0.06, 0.0015, "rigid"], [-0.004833, 0.06, 0.0015, "rigid"], [-0.0038663, 0.06, 0.0015, "rigid"], [-0.0028996, 0.06, 0.0015, "rigid"], [-0.0019329, 0.06, 0.0015, "rigid"], [-0.0009662, 0.06, 0.0015, "rigid"], [5e-07, 0.06, 0.0015, "rigid"], [0.0009672, 0.06, 0.0015, "rigid"], [0.0019339, 0.06, 0.0015, "rigid"], [0.0029006, 0.06, 0.0015, "rigid"], [0.0038673, 0.06, 0.0015, "rigid"], [0.004834, 0.06, 0.0015, "rigid"], [0.0058007, 0.06, 0.0015, "rigid"], [0.0067674, 0.06, 0.0015, "rigid"], [0.0077341, 0.06, 0.0015, "rigid"], [0.0087008, 0.06, 0.0015, "rigid"], [0.0096675, 0.06, 0.0015, "rigid"], [0.010634, 0.06, 0.0015, "rigid"], [0.011601, 0.06, 0.0015, "rigid"], [0.012568, 0.06, 0.0015, "rigid"], [0.013534, 0.06, 0.0015, "rigid"], [0.014501, 0.06, 0.0015, "rigid"]]'
+set time.show wave
+set time.map_only on
+set clock.t 5
+set time.brightness 0.9

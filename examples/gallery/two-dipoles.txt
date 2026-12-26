@@ -1,0 +1,25 @@
+# Two dipoles two wavelengths apart, in phase: their waves add in some directions and cancel in others
+new
+theme light
+tab field
+example 4
+set look.style golden
+set look.no_captions on
+set field.elements 2
+set field.spacing_wl 2
+set field.phase_deg 0
+set field.box_half_wl 5
+set field.show.arrows off
+set field.show.box off
+set field.show.gizmo off
+set field.show.floor off
+set field.slice.times_r on
+set field.slice.detail high
+set field.slice.weak_fades off
+set field.slice.opacity 1
+set field.camera.distance_wl 15.6
+set field.camera.pitch_deg 34
+set field.camera.yaw_deg -58
+set field.camera.target_wl [0.55, 0.15, -0.6]
+pause
+picture two-dipoles.png 800x500 2 --replace

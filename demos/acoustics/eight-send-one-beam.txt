@@ -1,0 +1,31 @@
+# Eight small senders, one slanted beam
+# See: eight openings of 1 mm, half a wavelength apart at 40 kHz, each a little later than its neighbour. One alone would send round waves; together they send a straight front towards 30°. For microphones it is the same picture backwards.
+# Try: `set acoustics.array.echo_deg -45`: the beam swings to the other side at once, without a new solve.
+new
+theme dark
+tab acoustics
+example acoustics 3
+part remove c1
+set acoustics.detail coarse
+set acoustics.board.width 50mm
+set acoustics.board.depth 20mm
+set acoustics.m1.x -15.015mm
+set acoustics.m1.y 0mm
+part add microphone m2 -10.725mm 0mm
+part add microphone m3 -6.435mm 0mm
+part add microphone m4 -2.145mm 0mm
+part add microphone m5 2.145mm 0mm
+part add microphone m6 6.435mm 0mm
+part add microphone m7 10.725mm 0mm
+part add microphone m8 15.015mm 0mm
+solve
+set acoustics.view scene
+set acoustics.sound array
+set acoustics.array.echo_deg 30
+set acoustics.show.colours wave
+set acoustics.show.names off
+set acoustics.slice.reach 60mm
+set acoustics.camera.yaw_deg -90
+set acoustics.camera.pitch_deg 12
+set acoustics.camera.distance 0.15
+set acoustics.camera.target [0, 0, 0.022]

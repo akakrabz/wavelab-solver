@@ -1,0 +1,14 @@
+# The same rod makes a broader J-pole
+# See: A J-pole of 6 mm rod for 435 MHz, only 50 cm tall. Counted in wavelengths the rod is three times as thick as at 146 MHz, so its end has 2.1 kΩ instead of 3.4 and the band under SWR 2 is 5.1 % wide instead of 3.5 %.
+# Try: `set j_pole.wire_diameter 2mm` moves the best match to 444 MHz and the SWR at 435 MHz to 2.1: every thickness needs its own lengths.
+new
+theme dark
+tab antenna
+set element j-pole
+set frequency 435MHz
+set j_pole.wire_diameter 6mm
+set j_pole.spacing 24mm
+set j_pole.radiator_wl 0.4694
+set j_pole.section_wl 0.2534
+set j_pole.tap_wl 0.0195
+set view match

@@ -1,0 +1,15 @@
+# Two AM towers protect another station
+# See: Two short masts at 1 MHz, 75 m apart, the second one 102° behind. At 150° and 210° their waves arrive exactly 180° apart, so two nulls point at the stations that must not be disturbed, and the town in front keeps its signal.
+# Try: `set phase_deg -90` joins both nulls into one at 180°: the cardioid.
+new
+theme dark
+tab antenna
+set frequency 1MHz
+set element hertzian
+set elements 2
+set spacing_wl 0.25
+set phase_deg -102
+set scale db
+set azimuth_cursor_deg 150
+set elevation_cursor_deg 60
+set active_cursor azimuth

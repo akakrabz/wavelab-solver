@@ -1,0 +1,10 @@
+# A 1 GHz wave goes from air into a lossy material: a standing wave in front, and 70.4 % of the power crosses
+new
+theme dark
+example media onto glass
+set medium.eps_r 9
+set medium.conductivity 0.3
+set show.parts on
+set show.markers off
+set clock.t 0.2
+picture wave-boundary.png 1000x625 1.6 --replace

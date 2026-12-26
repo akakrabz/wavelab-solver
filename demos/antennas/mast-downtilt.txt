@@ -1,0 +1,19 @@
+# A mobile mast looks 8° down
+# See: Eight dipoles in a tall pipe, 0.8 λ apart, each fed 40° ahead of the one below: the flat disc becomes a shallow cone, 8° below the horizon all round, with 11.1 dBi. Nothing on the mast is tilted.
+# Try: `set steer_deg 90` makes the disc flat again, and half of its power flies over the town.
+new
+theme dark
+tab antenna
+set frequency 1.8GHz
+set element dipole
+set axis collinear
+set elements 8
+set spacing_wl 0.8
+set steer_deg 98
+set view 3-d
+set scale db
+set pitch_deg 12
+set elevation_cursor_deg 98
+set show.pattern_plot off
+set show.sketch off
+set look.no_captions on

@@ -1,0 +1,13 @@
+# A board doubles the sound, almost
+# See: one microphone in the middle of a bare 60 × 50 mm board, 30 kHz. An endless plate would give +6.0 dB over open air everywhere in front (dashed line); the edges send sound back and make it ripple between about +5.1 and +7.3 dB up to 60° along the board. Below the board it stays under 0 dB.
+# Try: `set acoustics.frequency 10kHz`, then `solve`: the board is now less than 2 λ wide, and straight up the +6.3 dB shrink to +1.6 dB.
+new
+theme dark
+tab acoustics
+example acoustics 3
+part remove c1
+set acoustics.detail coarse
+set acoustics.m1.x 0
+set acoustics.frequency 30kHz
+solve
+set acoustics.view pattern

@@ -1,0 +1,9 @@
+# The fan-shaped beam of a 16-element ultrasonic line array, in the look "paper"
+new
+theme light
+set look.style paper
+example ultrasound 16-element
+set ultrasound.view 3-d
+set ultrasound.clock.playing off
+set look.no_captions on
+picture line-array.png 900x700 1.7778 --replace

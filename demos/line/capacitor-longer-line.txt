@@ -1,0 +1,12 @@
+# A capacitor makes the line look longer
+# See: A capacitor of −j50 Ω reflects everything, like an open end, but the first voltage minimum is 0.125 λ from the end and not 0.25 λ: the pattern of an open line that is λ/8 longer. That is why a plate on top of a short antenna replaces a piece of wire.
+# Try: `set load_x 50` puts a coil there and the first minimum at 0.375 λ, as if the line went on for λ/8 to a short.
+new
+theme dark
+tab line
+set load_r 0
+set load_x -50
+set length_wl 1
+set probe 0.875
+set show.current off
+set clock.t 0.05

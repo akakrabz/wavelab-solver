@@ -1,0 +1,15 @@
+# A bad load, 3 + j4 ohm, seen through 1.22 wavelengths of 50 ohm line that loses 5.2 dB: the SWR falls from 16.8 to 1.73
+new
+theme dark
+tab smith
+set smith.points '[{ name = "load", gamma = [-0.876106, 0.141593], colour = "#e69f00" }, { name = "input", gamma = [0.263107, 0.051045], colour = "#56b4e9" }]'
+set smith.selected 1
+set smith.construction.kind move
+set smith.construction.from [-0.876106, 0.141593]
+set smith.construction.distance_wl 1.222
+set smith.construction.loss_db 5.2
+set smith.show.extrema off
+set smith.show.radial off
+set smith.show.admittance_grid off
+set smith.view.zoom 0.95
+picture smith-lossy-line.png 900x900 1.7778 --replace

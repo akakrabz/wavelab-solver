@@ -1,0 +1,25 @@
+# Where the near field ends
+# See: a very short dipole and a probe at r = λ/2π. There |E|/|H| is 266 Ω and the two are 45° out of phase: halfway between a capacitor, 90°, and a wave, 377 Ω and 0°.
+# Try: `set field.probe.offset_wl [1, 0, 0]`: one wavelength out it is 367 Ω and 0.2°, a wave in all but name.
+# Picture: 1200x800 dark 1.8
+new
+theme dark
+tab field
+set linked off
+set element hertzian
+set box_half_wl 1
+set look.no_captions on
+set show.arrows off
+set show.gizmo off
+set show.box off
+set show.floor off
+set slice.times_r on
+set slice.detail high
+set slice.weak_fades off
+set slice.opacity 1
+set probe.on on
+set probe.offset_wl [0.15915, 0, 0]
+set camera.yaw_deg -62
+set camera.pitch_deg 18
+set camera.distance_wl 3.5
+set camera.target_wl [-0.42, 0, -0.12]

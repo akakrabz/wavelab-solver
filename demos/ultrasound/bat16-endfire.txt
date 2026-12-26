@@ -1,0 +1,13 @@
+# bat16 cannot look along itself
+# See: steered to 75°. The beam is 8.7° wide straight ahead and 12° at 45°, but here it is smeared out to the end of the row, and at −90° a second one is only 1.4 dB weaker.
+# Try: `set ultrasound.drive.off_axis_deg 60`: just usable, 18° wide and with the back quiet again.
+# Picture: 1200x800 dark 1.2
+new
+theme dark
+tab ultrasound
+set array.layout line
+set array.elements 16
+set array.pitch 4.29mm
+set array.diameter 2.6mm
+set drive.law steer
+set drive.off_axis_deg 75

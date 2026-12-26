@@ -1,0 +1,18 @@
+# Steered 60°, a second beam wakes up
+# See: Sixteen dipoles 0.6 λ apart, with the beam 60° off broadside (30° from the row). The limit for that is λ/(1 + sin 60°) = 0.54 λ, so a grating lobe as strong as the beam leaves at 143°, off to the left.
+# Try: `set spacing_wl 0.5` and then `set steer_deg 30` removes the second beam, and the gain rises from 11.0 to 12.9 dBi.
+# Picture: 1200x720
+new
+theme dark
+tab antenna
+set frequency 10GHz
+set element dipole
+set elements 16
+set spacing_wl 0.6
+set steer_deg 30
+set azimuth_cursor_deg 143.2
+set elevation_cursor_deg 60.6
+set view wave
+set look.no_captions on
+set show.pattern_plot off
+set show.sketch off

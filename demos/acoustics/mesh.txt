@@ -1,0 +1,15 @@
+# What the solver sees
+# See: only surfaces are cut into triangles, none of the air: 1,345 corners, one unknown each. At 20 kHz the edges may be 1/4 of a wavelength, 4.3 mm; they are finer along the rim of the board and round the microphone, where the pressure changes fast.
+# Try: `set acoustics.detail fine`, then `solve`: triangles of 1/8 of a wavelength, 2,950 unknowns, and the picture stays nearly the same.
+new
+theme dark
+tab acoustics
+example acoustics 3
+part remove c1
+set acoustics.detail coarse
+part add can c1 8mm 6mm
+set acoustics.frequency 20kHz
+solve
+set acoustics.view scene
+set acoustics.show.mesh on
+set acoustics.slice.on off

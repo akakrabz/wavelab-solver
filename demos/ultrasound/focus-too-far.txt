@@ -1,0 +1,13 @@
+# You cannot focus beyond the near field
+# See: a board of 6 × 6 told to focus at 35 cm. Its near field ends at 14 cm, and the level, bottom right, peaks at 11 cm and is 7 dB lower at the target. Beyond the near field a focus is just a beam.
+# Try: `set ultrasound.drive.target [0, 0, 0.08]`: inside the near field it works, a spot 15 mm wide and 12 dB louder.
+# Picture: 1200x800 dark 1.2
+new
+theme dark
+tab ultrasound
+set array.columns 6
+set array.rows 6
+set drive.target [0, 0, 0.35]
+set beam.map_height 0.45
+set beam.show absolute-db
+set beam.low_picture along-the-beam

@@ -1,0 +1,13 @@
+# A dipole swept through its resonance
+# See: A 97.7 cm dipole of 6 mm wire, one bead every 2 MHz: a capacitor below 146 MHz (lower half), a coil above, and 63 Ω without reactance in between. On 50 Ω the SWR stays under 2 from 139.4 to 152.4 MHz.
+# Try: `set z0 75` moves the curve to the left, because its points are loads in ohms, and the band grows to 138.7–155.3 MHz.
+# Picture: 1200x800 dark 1.8
+new
+theme dark
+tab smith
+set points '[{ name = "130 MHz", impedance = [46.254, -90.808], colour = "#35647e" }, { name = "", impedance = [48.141, -79.276], colour = "#376985" }, { name = "", impedance = [50.093, -67.808], colour = "#396e8c" }, { name = "", impedance = [52.113, -56.393], colour = "#3b7392" }, { name = "", impedance = [54.204, -45.019], colour = "#3d7899" }, { name = "", impedance = [56.369, -33.675], colour = "#3f7da0" }, { name = "", impedance = [58.611, -22.35], colour = "#4182a6" }, { name = "", impedance = [60.934, -11.033], colour = "#4387ad" }, { name = "146 MHz: 63 Ω", impedance = [63.341, 0.286], colour = "#468cb4" }, { name = "", impedance = [65.835, 11.619], colour = "#4891ba" }, { name = "", impedance = [68.422, 22.977], colour = "#4a96c1" }, { name = "", impedance = [71.106, 34.37], colour = "#4c9bc8" }, { name = "", impedance = [73.89, 45.809], colour = "#4ea0ce" }, { name = "", impedance = [76.78, 57.307], colour = "#50a5d5" }, { name = "", impedance = [79.782, 68.874], colour = "#52aadc" }, { name = "", impedance = [82.9, 80.521], colour = "#54afe2" }, { name = "162 MHz", impedance = [86.141, 92.262], colour = "#56b4e9" }]'
+set compass_circles [0.333333]
+set selected none
+set show.rim off
+set view.zoom 1.35
+set view.center [0.05, 0]

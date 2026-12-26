@@ -1,0 +1,17 @@
+# λ/2 apart, a row fires both ways
+# See: Eight sources λ/2 apart, 180° from one to the next, are meant to beam along +x. But 180° forward is also 180° backward, so a second beam as strong leaves the other end: end-fire needs less than λ/2.
+# Try: `set spacing_wl 0.4` and then `set steer_deg 0` leaves only one end, and the gain rises from 9.0 to 10.9 dBi.
+new
+theme dark
+tab antenna
+set element isotropic
+set elements 8
+set spacing_wl 0.5
+set steer_deg 0
+set view 3-d
+set look.no_captions on
+set yaw_deg 40
+set pitch_deg 22
+set azimuth_cursor_deg 180
+set elevation_cursor_deg 270
+set active_cursor azimuth

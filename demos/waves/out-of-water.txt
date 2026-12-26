@@ -1,0 +1,12 @@
+# More field outside, yet less power
+# See: A wave leaves water (εr = 80) for air, and E grows to 1.80 times the incoming field, with its maximum at the surface. Still only 36 % of the power gets out, because H falls to 0.20 and power needs both.
+# Try: `set medium_1.eps_r 1` and then `set medium.eps_r 80` turns the way round: the same 36 % cross, but now E falls to 0.20 and has its minimum at the surface.
+new
+theme dark
+tab media
+set scene two-media
+set frequency 1GHz
+set medium_1.eps_r 80
+set medium.eps_r 1
+set medium.conductivity 0
+set window_wl 1.5

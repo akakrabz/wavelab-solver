@@ -1,0 +1,17 @@
+# Young's two slits, made with antennas
+# See: Two sources 2 λ apart, in phase: along the dashed lines the paths differ by 0, 1 or 2 λ and the waves add, between them they cancel. That makes 8 equal beams in this plane.
+# Try: `set phase_deg 180` swaps beams and nulls, and straight ahead there is silence.
+# Picture: 1200x760
+new
+theme dark
+tab antenna
+set element isotropic
+set elements 2
+set spacing_wl 2
+set view wave
+set look.no_captions on
+set show.pattern_plot off
+set show.sketch off
+set cut_phi_deg 90
+set azimuth_cursor_deg 60
+set clock.t 0.15

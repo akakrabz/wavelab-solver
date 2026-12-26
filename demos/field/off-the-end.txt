@@ -1,0 +1,29 @@
+# Off the end of the wire
+# See: a probe 1.2 λ above a short dipole, right on its axis. E is there, but it points along the ray, falls as 1/r² and has no H beside it. So no power leaves this way: the yellow arrows of mean power fade out.
+# Try: `set field.probe.offset_wl [1.2, 0, 0]`: as far away, but beside the wire, E is 3.7 times as strong and comes with its H, 370 Ω.
+# Picture: 1200x800 dark 1.8
+new
+theme dark
+tab field
+set linked off
+set look.no_captions on
+set show.arrows off
+set show.gizmo off
+set show.box off
+set show.floor off
+set slice.detail high
+set slice.weak_fades off
+set slice.opacity 1
+set slice.times_r on
+set element hertzian
+set box_half_wl 2
+set probe.on on
+set probe.offset_wl [0, 0, 1.2]
+set probe.inset off
+set glyphs.on on
+set glyphs.show power-flow
+set glyphs.where x-z
+set camera.yaw_deg -62
+set camera.pitch_deg 14
+set camera.distance_wl 6.6
+set camera.target_wl [0.1, 0, 0]

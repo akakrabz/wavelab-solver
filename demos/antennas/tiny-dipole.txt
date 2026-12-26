@@ -1,0 +1,12 @@
+# A tiny dipole has almost full gain
+# See: This dipole is λ/20 long, yet it has 1.76 dBi, only 0.4 dB less than a half-wave dipole. Its weak point is the resistance, 0.49 Ω at the feed instead of 73 Ω: one ohm of loss in wire and coil eats two thirds of the power.
+# Try: `set length_wl 0.5` makes the ring hardly flatter (2.15 dBi), but the resistance 150 times higher.
+new
+theme dark
+tab antenna
+set element dipole
+set frequency 7.1MHz
+set length_wl 0.05
+set elevation_cursor_deg 90
+set view 3-d
+set look.no_captions on

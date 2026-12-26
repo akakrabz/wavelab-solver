@@ -1,0 +1,23 @@
+# Energy passes twice per period
+# See: the energy density round a dipole, seen from above. The bright rings are λ/2 apart, not λ, because energy goes as E²: a crest with E up and a trough with E down carry the same.
+# Try: `set field.slice.quantity ez`: now the rings of one colour are a full λ apart.
+new
+theme dark
+tab field
+set linked off
+set look.no_captions on
+set show.arrows off
+set show.gizmo off
+set show.box off
+set show.floor off
+set slice.detail high
+set slice.weak_fades off
+set slice.opacity 1
+set slice.times_r on
+set box_half_wl 3
+set slice.quantity energy
+set slice.plane x-y
+set camera.yaw_deg -62
+set camera.pitch_deg 40
+set camera.distance_wl 9
+set camera.target_wl [0.2, 0, -0.2]

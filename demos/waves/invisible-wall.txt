@@ -1,0 +1,15 @@
+# A wall that no wave can see
+# See: The wall has εr = 4 and also μr = 4: the wave inside is four times slower and shorter, yet the reflected wave (pink) is zero. η = √(μ/ε) is still 377 Ω, and only η decides about reflection.
+# Try: `set medium.mu_r 1` makes it plain glass: η halves, 11 % of the power bounces and the SWR in front is 2.
+new
+theme dark
+tab media
+set scene two-media
+set frequency 1GHz
+set medium.eps_r 4
+set medium.mu_r 4
+set medium.conductivity 0
+set window_wl 8
+set show.h off
+set show.parts on
+set clock.t 0.1

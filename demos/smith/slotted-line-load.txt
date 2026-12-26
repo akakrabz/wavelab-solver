@@ -1,0 +1,12 @@
+# Find the load from a voltage minimum
+# See: Exam classic: SWR 3 on a 50 Ω line and the first voltage minimum 0.15 λ from the load. At a minimum z = 1/3, and from that point 0.15 λ toward the load, counterclockwise, is the load itself: 39.9 − j50.5 Ω.
+# Try: `set construction.distance_wl 0.15` makes the classic mistake, the wrong way round: +j1.01 instead of −j1.01, a coil instead of a capacitor.
+new
+theme dark
+tab smith
+set points '[{ name = "measured here", gamma = [-0.5, 0], colour = "#56b4e9" }, { name = "load: 39.9 − j50.5 Ω", gamma = [0.154508, -0.475528], colour = "#e69f00" }]'
+set selected 1
+set construction.kind move
+set construction.from [-0.5, 0]
+set construction.distance_wl -0.15
+set show.radial on

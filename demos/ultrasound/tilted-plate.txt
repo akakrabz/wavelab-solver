@@ -1,0 +1,16 @@
+# A smooth wall hides at an angle
+# See: bat16 scans a smooth plate, 25 cm long and tilted by 25°. Like a mirror it throws the sound away, and only its two ends send an echo back: it looks like two things with nothing between.
+# Try: `set ultrasound.imaging.plate_tilt_deg 0`: facing the array, it answers from its middle.
+new
+theme dark
+tab ultrasound
+set array.layout line
+set array.elements 16
+set array.pitch 4.29mm
+set array.diameter 2.6mm
+set view imaging
+set imaging.scene plate
+set imaging.plate_tilt_deg 25
+set imaging.range 1.0
+set imaging.half_angle_deg 40
+set imaging.map_only on

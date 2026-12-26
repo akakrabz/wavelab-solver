@@ -1,0 +1,14 @@
+# A quarter wave turns short into open
+# See: A quarter wavelength is half a turn on the chart, so behind it the generator sees the short as an open circuit. On the way there it sees a coil: j20.7 Ω after λ/16, j50 Ω after λ/8, j121 Ω after 3λ/16.
+# Try: `set construction.distance_wl 0.375` goes past the open end, where the same short is a capacitor of −j50 Ω (z = −j1).
+# Picture: 1200x800 dark 1.8
+new
+theme dark
+tab smith
+set points '[{ name = "short", gamma = [-1, 0], colour = "#e69f00" }, { name = "λ/16:  j20.7 Ω", impedance = [0, 20.711], colour = "#56b4e9" }, { name = "λ/8:  j50 Ω", impedance = [0, 50], colour = "#56b4e9" }, { name = "3λ/16:  j121 Ω", impedance = [0, 120.711], colour = "#56b4e9" }, { name = "open", gamma = [1, 0], colour = "#35c48f" }]'
+set selected none
+set construction.kind move
+set construction.from [-1, 0]
+set construction.distance_wl 0.25
+set show.rim off
+set view.zoom 0.95

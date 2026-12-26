@@ -1,0 +1,6 @@
+# A twin trap, which can hold a small bead in the air: wave, target plane, phase of every element, beam pattern
+new
+theme dark
+example ultrasound twin
+set ultrasound.clock.playing off
+picture twin-trap.png 1000x700 1.6 --replace

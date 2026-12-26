@@ -1,0 +1,20 @@
+# A balloon of CO₂ focuses sound
+# See: a flat 40 kHz wave through a balloon 50 mm wide. Sound is slower in CO₂, 267 m/s against 344 in air, so the balloon bends it together like a glass ball bends light: a bright streak behind it.
+# Try: `set ultrasound.time.paint '[[0, 0.045, 0.025, "helium"]]'`: sound is faster in helium, and the same balloon now spreads it and leaves a shadow.
+# Picture: 1020x680 dark 1.275
+new
+theme dark
+tab ultrasound
+set array.layout line
+set array.elements 16
+set array.pitch 5mm
+set array.diameter 4.5mm
+set drive.law flat
+set view time-domain
+set time.signal continuous
+set time.obstacle none
+set time.paint '[[0, 0.045, 0.025, "co2"]]'
+set time.show peak
+set time.map_only on
+set clock.t 5
+set time.brightness 0.6

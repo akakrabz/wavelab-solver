@@ -1,0 +1,24 @@
+# One can, three ways to listen
+# See: eight microphones, a can 14 mm behind them, an echo from 20° almost in the plane of the board. Steered by places alone, the array shows false copies, the strongest at −11.2 dB; calibrated with the solved patterns −18.5 dB; the sharp method −27.3 dB.
+# Try: `set acoustics.array.echoes in-front`: for echoes from in front the typical copy of the plain way falls from −10.4 to −14.9 dB.
+new
+theme dark
+tab acoustics
+example acoustics 3
+part remove c1
+set acoustics.detail coarse
+set acoustics.board.depth 30mm
+set acoustics.m1.x -15.015mm
+set acoustics.m1.y 8mm
+part add microphone m2 -10.725mm 8mm
+part add microphone m3 -6.435mm 8mm
+part add microphone m4 -2.145mm 8mm
+part add microphone m5 2.145mm 8mm
+part add microphone m6 6.435mm 8mm
+part add microphone m7 10.725mm 8mm
+part add microphone m8 15.015mm 8mm
+part add can c1 0 -6mm
+set acoustics.array.echoes along-the-board
+set acoustics.array.tilt_deg 75
+solve
+set acoustics.view array

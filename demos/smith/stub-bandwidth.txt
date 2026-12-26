@@ -1,0 +1,13 @@
+# Two stub matches, two bandwidths
+# See: Both stubs match a load of 100 + j50 Ω exactly at f₀, in the centre, and drift away from it in beads of 2.5 %. The green one (λ/8 long, 0.199 λ from the load) stays under SWR 2 from 0.84 to 1.24 f₀, the red one (3λ/8 long, 0.375 λ away) only from 0.89 to 1.07 f₀: more line, less bandwidth.
+# Try: `set compass_circles [0.2]` draws SWR 1.5, where the green match still holds over 22 % of the frequency and the red one over 10 %.
+# Picture: 1200x800 dark 1.8
+new
+theme dark
+tab smith
+set points '[{ name = "0.85 f₀, short stub", gamma = [0.084179, 0.29949], colour = "#246c52" }, { name = "", gamma = [0.088598, 0.241429], colour = "#267357" }, { name = "", gamma = [0.084568, 0.184971], colour = "#277b5c" }, { name = "", gamma = [0.072713, 0.13154], colour = "#298261" }, { name = "", gamma = [0.053927, 0.082333], colour = "#2a8966" }, { name = "", gamma = [0.029295, 0.038276], colour = "#2b916b" }, { name = "", gamma = [-0.000001, -0.000001], colour = "#2d9870" }, { name = "", gamma = [-0.032762, -0.032149], colour = "#2e9f75" }, { name = "", gamma = [-0.067837, -0.058078], colour = "#30a77a" }, { name = "", gamma = [-0.104177, -0.077903], colour = "#31ae80" }, { name = "", gamma = [-0.140862, -0.091904], colour = "#32b585" }, { name = "", gamma = [-0.177113, -0.100471], colour = "#34bd8a" }, { name = "1.15 f₀", gamma = [-0.212297, -0.104067], colour = "#35c48f" }, { name = "0.85 f₀, long stub", gamma = [-0.374088, 0.093161], colour = "#8a402f" }, { name = "", gamma = [-0.329394, 0.118922], colour = "#934331" }, { name = "", gamma = [-0.274425, 0.134198], colour = "#9d4734" }, { name = "", gamma = [-0.210152, 0.134953], colour = "#a74a36" }, { name = "", gamma = [-0.139066, 0.116276], colour = "#b14e38" }, { name = "", gamma = [-0.066163, 0.07281], colour = "#ba523a" }, { name = "", gamma = [0, 0], colour = "#c4553c" }, { name = "", gamma = [0.04682, -0.103483], colour = "#ce593f" }, { name = "", gamma = [0.059049, -0.232356], colour = "#d85c41" }, { name = "", gamma = [0.023263, -0.372151], colour = "#e26043" }, { name = "", gamma = [-0.065424, -0.500588], colour = "#eb6446" }, { name = "", gamma = [-0.19873, -0.594513], colour = "#f56748" }, { name = "1.15 f₀", gamma = [-0.357271, -0.638879], colour = "#ff6b4a" }, { name = "load", gamma = [0.4, 0.2], colour = "#f0e442" }]'
+set compass_circles [0.333333]
+set selected none
+set show.rim off
+set view.zoom 1.45
+set view.center [0, -0.12]

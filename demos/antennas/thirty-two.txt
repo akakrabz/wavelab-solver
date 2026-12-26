@@ -1,0 +1,17 @@
+# 32 elements: 18.5 dBi and 3.2°
+# See: Each time the number doubles, the beam halves and the gain rises 3 dB: 8, 16, 32 dipoles give 12.4, 15.5, 18.5 dBi. Only the first side lobe (yellow) stays where it was, at -13 dB.
+# Try: `set taper binomial` removes the side lobes, for a price: the beam grows from 3.2° to 10.9° and 5 dB of gain are gone.
+new
+theme dark
+tab antenna
+set frequency 10GHz
+set element dipole
+set elements 32
+set spacing_wl 0.5
+set scale db
+set cut_phi_deg 90
+set elevation_cursor_deg 30
+set view cuts
+set active_cursor azimuth
+set azimuth_cursor_deg 84.9
+set show.sketch off

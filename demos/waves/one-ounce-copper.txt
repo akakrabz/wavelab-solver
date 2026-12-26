@@ -1,0 +1,12 @@
+# 1 oz copper is one skin deep
+# See: The plot is 70 µm wide, a foil of 2 oz copper: at 3.57 MHz the skin depth is 35 µm, just the first ounce, and 13.5 % of the field reaches the far side. Below this frequency thicker copper helps, above it hardly.
+# Try: `set frequency 57MHz` is 16 times the frequency and a quarter of the depth, 8.8 µm: even behind 1 oz only 2 % of the field is left.
+new
+theme dark
+tab media
+set frequency 3.57MHz
+set medium.eps_r 1
+set medium.conductivity 5.8e7
+set window_wl 0.3185
+set show.reference off
+set show.h off

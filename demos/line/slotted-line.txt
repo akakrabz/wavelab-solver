@@ -1,0 +1,12 @@
+# Measure a load without touching it
+# See: The old slotted line: move a probe along and note V max = 750 mV and V min = 250 mV, so SWR 3, with the first minimum 0.150 λ from the load, where Z is a pure 50 / 3 = 16.7 Ω. That is enough to know the load, 39.9 − j50.5 Ω; the Smith chart demo slotted-line-load shows how.
+# Try: `set load_x 50.54` keeps the SWR and moves the first minimum to 0.350 λ: SWR alone does not know the sign of X.
+new
+theme dark
+tab line
+set load_r 39.85
+set load_x -50.54
+set length_wl 1.2
+set probe 0.875
+set show.current off
+set clock.t 0.3

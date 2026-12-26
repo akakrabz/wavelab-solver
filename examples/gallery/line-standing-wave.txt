@@ -1,0 +1,12 @@
+# A standing wave on a line with a load of 20 + j35 ohm: forward wave, reflected wave, their sum and its envelope
+new
+theme dark
+example line 1
+set load_r 20
+set load_x 35
+set length_wl 1.05
+set show.parts on
+set show.impedance off
+set clock.t 0.35
+set probe 0.5
+picture line-standing-wave.png 1000x625 1.6 --replace

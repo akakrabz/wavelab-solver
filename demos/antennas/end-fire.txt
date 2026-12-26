@@ -1,0 +1,16 @@
+# End-fire: ten sources push one wave
+# See: Ten sources λ/4 apart, each 90° behind the one before, which is just the delay of the passing wave: to the right all ten add up, to the left they cancel. D = 4Nd/λ = 10, so 10 dBi.
+# Try: `set phase_deg 90` turns the wave round, and it leaves to the left.
+new
+theme dark
+tab antenna
+set element isotropic
+set elements 10
+set spacing_wl 0.25
+set phase_deg -90
+set view wave
+set azimuth_cursor_deg 180
+set elevation_cursor_deg 270
+set look.no_captions on
+set show.pattern_plot off
+set show.sketch off

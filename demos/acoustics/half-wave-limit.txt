@@ -1,0 +1,21 @@
+# Too high for the spacing
+# See: eight microphones 4.29 mm apart, half a wavelength at 40 kHz, on a small bare board. Above that the array takes one direction for another: at 45 kHz the worst false copy is as loud as the echo, at 60 kHz the typical one too.
+# Try: `set acoustics.study.figure width`: the right plot shows why one goes there all the same, the beam narrows from 22° at 30 kHz to 10.9° at 60 kHz.
+new
+theme dark
+tab acoustics
+example acoustics 3
+part remove c1
+set acoustics.detail coarse
+set acoustics.board.width 45mm
+set acoustics.board.depth 14mm
+set acoustics.m1.x -15.015mm
+set acoustics.m1.y 0mm
+part add microphone m2 -10.725mm 0mm
+part add microphone m3 -6.435mm 0mm
+part add microphone m4 -2.145mm 0mm
+part add microphone m5 2.145mm 0mm
+part add microphone m6 6.435mm 0mm
+part add microphone m7 10.725mm 0mm
+part add microphone m8 15.015mm 0mm
+sweep frequency 30kHz 60kHz 7

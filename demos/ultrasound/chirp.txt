@@ -1,0 +1,18 @@
+# A chirp tells two rods apart
+# See: two rods, one 45 mm behind the other, and a chirp 103 mm long. In the signal, blue, their echoes run into each other; the matched filter, orange, squeezes each chirp to a peak: 206 mm and 252 mm.
+# Try: `set ultrasound.time.chirp_span 0`: the same length on one frequency gives one wide lump. This is why bats and radars chirp.
+# Picture: 1080x720 dark 1.35
+new
+theme dark
+tab ultrasound
+set array.layout line
+set array.elements 1
+set array.diameter 10mm
+set drive.target [0, 0, 0.2]
+set view time-domain
+set time.obstacle "two rods"
+set time.signal chirp
+set time.chirp_span 0.6
+set time.cycles 12
+set time.brightness 2
+set clock.t 5

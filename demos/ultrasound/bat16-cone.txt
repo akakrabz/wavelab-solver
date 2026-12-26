@@ -1,0 +1,27 @@
+# bat16 cannot tell up from down
+# See: a row of 16 microphones, steered to 30°. The beam is no pencil but a piece of a cone round the row: it cuts a plane 10 cm up in a curved band. Along that band everything sounds the same to bat16.
+# Try: `set ultrasound.drive.off_axis_deg 0`: the cone opens into a flat fan, and the band becomes straight.
+new
+theme dark
+tab ultrasound
+set array.layout line
+set array.elements 16
+set array.pitch 4.29mm
+set array.diameter 2.6mm
+set drive.law steer
+set drive.off_axis_deg 30
+set view 3-d
+set look.no_captions on
+set space.slice_xz off
+set space.slice_yz off
+set space.show db
+set space.range_db 25
+set space.slice_opacity 1
+set space.surface_12db off
+set space.surface_opacity 0.6
+set space.phase_key off
+set space.box off
+set space.camera.yaw_deg -115
+set space.camera.pitch_deg 28
+set space.camera.distance 0.3
+set space.camera.target [0.022, 0, 0.066]

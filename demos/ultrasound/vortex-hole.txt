@@ -1,0 +1,10 @@
+# More turns, a wider hole
+# See: the phases run three times round the board. On the axis every phase meets its opposite: exact silence, in a ring of sound 24 mm across.
+# Try: `set ultrasound.drive.turns 1`: the ring shrinks to 11 mm and gets 5.5 dB louder.
+# Picture: 1200x800 dark 1.2
+new
+theme dark
+tab ultrasound
+set drive.law vortex
+set drive.turns 3
+set drive.target [0, 0, 0.06]

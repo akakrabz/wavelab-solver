@@ -1,0 +1,24 @@
+# When does an array send a second beam? Eight dipoles at growing distances.
+#
+#   wavelab-solver --run examples/array-spacing.txt | grep -e -- -e "lobes at" -e HPBW
+#
+# Look at "lobes at": one angle is the beam alone, more are grating lobes. The first one
+# appears at d = 1 / (1 + |cos γ₀|) wavelengths, with γ₀ the beam angle from the array.
+new
+example antenna 8 dipoles, broadside
+print -- Broadside, 0.5 wavelengths apart: one beam
+report
+print -- 0.9 wavelengths: still one, and narrower
+set spacing_wl 0.9
+report
+print -- 1 wavelength: full beams along the array too
+set spacing_wl 1
+report
+print -- Steered to 60 degrees the limit is 1 / 1.5 = 0.67 wavelengths. At 0.6:
+set spacing_wl 0.6
+set steer_deg 60
+report
+print -- At 0.7. Steer again: a new distance keeps the phase step, not the angle
+set spacing_wl 0.7
+set steer_deg 60
+report

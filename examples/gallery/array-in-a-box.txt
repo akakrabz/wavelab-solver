@@ -1,0 +1,22 @@
+# Eight half-wave dipoles steered by 30 degrees: their field on a plane, and the power they send into the walls of the box
+new
+theme dark
+tab field
+example 4
+set look.no_captions on
+set field.show.arrows off
+set field.show.box off
+set field.show.gizmo off
+set field.slice.times_r on
+set field.slice.detail high
+set field.slice.weak_fades off
+set field.slice.opacity 1
+set field.shells.on on
+set field.shells.wavefronts off
+set field.shells.pattern walls
+set field.camera.projection orthographic
+set field.camera.distance_wl 22
+set field.camera.pitch_deg 27
+set field.camera.target_wl [0.8, 0.8, 0.05]
+pause
+picture array-in-a-box.png 800x560 2 --replace

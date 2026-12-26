@@ -1,0 +1,40 @@
+# Match a 100 ohm load to a 50 ohm generator with a quarter-wave section.
+#
+#   wavelab-solver --run examples/quarter-wave.txt
+#
+# The section needs Z0 = sqrt(50 * 100) = 70.71 ohm and a length of 0.25 wavelengths.
+# The line tab and the Smith chart must agree: the generator sees 50 ohm.
+
+new
+
+print -- Without the section: 100 ohm at the end of a 50 ohm line
+tab line
+set mode sinusoidal
+set generator_r 50
+set load custom
+set load_r 100
+set load_x 0
+set z0 50
+set length_wl 0.25
+report
+
+print -- With the section. Look for Z in = 50 ohm and 100 % delivered
+set z0 70.71
+report
+
+print -- 20 % below the design frequency the section is only 0.20 wavelengths long
+set length_wl 0.2
+report
+set length_wl 0.25
+
+print -- The same on the Smith chart, drawn for the 70.71 ohm of the section
+# 100 ohm is Γ = (100 - 70.71) / (100 + 70.71) = 0.1716. A quarter wave turns it by
+# half a circle to -0.1716, which is 50 ohm.
+tab smith
+set z0 70.71
+set points '[{ name = "load", gamma = [0.1716, 0] }, { name = "input", gamma = [-0.1716, 0] }]'
+set construction.kind move
+set construction.from [0.1716, 0]
+set construction.distance_wl 0.25
+set selected 1
+report

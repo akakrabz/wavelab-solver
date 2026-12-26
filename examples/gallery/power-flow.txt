@@ -1,0 +1,11 @@
+# Packets of energy stream out of eight steered dipoles, over the wave that they belong to
+new
+theme dark
+example field power flow
+set field.clock.playing off
+set field.clock.t 0
+set field.slice.detail high
+set field.camera.distance_wl 27
+set look.no_captions on
+set field.show.arrows off
+picture power-flow.png 900x700 1.7778 --replace

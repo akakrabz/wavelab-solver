@@ -1,0 +1,29 @@
+# Beside a half-wave dipole, H rules
+# See: the probe sits 0.07 λ from the middle of the wire. |E|/|H| is only 102 Ω, and still E and H are exactly in phase: in this plane no power sloshes to and fro, however close you go.
+# Try: `set field.element hertzian`: a very short dipole at the same place has 720 Ω and 85° between E and H, almost a capacitor.
+# Picture: 1200x800 dark 1.8
+new
+theme dark
+tab field
+set linked off
+set box_half_wl 1
+set look.no_captions on
+set show.arrows off
+set show.gizmo off
+set show.box off
+set show.floor off
+set glyphs.on on
+set glyphs.field both
+set glyphs.where x-y
+set slice.plane x-y
+set slice.quantity ez
+set slice.times_r on
+set slice.detail high
+set slice.weak_fades off
+set slice.opacity 1
+set probe.on on
+set probe.offset_wl [0.07, 0, 0]
+set camera.distance_wl 3
+set camera.pitch_deg 38
+set camera.yaw_deg -62
+set camera.target_wl [-0.12, 0, -0.1]

@@ -1,0 +1,24 @@
+# A 3 λ wire paints three belts
+# See: the power of a dipole 3 λ long on a globe of radius 11 λ. The strongest belts lean toward the wire, 46° from it; the one at the equator is 3 dB weaker. A long wire is not a strong broadside antenna.
+# Try: `set field.length_wl 2.5`: five belts, and the strongest only 32° from the wire.
+new
+theme dark
+tab field
+set linked off
+set look.no_captions on
+set show.arrows off
+set show.gizmo off
+set show.box off
+set slice.detail high
+set slice.weak_fades off
+set slice.opacity 1
+set slice.on off
+set length_wl 3
+set box_half_wl 12
+set shells.on on
+set shells.wavefronts off
+set shells.pattern sphere
+set shells.floor_db -20
+set camera.yaw_deg -60
+set camera.pitch_deg 24
+set camera.distance_wl 38

@@ -1,0 +1,13 @@
+# A board that the sound overlooks
+# See: the same 60 × 50 mm board at 1 kHz, where λ is 34 cm. The microphone hears all round like one in open air, +0.6 dB at most: a plate doubles the pressure only if it is not small against the wavelength.
+# Try: `set acoustics.frequency 5kHz`, then `solve`: straight up it hears +10.4 dB, more than an endless plate gives, because the sound from all edges arrives there almost in step.
+new
+theme dark
+tab acoustics
+example acoustics 3
+part remove c1
+set acoustics.detail coarse
+set acoustics.m1.x 0
+set acoustics.frequency 1kHz
+solve
+set acoustics.view pattern

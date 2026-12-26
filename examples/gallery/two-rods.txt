@@ -1,0 +1,14 @@
+# One millisecond after a 40 kHz burst from the left: two 25 mm rods send back round echoes that cross each other (2-D model)
+new
+theme dark
+tab ultrasound
+example rods
+set look.no_captions on
+set ultrasound.view time-domain
+set ultrasound.time.map_only on
+set ultrasound.time.show wave-glow
+set ultrasound.time.grid fine
+set ultrasound.time.brightness 1.6
+set ultrasound.clock.t 1.93
+pause
+picture two-rods.png 800x480 2 --replace

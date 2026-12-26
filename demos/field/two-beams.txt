@@ -1,0 +1,29 @@
+# One phase step, two beams
+# See: four dipoles λ apart, each the negative of its neighbour. Going 30° left or right makes the path λ/2 longer per step, so both sides are in step: two equal beams, and straight ahead a null.
+# Try: `set field.spacing_wl 0.5`: with λ/2 between them the beams move to the ends of the row.
+new
+theme dark
+tab field
+set linked off
+set elements 4
+set spacing_wl 1
+set phase_deg 180
+set box_half_wl 8
+set look.no_captions on
+set show.arrows off
+set show.box off
+set show.gizmo off
+set slice.plane x-y
+set slice.times_r on
+set slice.detail high
+set slice.weak_fades off
+set slice.opacity 1
+set shells.on on
+set shells.wavefronts off
+set shells.pattern walls
+set camera.projection orthographic
+set camera.distance_wl 34
+set camera.yaw_deg -60
+set camera.pitch_deg 27
+set shells.floor_db -20
+set camera.target_wl [0.8, 0.8, 0]

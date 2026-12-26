@@ -1,0 +1,17 @@
+# A silent spot before a loud disc
+# See: a disc of 91 parts, 12 mm wide, all in phase in water at 1 MHz. On the axis the middle and the rim cancel 11 mm in front of it, 25 dB down; the last and loudest place is at a²/λ = 24 mm.
+# Try: `set ultrasound.array.frequency 2MHz`: both move out to twice the distance, 24 mm and 49 mm.
+# Picture: 1200x800 dark 1.2
+new
+theme dark
+tab ultrasound
+set medium.name water
+set array.layout hex
+set array.rings 5
+set array.frequency 1MHz
+set array.pitch 1.2mm
+set array.diameter 1.1mm
+set drive.law flat
+set beam.show db
+set beam.low_picture along-the-beam
+set beam.map_height 0.045

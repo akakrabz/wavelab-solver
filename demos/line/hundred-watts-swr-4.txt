@@ -1,0 +1,13 @@
+# 100 W at SWR 4: double voltage
+# See: 100 W into 200 Ω through a 50 Ω cable: 200 V at every voltage maximum and 4 A a quarter wave away, where a matched cable has 100 V and 2 A (peak). So 100 W at SWR 4 need a cable that can take 400 W.
+# Try: `set load_r 12.5` is also SWR 4 and 100 W, but now the 4 A are at the load and the 200 V λ/4 before it.
+new
+theme dark
+tab line
+set generator_voltage 250
+set load_r 200
+set load_x 0
+set length_wl 1
+set probe 0.75
+set show.impedance off
+set clock.t 0.06

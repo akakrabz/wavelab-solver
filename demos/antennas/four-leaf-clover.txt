@@ -1,0 +1,17 @@
+# Exam: d = λ, opposite phases
+# See: Two dipoles 1 λ apart, one driven the other way round, cancel broadside, and also along the row, because 360° of path keeps them opposite. At 60° the path adds the missing 180°: four equal lobes.
+# Try: `set phase_deg 0` turns the lobes into nulls, and the beams now lie broadside and along the row.
+new
+theme dark
+tab antenna
+set element dipole
+set elements 2
+set spacing_wl 1
+set phase_deg 180
+set view 3-d
+set look.no_captions on
+set show.pattern_plot off
+set yaw_deg 30
+set pitch_deg 38
+set azimuth_cursor_deg 60
+set elevation_cursor_deg 42

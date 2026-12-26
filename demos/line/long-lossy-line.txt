@@ -1,0 +1,12 @@
+# Long lossy lines always look matched
+# See: Near the open end R and X swing off the scale, but farther back the echo has lost more and the swing dies out: after 3 λ and 12 dB (one way) the generator sees 56.7 Ω. A long cheap cable matches anything, by burning the power.
+# Try: `set load short` puts the opposite at the end, and the generator still sees 44.1 Ω.
+new
+theme dark
+tab line
+set load open
+set length_wl 3
+set loss_db 12
+set probe 0.5
+set show.current off
+set clock.t 0.1

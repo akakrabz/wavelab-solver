@@ -1,0 +1,23 @@
+# A bright spot behind the board
+# See: a microphone in the middle of a round board, 40 mm wide, sends at 40 kHz. Straight below, where the shadow should be deepest, runs a bright beam, far away +1.8 dB over open air as if no board were there: the whole edge is equally far from there and acts as a second source, in step all round.
+# Try: `set acoustics.m1.x 8mm`, then `solve`: off the middle the edge is no longer equally far, and the beam behind the board leans away and splits.
+new
+theme dark
+tab acoustics
+example acoustics 3
+part remove c1
+set acoustics.detail coarse
+set acoustics.board.width 40mm
+set acoustics.board.depth 40mm
+set acoustics.board.outline '[[0.5, 0.0], [0.4904, 0.0975], [0.4619, 0.1913], [0.4157, 0.2778], [0.3536, 0.3536], [0.2778, 0.4157], [0.1913, 0.4619], [0.0975, 0.4904], [0.0, 0.5], [-0.0975, 0.4904], [-0.1913, 0.4619], [-0.2778, 0.4157], [-0.3536, 0.3536], [-0.4157, 0.2778], [-0.4619, 0.1913], [-0.4904, 0.0975], [-0.5, 0.0], [-0.4904, -0.0975], [-0.4619, -0.1913], [-0.4157, -0.2778], [-0.3536, -0.3536], [-0.2778, -0.4157], [-0.1913, -0.4619], [-0.0975, -0.4904], [-0.0, -0.5], [0.0975, -0.4904], [0.1913, -0.4619], [0.2778, -0.4157], [0.3536, -0.3536], [0.4157, -0.2778], [0.4619, -0.1913], [0.4904, -0.0975]]'
+set acoustics.m1.x 0
+set acoustics.frequency 40kHz
+solve
+set acoustics.view scene
+set acoustics.show.names off
+set acoustics.slice.reach 70mm
+set acoustics.slice.at 0
+set acoustics.camera.yaw_deg -90
+set acoustics.camera.pitch_deg -10
+set acoustics.camera.distance 0.17
+set acoustics.camera.target [0, 0, 0.008]

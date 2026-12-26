@@ -1,0 +1,5 @@
+# A J-pole for 146 MHz: voltage and current along the bent wire, the tap where the coax sees 50 ohm, and the SWR around it
+new
+theme dark
+example antenna j-pole for 2 m
+picture j-pole.png 960x640 1.6667 --replace

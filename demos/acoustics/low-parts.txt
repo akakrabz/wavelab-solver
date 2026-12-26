@@ -1,0 +1,25 @@
+# How tall may a part be?
+# See: a block 20 × 4 mm lies 9 mm behind eight microphones and grows from 0.5 to 6.5 mm; echoes come almost along the board at 40 kHz, λ = 8.6 mm. At 0.5 mm the typical false copy is −28 dB, at 1.5 mm −22 dB, at 6.5 mm −10 dB: only flat parts are harmless.
+# Try: `set acoustics.study.figure pointing`: from 4.5 mm on some echoes appear about 20° beside their true direction.
+new
+theme dark
+tab acoustics
+example acoustics 3
+part remove c1
+set acoustics.detail coarse
+set acoustics.board.width 50mm
+set acoustics.board.depth 24mm
+set acoustics.m1.x -15.015mm
+set acoustics.m1.y 6mm
+part add microphone m2 -10.725mm 6mm
+part add microphone m3 -6.435mm 6mm
+part add microphone m4 -2.145mm 6mm
+part add microphone m5 2.145mm 6mm
+part add microphone m6 6.435mm 6mm
+part add microphone m7 10.725mm 6mm
+part add microphone m8 15.015mm 6mm
+part add block b1 0 -3mm
+set acoustics.b1.width 20mm
+set acoustics.b1.depth 4mm
+set acoustics.array.echoes along-the-board
+sweep b1.height 0.5mm 6.5mm 7

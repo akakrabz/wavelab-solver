@@ -1,0 +1,23 @@
+# A hot grain and its six ghosts
+# See: 331 elements at 1 MHz press 5.6 MPa into a grain 3 mm wide and 22 mm long, 8 cm deep in tissue. They stand 2.6 λ apart, so six grating lobes appear round it, only 8 dB weaker.
+# Try: `set ultrasound.array.layout spiral` and `set ultrasound.array.elements 256`: nothing repeats any more, and the ghosts melt into a faint ring.
+# Picture: 1200x800 dark 1.5
+new
+theme dark
+tab ultrasound
+set medium.name soft-tissue
+set array.layout hex
+set array.rings 10
+set array.frequency 1MHz
+set array.pitch 4mm
+set array.diameter 3.8mm
+set array.output 5kPa
+set drive.target [0, 0, 0.08]
+set view 3-d
+set look.no_captions on
+set space.slice_xz on
+set space.slice_yz off
+set space.slice_xy on
+set space.show db
+set space.surface_12db on
+set space.camera.distance 0.275

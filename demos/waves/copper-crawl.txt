@@ -1,0 +1,12 @@
+# In copper a 60 Hz wave jogs
+# See: At 60 Hz a wave in copper is 53.6 mm long, against 5000 km in air, so it moves at 3.2 m/s, the pace of a jogger, and its group twice as fast, as in every good conductor. The skin depth is 8.5 mm, so the middle of a thick busbar carries little current.
+# Try: `set frequency 6kHz` is 100 times the frequency: 10 times the speed, 32 m/s, and a tenth of the depth, 0.85 mm.
+new
+theme dark
+tab media
+set frequency 60Hz
+set medium.eps_r 1
+set medium.conductivity 5.8e7
+set window_wl 1.02
+set show.reference off
+set clock.t 0.05

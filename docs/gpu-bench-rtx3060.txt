@@ -1,0 +1,24 @@
+Card      NVIDIA GeForce RTX 3060, 12 GB (driver supports CUDA 13.5, cuDSS 1.0.0)
+Multiply  7039 GFLOPS single, 151 GFLOPS double (47x slower)
+Memory    329 GB/s
+CPU       16 threads, multifrontal solver
+
+ unknowns  method      analysis    factor     solve  freq step   GFLOPS     error  card GB
+  105,510  CPU           9.0 ms    235 ms   13.8 ms     926 ms       55     8e-13        -
+  105,510  GPU double    821 ms    254 ms    3.6 ms     432 ms       62     9e-13     0.29
+  105,510  GPU single    791 ms   80.2 ms    2.6 ms     209 ms      197     1e-14     0.19
+
+  244,872  CPU          16.9 ms    885 ms   40.2 ms      2.9 s       79     3e-11        -
+  244,872  GPU double     2.0 s     1.0 s    9.1 ms      1.5 s       92     1e-11     0.85
+  244,872  GPU single     1.9 s    266 ms    6.6 ms     594 ms      358     5e-12     0.53
+
+  472,170  CPU          34.1 ms     2.8 s   96.8 ms      7.7 s       92     4e-12        -
+  472,170  GPU double     3.9 s     3.2 s   20.5 ms      4.3 s      117     2e-12     2.00
+  472,170  GPU single     3.9 s    678 ms   14.1 ms      1.4 s      561     1e-13     1.19
+
+freq step = one factorisation and 50 solves; analysis runs once per mesh.
+
+The card helps a little. The CPU version is enough to start with.
+One frequency step with 472,170 unknowns takes 7.7 s on the CPU and 4.3 s on the GPU (1.8x).
+In single precision the GPU needs 1.4 s at 472,170 unknowns (5.5x). Palace cannot use cuDSS that way today.
+This times the direct solver only. The rest of a Palace run is not measured here.

@@ -1,0 +1,10 @@
+# The middle of the steak stays cold
+# See: 2.45 GHz in muscle (εr = 52.7, σ = 1.74 S/m): the field falls to 37 % within 22 mm, and half of the power is gone after only 7.7 mm. What lies deeper has to wait for heat from outside.
+# Try: `set medium.eps_r 3.2` and then `set medium.conductivity 0.0004` freezes the steak: δ is now 24 m, ice hardly heats, and so defrosting takes breaks.
+new
+theme dark
+tab media
+set frequency 2.45GHz
+set medium.eps_r 52.7
+set medium.conductivity 1.74
+set window_wl 4

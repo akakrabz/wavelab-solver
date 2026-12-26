@@ -1,0 +1,21 @@
+# 256 ultrasonic transducers focus 20 cm above the board; the pale sheets are wave crests on their way to the focus
+new
+theme dark
+tab ultrasound
+example 6
+set look.no_captions on
+set ultrasound.space.slice_xz on
+set ultrasound.space.slice_opacity 1
+set ultrasound.space.slice_yz off
+set ultrasound.space.slice_xy off
+set ultrasound.space.aim off
+set ultrasound.space.box off
+set ultrasound.space.wavefronts on
+set ultrasound.space.wavefront_periods 8
+set ultrasound.space.camera.pitch_deg 21
+set ultrasound.space.camera.yaw_deg -50
+set ultrasound.space.camera.distance 0.56
+set ultrasound.space.camera.target [0.02, 0.02, 0.137]
+set ultrasound.clock.t 6
+pause
+picture focus-256.png 760x600 1.8 --replace

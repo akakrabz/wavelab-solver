@@ -1,0 +1,15 @@
+# Binomial: no side lobes, if λ/2 apart
+# See: Binomial weights promise a pattern without side lobes, and at a spacing of 1 λ that is still true. But two more beams, as strong as the wanted ones, leave along the row: grating lobes do not care about weights.
+# Try: `set spacing_wl 0.5` leaves one clean beam to each side, 22.9° wide; `set taper uniform` makes it 12.8° and 2.2 dB stronger, but with side lobes at -12.8 dB.
+new
+theme dark
+tab antenna
+set element dipole
+set elements 8
+set taper binomial
+set spacing_wl 1
+set scale db
+set floor_db -40
+set cut_phi_deg 90
+set active_cursor azimuth
+set azimuth_cursor_deg 60

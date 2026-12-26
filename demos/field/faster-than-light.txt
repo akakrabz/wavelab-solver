@@ -1,0 +1,29 @@
+# Crests that outrun light
+# See: a dipole 3 λ below the plane. Its crests leave at c, but where they cut the plane the rings move at c·r/ρ: 1.41 c at 3 λ from the middle, 1.12 c at 6 λ. Nothing travels that fast, only the pattern.
+# Try: `set field.slice.offset_wl 0`: in the plane of the dipole the rings are λ apart everywhere and move at c.
+new
+theme dark
+tab field
+set linked off
+set look.no_captions on
+set show.arrows off
+set show.gizmo off
+set show.box off
+set slice.detail high
+set slice.weak_fades off
+set slice.opacity 1
+set slice.times_r on
+set element hertzian
+set tilt_deg 90
+set box_half_wl 6
+set position [0, 0, -3]
+set slice.plane x-y
+set slice.quantity ex
+set slice.offset_wl 3
+set camera.yaw_deg -62
+set camera.pitch_deg 14
+set camera.distance_wl 17
+set camera.target_wl [0, 0, -1]
+set flow.on on
+set flow.packets 600
+set flow.colour plain

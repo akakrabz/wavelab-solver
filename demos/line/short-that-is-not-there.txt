@@ -1,0 +1,11 @@
+# A short circuit that draws no current
+# See: A line shorted at λ/4 has an infinite Z in: 1 V at its input and no current from the generator, yet 20 mA in the short, because the stored wave keeps swinging. Such a stub can carry an antenna, grounded for lightning and invisible for the signal.
+# Try: `set length_wl 0.2` lowers the frequency by 20 %, and the stub is a coil of j154 Ω that draws 6.2 mA.
+new
+theme dark
+tab line
+set load short
+set length_wl 0.25
+set probe 0.5
+set show.impedance off
+set clock.t 0.1

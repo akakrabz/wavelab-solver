@@ -1,0 +1,21 @@
+# Two walls make a microphone louder
+# See: walls 4 mm high stand on both sides of a microphone, 6 mm apart, at 20 kHz. Straight up it hears +11.3 dB, 5.3 dB more than an endless plate would give; in return there is a deep notch near ±50° to the sides.
+# Try: `part remove b1`, `part remove b2`, then `solve`: without walls straight up is +5.7 dB, and the notches are gone.
+new
+theme dark
+tab acoustics
+example acoustics 3
+part remove c1
+set acoustics.detail coarse
+set acoustics.m1.x 0
+part add block b1 -5mm 0
+part add block b2 5mm 0
+set acoustics.b1.width 4mm
+set acoustics.b2.width 4mm
+set acoustics.b1.depth 30mm
+set acoustics.b2.depth 30mm
+set acoustics.b1.height 4mm
+set acoustics.b2.height 4mm
+set acoustics.frequency 20kHz
+solve
+set acoustics.view pattern

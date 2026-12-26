@@ -1,0 +1,18 @@
+# Eight half-wave dipoles, half a wavelength apart, with the beam 45 degrees off broadside: the wave, and the pattern in two cuts
+new
+theme dark
+tab antenna
+set look.no_captions on
+set antenna.show.pattern_plot off
+set antenna.show.sketch off
+set antenna.scale db
+set antenna.element dipole
+set antenna.length_wl 0.5
+set antenna.elements 8
+set antenna.spacing_wl 0.5
+set antenna.steer_deg 45
+set antenna.view wave
+set antenna.cut_phi_deg 45
+set antenna.elevation_cursor_deg 52
+set antenna.azimuth_cursor_deg 69.5
+picture antenna-steered.png 960x640 1.6667 --replace

@@ -1,0 +1,23 @@
+# Input impedance of a 50 ohm line that ends in 100 + j50 ohm, for growing length.
+#   wavelab-solver --run examples/move-along-line.txt | grep -e -- -e "Z in"
+# The SWR stays 2.618 and the impedance comes back after half a wavelength.
+new
+example line 1
+print -- 1/8 wavelength. By hand: z = (2 + j1 + j) / (1 + j(2 + j1)) = 1 - j1
+set length_wl 0.125
+report
+print -- 1/4 wavelength turns z into 1/z = 0.4 - j0.2
+set length_wl 0.25
+report
+print -- 3/8 wavelength
+set length_wl 0.375
+report
+print -- 1/2 wavelength: the load again
+set length_wl 0.5
+report
+print -- At the first voltage minimum the impedance is real: 50 / 2.618 = 19.1 ohm
+set length_wl 0.2869
+report
+print -- Half a wavelength after the maximum it is real too: 50 * 2.618 = 130.9 ohm
+set length_wl 0.5369
+report

@@ -1,0 +1,29 @@
+# Five dipoles without side lobes
+# See: currents 1:4:6:4:1 at λ/2 spacing. The pattern factor is cos⁴, which has one beam to each side and nothing else: the walls fade evenly to dark. D = 7.85.
+# Try: `set field.taper uniform`: a side lobe 12 dB down appears beside the beam, which gets narrower, 21° instead of 30°, and D rises to 10.6.
+new
+theme dark
+tab field
+set linked off
+set look.no_captions on
+set show.arrows off
+set show.gizmo off
+set show.box off
+set show.floor off
+set slice.detail high
+set slice.weak_fades off
+set slice.opacity 1
+set slice.times_r on
+set elements 5
+set taper binomial
+set box_half_wl 6
+set slice.plane x-y
+set shells.on on
+set shells.wavefronts off
+set shells.pattern walls
+set shells.floor_db -30
+set camera.projection orthographic
+set camera.yaw_deg -60
+set camera.pitch_deg 27
+set camera.distance_wl 25
+set camera.target_wl [0.6, 0.6, 0]

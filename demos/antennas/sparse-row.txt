@@ -1,0 +1,15 @@
+# Five elements that pretend to be seventeen
+# See: Five dipoles 2 λ apart are as long as seventeen at λ/2, and the beam is as narrow, 5.2° against 6.0°. But eight beams leave instead of two, and the gain is 9.0 dBi instead of 15.7: length buys sharpness, only number buys gain.
+# Try: `set elements 17` and then `set spacing_wl 0.5` leaves two beams, the wanted one and its mirror image.
+new
+theme dark
+tab antenna
+set frequency 10GHz
+set element dipole
+set elements 5
+set spacing_wl 2
+set view 3-d
+set look.no_captions on
+set cut_phi_deg 90
+set azimuth_cursor_deg 90
+set elevation_cursor_deg 90

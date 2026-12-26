@@ -1,0 +1,14 @@
+# bat16: echoes along the board
+# See: bat16 an octave low, at 20 kHz, so that it solves fast; places and heights of its three cans are guesses. For echoes almost in the plane of the board board and cans make false copies of typically −11.0 dB, −4.4 dB at worst, where the 16 microphones alone show −30 dB.
+# Try: `set acoustics.array.echoes in-front`: from in front of the board the typical copy is only −22.6 dB, the worst −15.0 dB.
+new
+theme dark
+tab acoustics
+example acoustics 1
+set acoustics.detail coarse
+set acoustics.frequency 20kHz
+set acoustics.array.echoes along-the-board
+set acoustics.array.tilt_deg 75
+set acoustics.array.echo_deg -20
+solve
+set acoustics.view array

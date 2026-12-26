@@ -1,0 +1,22 @@
+[package]
+name = "mic-array"
+description = "What each microphone of an array hears from every direction, and what a beamformer makes of it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+num-complex.workspace = true
+serde.workspace = true
+parts.workspace = true
+sound-solver.workspace = true
+rayon = "1"
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[[example]]
+name = "acoustic-cases"
+path = "../../pilots/acoustics/cases.rs"

@@ -1,0 +1,29 @@
+# The result of quarter-wave.txt, written by hand. A project needs only `format` and what
+# differs from the defaults; `save` in the app writes every setting.
+format = 1
+open = "line"
+
+[line]
+z0 = 70.71          # sqrt(50 * 100)
+length_wl = 0.25
+generator_r = 50.0
+load = "custom"
+load_r = 100.0
+load_x = 0.0
+
+[smith]
+z0 = 70.71
+selected = 1            # the points count from 0
+
+[[smith.points]]
+name = "load"
+gamma = [0.1716, 0.0]
+
+[[smith.points]]
+name = "input"
+gamma = [-0.1716, 0.0]
+
+[smith.construction]
+kind = "move"
+from = [0.1716, 0.0]
+distance_wl = 0.25

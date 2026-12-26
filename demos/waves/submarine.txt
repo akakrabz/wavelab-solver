@@ -1,0 +1,13 @@
+# Radio for a submarine: 20 kHz
+# See: The wave is 15 km long in the air (left, in km) and 11 m in the sea (right, in m), and the surface throws back all but 0.15 % of its power. What gets in is nearly all H and loses 4.9 dB per metre, so such stations need a megawatt.
+# Try: `set frequency 1MHz` shrinks δ from 1.8 m to 0.25 m: a metre now costs 34.5 dB, and no submarine hears AM radio.
+new
+theme dark
+tab media
+set scene two-media
+set frequency 20kHz
+set medium.eps_r 81
+set medium.conductivity 4
+set window_wl 1.8
+set show.power off
+set clock.t 0.07

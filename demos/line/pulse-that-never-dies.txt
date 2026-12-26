@@ -1,0 +1,15 @@
+# A pulse that never dies
+# See: A source of 0 Ω (Γ = −1) and an open end (Γ = +1) lose nothing, so the pulse runs for ever. It turns over at the source and not at the open end, and is the same again only after two round trips, 4T: a line resonates first where it is λ/4 long.
+# Try: `set transient_generator_r 10` lets each visit at the source keep only two thirds, Γ = −0.667.
+new
+theme dark
+tab line
+set mode transient
+set show.current off
+set transient_generator_r 0
+set transient_load_open on
+set pulse on
+set pulse_width_delays 0.444
+set shown_delays 9
+set probe 0.5
+set transient_clock.t 4.88

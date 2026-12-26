@@ -1,0 +1,29 @@
+# Pictures for a lab report: white page, 300 dots per inch.
+#
+#   wavelab-solver --run examples/lab-report.txt
+#
+# Writes report-*.png into the folder that `folder` shows, over older ones of the same
+# name. 900x600 points at scale 3 are 2700 x 1800 pixels: 9 x 6 inches at 300 dpi.
+# A smaller size in points makes the text larger on the page.
+
+new
+theme light
+set look.style paper
+
+# standing waves of 100 + j50 ohm on a 50 ohm line
+example line 1
+picture report-line.png 900x600 3 --replace
+
+example smith stub
+picture report-smith.png 900x900 3 --replace
+
+example antenna steered
+set antenna.view 3-d
+picture report-antenna.png 900x600 3 --replace
+
+example ultrasound board in 3-d
+picture report-ultrasound.png 900x600 3 --replace
+
+# back to the usual look
+set look.style default
+theme system
