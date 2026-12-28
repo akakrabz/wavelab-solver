@@ -35,23 +35,19 @@ impl Frames {
     /// None with fewer than three frames since then.
     pub fn since(&self, begin: Instant) -> Option<Speed> {
         let list: Vec<_> = self.list.iter().filter(|(t, _)| *t >= begin).collect();
-        let [first, .., last] = list.as_slice() else {
+        let [first, _, .., last] = list.as_slice() else {
             return None;
         };
         let span = (last.0 - first.0).as_secs_f64();
-        let mut gaps: Vec<f64> = list
-            .windows(2)
-            .map(|w| (w[1].0 - w[0].0).as_secs_f64())
-            .collect();
+        let gaps = list.windows(2).map(|w| (w[1].0 - w[0].0).as_secs_f64());
         let mut work: Vec<f64> = list.iter().map(|(_, d)| d.as_secs_f64()).collect();
-        gaps.sort_by(f64::total_cmp);
         work.sort_by(f64::total_cmp);
-        (list.len() > 2 && span > 0.0).then(|| Speed {
+        (span > 0.0).then(|| Speed {
             frames: list.len(),
-            per_second: gaps.len() as f64 / span,
+            per_second: (list.len() - 1) as f64 / span,
             work: work[work.len() / 2],
             work_worst: work[work.len() - 1],
-            gap_worst: gaps[gaps.len() - 1],
+            gap_worst: gaps.fold(0.0, f64::max),
         })
     }
 }

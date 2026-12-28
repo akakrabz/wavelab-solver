@@ -5,7 +5,7 @@
 //! static parts are done in closed form (Wilton et al., IEEE Trans. Antennas Propag. 32, 1984), the
 //! smooth rest by Gauss's rule.
 
-use crate::rules::{sin_cos, sinc};
+use crate::rules::{has_wide, sin_cos, sinc};
 use crate::C64;
 use parts::{add, cross, dot, norm, scale, sub, V3};
 use std::f64::consts::PI;
@@ -19,6 +19,24 @@ const LINE: [(f64, f64); 4] = [
     (0.339981043584856, 0.652145154862546),
     (0.861136311594053, 0.347854845137454),
 ];
+
+/// A triangle within another one: the barycentric coordinates of its corners.
+pub type Piece = [[f64; 3]; 3];
+
+/// The whole triangle.
+pub const WHOLE: Piece = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+/// The point with barycentric coordinates `b` in a piece, by those in the whole triangle.
+pub fn within(piece: &Piece, b: &[f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|i| (0..3).map(|j| b[j] * piece[j][i]).sum())
+}
+
+/// The four pieces between the corners and the middles of the edges.
+pub fn quarters() -> [Piece; 4] {
+    let [a, b, c] = WHOLE;
+    let (ab, bc, ca) = ([0.5, 0.5, 0.0], [0.0, 0.5, 0.5], [0.5, 0.0, 0.5]);
+    [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]
+}
 
 /// One triangle with what its integrals need.
 #[derive(Clone, Copy, Debug)]
@@ -58,25 +76,17 @@ impl Panel {
         std::array::from_fn(|i| b[0] * p[i] + b[1] * q[i] + b[2] * r[i])
     }
 
-    pub fn slope(&self, i: usize) -> V3 {
+    fn slope(&self, i: usize) -> V3 {
         scale(cross(self.normal, self.edges[i]), 0.5 / self.area)
     }
 
-    /// Four halves: triangles between the corners and the middles of the edges, with the barycentric
-    /// coordinates of their corners.
-    pub fn quarters() -> [[[f64; 3]; 3]; 4] {
-        let (a, b, c) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
-        let (ab, bc, ca) = ([0.5, 0.5, 0.0], [0.0, 0.5, 0.5], [0.5, 0.0, 0.5]);
-        [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]
-    }
-
-    /// Nearest point of the triangle, and its barycentric coordinates.
-    pub fn nearest(&self, x: V3) -> (V3, [f64; 3]) {
+    /// Nearest point of the triangle.
+    pub fn nearest(&self, x: V3) -> V3 {
         // Ericson, Real-Time Collision Detection, 5.1.5
         let [a, b, c] = self.corners;
         let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(x, a));
         let (d1, d2) = (dot(ab, ap), dot(ac, ap));
-        let on = |w: [f64; 3]| (self.at(&w), w);
+        let on = |w: [f64; 3]| self.at(&w);
         if d1 <= 0.0 && d2 <= 0.0 {
             return on([1.0, 0.0, 0.0]);
         }
@@ -171,13 +181,7 @@ impl Panel {
             }
         }
         let rest = rim.rest(z, k);
-        let side = if height > 0.0 {
-            1.0
-        } else if height < 0.0 {
-            -1.0
-        } else {
-            0.0
-        };
+        let side = if height == 0.0 { 0.0 } else { height.signum() };
         let s0 = rest.single + s0;
         let d0 = (rest.double + d0) * side;
         let mut s1 = s1.map(|v| C64::new(v, 0.0));
@@ -222,9 +226,8 @@ struct Rest {
 impl Rim {
     fn rest(&self, z: f64, k: f64) -> Rest {
         #[cfg(target_arch = "x86_64")]
-        if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
-        {
-            // SAFETY: the processor has these instructions
+        if has_wide() {
+            // SAFETY: the processor has AVX2 and FMA
             return unsafe { self.rest_wide(z, k) };
         }
         self.sum(z, k)
@@ -350,19 +353,16 @@ mod tests {
     }
 
     /// By brute force: split until the piece is small against its distance.
-    fn slow(p: &Panel, part: [[f64; 3]; 3], x: V3, k: f64, out: &mut ([C64; 3], [C64; 3])) {
+    fn slow(p: &Panel, part: Piece, x: V3, k: f64, out: &mut ([C64; 3], [C64; 3])) {
         let piece = Panel::new(part.map(|b| p.at(&b)));
         if piece.radius > 0.2 * norm(sub(piece.centre, x)) && piece.radius > 1e-7 {
-            for q in Panel::quarters() {
-                let corner = |b: [f64; 3]| {
-                    std::array::from_fn(|i| (0..3).map(|j| b[j] * part[j][i]).sum::<f64>())
-                };
-                slow(p, q.map(corner), x, k, out);
+            for q in quarters() {
+                slow(p, q.map(|b| within(&part, &b)), x, k, out);
             }
             return;
         }
         for (b, w) in TWELVE {
-            let b: [f64; 3] = std::array::from_fn(|i| (0..3).map(|j| b[j] * part[j][i]).sum());
+            let b = within(&part, &b);
             let (g, h) = green(x, p.at(&b), p.normal, k);
             for i in 0..3 {
                 out.0[i] += w * piece.area * b[i] * g;
@@ -375,7 +375,6 @@ mod tests {
     fn triangle_potentials_agree_with_brute_force() {
         let p = Panel::new([[0.1, 0.0, 0.2], [1.1, 0.2, 0.0], [0.3, 0.9, 0.1]]);
         let near = |b: [f64; 3], h: f64| add(p.at(&b), scale(p.normal, h));
-        let whole = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         for k in [0.01, 1.0, 1.6] {
             for x in [
                 near([0.3, 0.3, 0.4], 0.02),
@@ -387,7 +386,7 @@ mod tests {
                 [2.0, 2.0, 1.0],
             ] {
                 let mut want = ([C64::new(0.0, 0.0); 3], [C64::new(0.0, 0.0); 3]);
-                slow(&p, whole, x, k, &mut want);
+                slow(&p, WHOLE, x, k, &mut want);
                 let got = p.potentials(x, k);
                 for i in 0..3 {
                     let e = (got.0[i] - want.0[i]).norm() / want.0[i].norm();

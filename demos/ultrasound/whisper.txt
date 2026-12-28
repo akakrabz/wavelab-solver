@@ -1,5 +1,6 @@
-# The whispering gallery
-# See: the lowest element whispers, the highest one listens; they sit in the two foci of an elliptic wall. Every path between them is 150 mm long, so all of the sound arrives at once: the peak at 75 mm, half the way.
+# A whisper from focus to focus
+# See: The lowest element sends a short burst, the highest one listens. They sit in the two foci of an elliptic wall. The signal below has one strong peak, at 75 mm.
+# Why: An ellipse is the curve on which every path from one focus to the wall and on to the other has the same length, here 150 mm. The sound that left in all directions arrives at one moment and adds up. The scale below reads range, c · t / 2, as for an echo that goes there and back, so a path of 150 mm stands at 75 mm. In a hall with an elliptic ceiling, a whisper in one focus is heard in the other.
 # Try: `set ultrasound.time.receiver 8`: the element in the middle hears only about a tenth of it.
 # Picture: 1000x900 dark 1.4
 new

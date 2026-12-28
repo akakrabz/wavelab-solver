@@ -1,5 +1,6 @@
 # A pulse that never dies
-# See: A source of 0 Ω (Γ = −1) and an open end (Γ = +1) lose nothing, so the pulse runs for ever. It turns over at the source and not at the open end, and is the same again only after two round trips, 4T: a line resonates first where it is λ/4 long.
+# See: A pulse between a source of 0 Ω and an open end. In the bounce diagram, lower left, it runs down the page without getting weaker, and its sign changes at each visit to the source. The picture repeats after 4T, where T is the time one way.
+# Why: Each end reflects Γ = (R − Z₀) / (R + Z₀): −1 at 0 Ω, +1 at the open end, so nothing is lost. The pulse turns over only at the source, once per round trip of 2T, and is the same again after two round trips. A sine wave with the period 4T would meet its own echoes in step. For it the line is λ/4 long: the lowest resonance of a line with one end shorted and the other open.
 # Try: `set transient_generator_r 10` lets each visit at the source keep only two thirds, Γ = −0.667.
 new
 theme dark

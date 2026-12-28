@@ -1,8 +1,10 @@
 //! All persistent state of one chart.
 
 use egui::Color32;
+use lab_ui::fmt;
 use rf_core::{
-    quarter_wave, rotate_lossy, single_stub, z_to_gamma, Medium, QuarterWave, StubSolution, C64,
+    quarter_wave, rotate, rotate_lossy, single_stub, z_to_gamma, Medium, QuarterWave, StubSolution,
+    C64,
 };
 
 use crate::view::View;
@@ -69,7 +71,7 @@ pub struct Marker {
 
 impl Marker {
     /// Put it at a place, whatever it was.
-    pub fn place(&mut self, gamma: C64) {
+    pub(crate) fn place(&mut self, gamma: C64) {
         (self.gamma, self.load) = (gamma, None);
     }
 }
@@ -131,7 +133,22 @@ pub enum Overlay {
     QuarterWave { load: C64, sol: QuarterWave },
 }
 
+/// The way a wave goes for a length with this sign.
+pub(crate) fn toward(d: f64) -> &'static str {
+    if d >= 0.0 {
+        "toward generator"
+    } else {
+        "toward load"
+    }
+}
+
 impl Overlay {
+    /// Travel on a line without loss.
+    pub(crate) fn lossless(from: C64, d: f64) -> Self {
+        let loss_db = 0.0;
+        Self::Travel { from, d, loss_db }
+    }
+
     /// Where a travel ends.
     pub fn end(&self) -> Option<C64> {
         match *self {
@@ -200,19 +217,17 @@ pub struct SmithState {
     pub medium: Medium,
     /// Show metres next to wavelengths.
     pub physical_lengths: bool,
-    pub view: View,
+    pub(crate) view: View,
     pub opts: Options,
     pub markers: Vec<Marker>,
     pub selected: Option<usize>,
     pub tool: Tool,
     /// Persistent compass circles, as |Γ|.
-    pub swr_circles: Vec<f64>,
+    pub(crate) swr_circles: Vec<f64>,
     pub overlay: Option<Overlay>,
     /// Γ under the cursor last frame.
-    pub hover: Option<C64>,
+    pub(crate) hover: Option<C64>,
     pub(crate) drag: Drag,
-    /// Rim drawn this frame.
-    pub(crate) rim_now: bool,
     pub(crate) menu_at: Option<C64>,
     pub(crate) entry: crate::panels::Entry,
     pub(crate) names_used: usize,
@@ -233,7 +248,6 @@ impl Default for SmithState {
             overlay: None,
             hover: None,
             drag: Drag::None,
-            rim_now: true,
             menu_at: None,
             entry: Default::default(),
             names_used: 0,
@@ -271,11 +285,6 @@ fn auto_name(n: usize) -> String {
 }
 
 impl SmithState {
-    /// Reference impedance in ohms.
-    pub fn z0(&self) -> f64 {
-        self.z0
-    }
-
     /// Change the reference impedance.
     ///
     /// Loads given in ohms move on the chart, all else stays.
@@ -285,7 +294,7 @@ impl SmithState {
     }
 
     /// Make a point stand for a load in ohms.
-    pub fn hold(&mut self, i: usize, z_ohm: C64) {
+    pub(crate) fn hold(&mut self, i: usize, z_ohm: C64) {
         let place = z_to_gamma(z_ohm / self.z0);
         let Some(m) = self.markers.get_mut(i) else {
             return;
@@ -333,12 +342,6 @@ impl SmithState {
         }
     }
 
-    /// Next free name: A, B, …
-    fn next_name(&mut self) -> String {
-        self.names_used += 1;
-        auto_name(self.names_used - 1)
-    }
-
     /// Start naming at the first name no point has.
     pub(crate) fn reuse_names(&mut self) {
         let taken = |n: &usize| {
@@ -349,11 +352,19 @@ impl SmithState {
     }
 
     /// Add a point and select it.
-    pub fn add_marker(&mut self, gamma: C64, note: impl Into<String>) -> usize {
-        let name = self.next_name();
-        self.add_named(name, gamma, note)
+    pub(crate) fn add_marker(&mut self, gamma: C64, note: impl Into<String>) -> usize {
+        self.names_used += 1;
+        self.add_named(auto_name(self.names_used - 1), gamma, note)
     }
 
+    /// Add the point `d` along the line from the one called `name`, and draw the way.
+    pub(crate) fn add_moved(&mut self, name: &str, from: C64, d: f64) {
+        let note = format!("{name} moved {} {}", fmt::lambda(d.abs()), toward(d));
+        self.add_marker(rotate(from, d), note);
+        self.overlay = Some(Overlay::lossless(from, d));
+    }
+
+    /// Add a point of this name and select it.
     pub fn add_named(
         &mut self,
         name: impl Into<String>,
@@ -369,8 +380,9 @@ impl SmithState {
             visible: true,
             note: note.into(),
         });
-        self.selected = Some(self.markers.len() - 1);
-        self.markers.len() - 1
+        let i = self.markers.len() - 1;
+        self.selected = Some(i);
+        i
     }
 
     /// Add a load in ohms.
@@ -380,7 +392,7 @@ impl SmithState {
         i
     }
 
-    pub fn remove_marker(&mut self, i: usize) {
+    pub(crate) fn remove_marker(&mut self, i: usize) {
         if i >= self.markers.len() {
             return;
         }
@@ -393,7 +405,7 @@ impl SmithState {
         self.drag = Drag::None;
     }
 
-    pub fn selected_marker(&self) -> Option<&Marker> {
+    pub(crate) fn selected_marker(&self) -> Option<&Marker> {
         self.selected.and_then(|i| self.markers.get(i))
     }
 
@@ -412,22 +424,19 @@ impl SmithState {
     }
 
     /// Remember a compass circle once.
-    pub fn add_swr_circle(&mut self, mag: f64) {
+    pub(crate) fn add_swr_circle(&mut self, mag: f64) {
         if mag > *CIRCLE.start() && !self.swr_circles.iter().any(|m| (m - mag).abs() < 1e-6) {
             self.swr_circles.push(mag);
         }
     }
 
-    /// Metres for a wavelength fraction, if enabled.
-    pub fn length_text(&self, d_lambda: f64) -> String {
+    /// Wavelengths, and metres if enabled.
+    pub(crate) fn length_text(&self, d_lambda: f64) -> String {
+        let mut text = fmt::lambda(d_lambda);
         if self.physical_lengths {
-            format!(
-                "{}  ({})",
-                crate::fmt::lambda(d_lambda),
-                crate::fmt::metres(self.medium.to_metres(d_lambda))
-            )
-        } else {
-            crate::fmt::lambda(d_lambda)
+            let metres = fmt::metres(self.medium.to_metres(d_lambda));
+            text += &format!("  ({metres})");
         }
+        text
     }
 }

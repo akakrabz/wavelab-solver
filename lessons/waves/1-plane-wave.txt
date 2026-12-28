@@ -1,0 +1,71 @@
+# A plane wave in a material
+# About: You can tell from εr and σ how fast a wave is in a material, how long, and how deep it gets.
+new
+tab media
+set frequency 1GHz
+set medium.eps_r 1
+set medium.conductivity 0
+set window_wl 3
+set show.power off
+set view 3-d
+
+## A wave in free space
+# A plane wave runs to the right, along z. E (blue) points up and down, H (orange) toward you and away from you, and both have their crests at the same places. The wave runs in the direction of E × H.
+# Pause at the top stops the picture, Play starts it again. A real wave of 1 GHz has a thousand million periods per second; here one takes about three seconds.
+# Point: Pause
+
+## The panels
+# The settings are on the left: the wave, the medium, and what the picture shows. The results are on the right. Controls and Readout at the top show or hide them.
+# This is the graph: E and |η|·H over the distance z. Here they are equal, so the blue line covers the orange one. The bar below the curve marks the wavelength, λ = c / f = 300 mm at 1 GHz.
+# Point: Graph
+set view graph
+
+## Your turn: another frequency
+# In a microwave oven λ is 122 mm. Change f until the bar says so, or work it out from λ = c / f.
+# Drag the slider, with Shift for small steps, or click the number beside it and type a value with its unit, such as 5GHz. The plot always shows three wavelengths, so watch the scale below it.
+# Point: f
+# Goal: media.frequency 2.4e9..2.5e9
+# Answer: set frequency 2.45GHz
+
+## A material slows the wave
+# f is 1 GHz again, but εr is now 4, about as in quartz glass. The speed is c / √εr, half of that in free space. The frequency stays, so λ halves too, to 150 mm.
+# The impedance η = 377 Ω / √εr, the ratio of E to H, is now 188 Ω: H is twice as strong for the same E. Compare λ, v_p and η on the right.
+# Point: v_p = ω/β
+set frequency 1GHz
+set medium.eps_r 4
+
+## Your turn: name the liquid
+# In a liquid without loss a 1 GHz wave is 33.5 mm long. Change εr until λ on the right shows this. You can work it out first: λ = 300 mm / √εr.
+# For comparison: oil has an εr of about 2, acetone 21, water 80.
+# Point: εr
+# Goal: media.medium.eps_r 77..83
+# Answer: set medium.eps_r 80
+
+## A material that conducts
+# Now εr is 4 and σ is 0.05 S/m. E drives a current that makes heat, and the wave falls as e^(−αz), the grey dashed envelope. The other grey line is the wave without loss.
+# At the yellow dashed line, one skin depth δ = 1/α deep, 37 % of E is left. The yellow line below is the power. It goes as E², so only 13.5 % is left there. A tick at Lossless takes σ away.
+# Point: Lossless  (σ = 0)
+set medium.eps_r 4
+set medium.conductivity 0.05
+set window_wl 5
+set show.power on
+
+## A good conductor
+# This is copper, σ = 5.8 × 10⁷ S/m. σ/ωε on the right is far above 1, and then the skin depth is δ = √(2 / (ωμσ)), only 2.1 µm at 1 GHz.
+# The plot shows one wavelength. It is 2π δ long, so the wave is gone before it has made one full swing. H is 45° behind E.
+# Point: δ = 1/α
+set medium.eps_r 1
+set medium.conductivity 5.8e7
+set window_wl 1
+set show.reference off
+
+## Your turn: copper on a board
+# The copper on a circuit board is often 35 µm thick. Lower f until δ is about that, between 30 and 40 µm. δ grows as 1/√f, so 100 times less frequency gives 10 times more depth.
+# Below this frequency the current fills the whole foil. Far above it the current keeps to the surface.
+# Point: f
+# Goal: media.frequency 2.8e6..4.8e6
+# Answer: set frequency 3.6MHz
+
+## What you know now
+# εr sets the speed, the wavelength and the impedance of a wave. σ makes it fall, to 37 % in each skin depth, and in a conductor the skin depth shrinks as the frequency rises.
+# Go on with `demo microwave-steak` and `demo one-ounce-copper`, or with the next lesson, where the wave meets a second material.

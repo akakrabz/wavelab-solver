@@ -16,16 +16,11 @@ const STEP_DEG: f64 = 2.0;
 /// Directions between two looks at the stop switch.
 const PART: usize = 2048;
 
-/// Mesh for `per_wave` edges on a wavelength, finer around the microphones.
-pub fn detail(scene: &Scene, c: f64, frequency: f64, per_wave: f64) -> Detail {
-    mic_array::fine(scene, c, frequency, per_wave)
-}
-
 /// Roughly how many unknowns the mesh will have: one per node.
 ///
 /// A closed surface has half as many nodes as triangles, and a triangle whose longest edge is h
 /// covers about 0.36 h².
-pub fn expected(scene: &Scene, detail: &Detail) -> usize {
+pub(crate) fn expected(scene: &Scene, detail: &Detail) -> usize {
     let h = detail.size;
     let grow = (detail.growth - 1.0).max(0.05);
     // nodes on an area with edges of h
@@ -82,28 +77,18 @@ pub fn expected(scene: &Scene, detail: &Detail) -> usize {
 const COVER: f64 = 0.72;
 
 /// Main memory that is free, bytes; none where the system does not say. Looked up once a second.
-pub fn free_memory() -> Option<f64> {
-    static SEEN: Mutex<Option<(Instant, Option<f64>)>> = Mutex::new(None);
+pub(crate) fn free_memory() -> Option<f64> {
+    static SEEN: Mutex<Option<(Instant, Option<usize>)>> = Mutex::new(None);
     let mut seen = SEEN.lock().ok()?;
-    if let Some((when, free)) = *seen {
-        if when.elapsed() < Duration::from_secs(1) {
-            return free;
-        }
-    }
-    let read = || {
-        let text = std::fs::read_to_string("/proc/meminfo").ok()?;
-        let line = text.lines().find(|l| l.starts_with("MemAvailable:"))?;
-        let kb: f64 = line.split_whitespace().nth(1)?.parse().ok()?;
-        Some(kb * 1024.0)
-    };
-    let free = read();
-    *seen = Some((Instant::now(), free));
-    free
+    let fresh = seen.filter(|(when, _)| when.elapsed() < Duration::from_secs(1));
+    let now = fresh.unwrap_or_else(|| (Instant::now(), sound_solver::free_memory()));
+    *seen = Some(now);
+    now.1.map(|bytes| bytes as f64)
 }
 
 /// What a solve will take, roughly.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Cost {
+pub(crate) struct Cost {
     pub unknowns: usize,
     /// The matrix, single precision.
     pub bytes: f64,
@@ -114,7 +99,7 @@ pub struct Cost {
 ///
 /// The time is a guess: factorising as the solver itself predicts it, the rest from processor
 /// seconds measured once with 7,948 unknowns, shared by all threads.
-pub fn cost(unknowns: usize, mics: usize, method: Method) -> Cost {
+pub(crate) fn cost(unknowns: usize, mics: usize, method: Method) -> Cost {
     let n = unknowns as f64;
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()) as f64;
     let (processor, card) = predicted(unknowns, threads);
@@ -184,7 +169,7 @@ struct State<T> {
     now: Option<Progress>,
     /// Time in seconds from the start to the start of each step.
     steps: Vec<(Step, f64)>,
-    end: Option<(Result<Arc<T>, String>, Duration)>,
+    end: Option<Result<Arc<T>, String>>,
 }
 
 impl<T: Send + Sync + 'static> Job<T> {
@@ -208,7 +193,7 @@ impl<T: Send + Sync + 'static> Job<T> {
                 Err("The solver failed unexpectedly. This is a bug in Wavelab Solver.".into())
             });
             if let Ok(mut s) = mine.state.lock() {
-                s.end = Some((end.map(Arc::new), mine.begun.elapsed()));
+                s.end = Some(end.map(Arc::new));
             }
         };
         let thread = std::thread::Builder::new().name(name.into()).spawn(run);
@@ -230,11 +215,7 @@ impl<T: Send + Sync + 'static> Job<T> {
     }
 
     pub fn ended(&self) -> Option<Result<Arc<T>, String>> {
-        self.state.lock().ok()?.end.as_ref().map(|e| e.0.clone())
-    }
-
-    pub fn took(&self) -> Option<Duration> {
-        self.state.lock().ok()?.end.as_ref().map(|e| e.1)
+        self.state.lock().ok()?.end.clone()
     }
 
     /// `Matrix 45 %`
@@ -244,7 +225,6 @@ impl<T: Send + Sync + 'static> Job<T> {
             Step::Matrix => "matrix",
             Step::Factor => "factorising",
             Step::Solve => "microphones",
-            Step::Refine => "refining",
         };
         match self.progress() {
             None => "starting".into(),
@@ -298,7 +278,7 @@ impl Solved {
         format!(
             "Solved for {who} at {}: {} unknowns in {}.",
             lab_ui::fmt::si(self.inputs.frequency, "Hz"),
-            crate::panels::thousands(self.mesh.nodes.len()),
+            lab_ui::fmt::thousands(self.mesh.nodes.len()),
             crate::lab::seconds(self.took)
         )
     }
@@ -316,13 +296,13 @@ pub struct Solved {
 }
 
 /// Volume velocity of a sending microphone, m³/s.
-pub const FLOW: f64 = 1e-6;
+const FLOW: f64 = 1e-6;
 
 /// Folder with NVIDIA's libraries, told by the app.
 pub static LIBS: OnceLock<fn() -> Option<PathBuf>> = OnceLock::new();
 
 /// Work on `inputs`, telling how far it is.
-pub fn solve(
+pub(crate) fn solve(
     inputs: &Inputs,
     tell: &(dyn Fn(Progress) + Sync),
     stop: &Stop,
@@ -386,7 +366,7 @@ pub fn solve(
 }
 
 /// Every direction, both poles and both ends of the turn included.
-pub fn sphere(step_deg: f64) -> Directions {
+pub(crate) fn sphere(step_deg: f64) -> Directions {
     let n = (180.0 / step_deg).round() as usize;
     let at = |i: usize| i as f64 * PI / n as f64;
     Directions {
@@ -398,14 +378,14 @@ pub fn sphere(step_deg: f64) -> Directions {
 /// The last results, for a picture of the tab that is made elsewhere in this program.
 static LAST: Mutex<Option<Weak<Solved>>> = Mutex::new(None);
 
-pub fn publish(s: &Arc<Solved>) {
+pub(crate) fn publish(s: &Arc<Solved>) {
     if let Ok(mut last) = LAST.lock() {
         *last = Some(Arc::downgrade(s));
     }
 }
 
 /// Results for exactly these inputs, if somebody in this program holds them.
-pub fn found(inputs: &Inputs) -> Option<Arc<Solved>> {
+pub(crate) fn found(inputs: &Inputs) -> Option<Arc<Solved>> {
     let last = LAST.lock().ok()?.as_ref()?.upgrade()?;
     (last.inputs == *inputs).then_some(last)
 }
@@ -442,10 +422,9 @@ mod tests {
     fn the_expected_unknowns_are_about_right() {
         for per_wave in [2.0, 4.0] {
             let s = Setup::default();
-            let d = detail(&s.scene, 343.2, 40e3, per_wave);
+            let d = mic_array::fine(&s.scene, 343.2, 40e3, per_wave);
             let n = parts::mesh(&s.scene, &d).unwrap().nodes.len() as f64;
             let guess = expected(&s.scene, &d) as f64;
-            println!("{per_wave}: {n} nodes, {guess} expected");
             assert!((0.8..1.25).contains(&(guess / n)), "{guess} for {n}");
         }
     }

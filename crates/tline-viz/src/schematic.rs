@@ -19,16 +19,8 @@ pub enum Termination {
     Short,
 }
 
-/// Line drawn from `x0` to `x1`.
-pub fn draw(
-    p: &Painter,
-    pal: &Palette,
-    rect: Rect,
-    x0: f32,
-    x1: f32,
-    ends: &Ends,
-    probe: Option<f32>,
-) {
+/// Line drawn from `x0` to `x1`, with a mark at `probe`.
+pub fn draw(p: &Painter, pal: &Palette, rect: Rect, (x0, x1): (f32, f32), ends: &Ends, probe: f32) {
     let top = rect.top() + 38.0;
     let bot = rect.bottom() - 10.0;
     let mid = (top + bot) / 2.0;
@@ -117,19 +109,17 @@ pub fn draw(
     );
 
     // probe tap on the top wire
-    if let Some(x) = probe {
-        let tip = pos2(x, top - 3.0);
-        p.add(egui::Shape::convex_polygon(
-            vec![tip, tip + vec2(-6.0, -10.0), tip + vec2(6.0, -10.0)],
-            pal.mark,
-            Stroke::NONE,
-        ));
-        p.text(
-            tip + vec2(9.0, -6.0),
-            Align2::LEFT_CENTER,
-            "probe",
-            small,
-            pal.ink,
-        );
-    }
+    let tip = pos2(probe, top - 3.0);
+    p.add(egui::Shape::convex_polygon(
+        vec![tip, tip + vec2(-6.0, -10.0), tip + vec2(6.0, -10.0)],
+        pal.mark,
+        Stroke::NONE,
+    ));
+    p.text(
+        tip + vec2(9.0, -6.0),
+        Align2::LEFT_CENTER,
+        "probe",
+        small,
+        pal.ink,
+    );
 }

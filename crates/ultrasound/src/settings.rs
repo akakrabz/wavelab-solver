@@ -17,12 +17,12 @@ use crate::setup::{Config, Setup};
 
 // The length sliders follow the wavelength and the array. These hold
 // whatever they can reach in any medium.
-const PITCH: RangeInclusive<f64> = 1e-6..=2.0;
+const PITCH: RangeInclusive<f64> = 1e-7..=2.0;
 const DIAMETER: RangeInclusive<f64> = 1e-8..=3.0;
 /// One element at 1 m, Pa.
 const OUTPUT: RangeInclusive<f64> = 1e-6..=1e7;
 const ASIDE: RangeInclusive<f64> = -1000.0..=1000.0;
-const HEIGHT: RangeInclusive<f64> = 1e-6..=1000.0;
+const HEIGHT: RangeInclusive<f64> = 1e-7..=1000.0;
 const SCAN_SIZE: RangeInclusive<f64> = 0.0..=1000.0;
 /// Most elements of any layout.
 const MOST: usize = 400;

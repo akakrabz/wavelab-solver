@@ -1,6 +1,7 @@
 # Antiphase: power leaves along the row
-# See: two dipoles λ/2 apart, one the negative of the other. On the plane midway between them their waves cancel, the dark line; along the row the half-wave path puts them in step. D = 2.80.
-# Try: `set field.spacing_wl 0.125`: this is the W8JK of the radio amateurs. The waves nearly cancel everywhere, and still D rises to 3.93.
+# See: Two upright dipoles λ/2 apart, one fed with the opposite sign of the other. The plane is dark along the line midway between them and bright along the row, where most of the dots go; the dots are power on its way out. Directivity 2.80.
+# Why: Two waves add up where they arrive in step and cancel where one is half a period late. In the plane midway between the dipoles both paths are equal, so the opposite signs remain and the waves cancel. Along the row one wave has λ/2 further to go. That is another half period, both are in step again, and E doubles. The directivity D, the power in the best direction over the average, is 2.80, against 1.64 for one dipole.
+# Try: `set field.spacing_wl 0.125`: this is the W8JK antenna of radio amateurs. The two waves now nearly cancel in every direction, yet D rises to 3.93, because D compares directions and not strengths.
 new
 theme dark
 tab field

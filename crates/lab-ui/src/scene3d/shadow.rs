@@ -44,10 +44,7 @@ impl Shadow {
         let slope = [-toward_sun.x / toward_sun.z, -toward_sun.y / toward_sun.z];
         let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
         for p in points {
-            let q = [
-                p.x + slope[0] * (p.z - z).max(0.0),
-                p.y + slope[1] * (p.z - z).max(0.0),
-            ];
+            let q = land(p, slope, z);
             for a in 0..2 {
                 lo[a] = lo[a].min(q[a]);
                 hi[a] = hi[a].max(q[a]);
@@ -76,20 +73,12 @@ impl Shadow {
         })
     }
 
-    /// Where a point's shadow falls, texels.
-    fn fall(&self, p: V3) -> [f32; 2] {
-        let h = (p.z - self.z).max(0.0);
-        [
-            (p.x + self.slope[0] * h - self.lo[0]) / self.texel,
-            (p.y + self.slope[1] * h - self.lo[1]) / self.texel,
-        ]
-    }
-
     /// Add one face of the current solid.
-    ///
-    /// `cover` 0…1; the densest face counts.
-    pub fn triangle(&mut self, p: [V3; 3], cover: f32) {
-        let q = p.map(|p| self.fall(p));
+    fn triangle(&mut self, p: [V3; 3], cover: f32) {
+        let q = p.map(|p| {
+            let [x, y] = land(p, self.slope, self.z);
+            [(x - self.lo[0]) / self.texel, (y - self.lo[1]) / self.texel]
+        });
         let [nx, ny] = self.n;
         let range = |a: usize, n: usize| {
             let lo = q.iter().map(|q| q[a]).fold(f32::INFINITY, f32::min);
@@ -117,6 +106,8 @@ impl Shadow {
     }
 
     /// Convex face of the current solid.
+    ///
+    /// `cover` 0…1; the densest face counts.
     pub fn face(&mut self, p: &[V3], cover: f32) {
         for k in 1..p.len().saturating_sub(1) {
             self.triangle([p[0], p[k], p[k + 1]], cover);
@@ -139,7 +130,7 @@ impl Shadow {
     }
 
     /// Shadow colour with coverage as alpha.
-    pub fn image(&self, ink: Color32) -> ColorImage {
+    fn image(&self, ink: Color32) -> ColorImage {
         let [nx, ny] = self.n;
         // no hard cut at the border
         let edge = |i: usize, n: usize| (10.0 * (i.min(n - 1 - i) as f32) / n as f32).min(1.0);
@@ -151,11 +142,17 @@ impl Shadow {
     }
 
     /// Corners at uv (0,0) (1,0) (1,1) (0,1).
-    pub fn corners(&self) -> [V3; 4] {
+    fn corners(&self) -> [V3; 4] {
         let [w, h] = self.n.map(|n| n as f32 * self.texel);
         let at = |u: f32, v: f32| v3(self.lo[0] + u * w, self.lo[1] + v * h, self.z);
         [at(0.0, 0.0), at(1.0, 0.0), at(1.0, 1.0), at(0.0, 1.0)]
     }
+}
+
+/// Where the shadow of `p` falls on the plane z = `z`.
+fn land(p: V3, slope: [f32; 2], z: f32) -> [f32; 2] {
+    let h = (p.z - z).max(0.0);
+    [p.x + slope[0] * h, p.y + slope[1] * h]
 }
 
 /// A shadow kept until something moves.

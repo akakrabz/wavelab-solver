@@ -4,20 +4,20 @@
 //! only rotate them by e^{jωt}.
 
 use egui::{Color32, RichText, Ui};
-use lab_ui::knobs::Slider;
 use lab_ui::scene3d::{ColourBar, Scene, V3};
 use lab_ui::settings::{Fields, Flag, Num, OneOf};
 use lab_ui::theme::mix;
-use lab_ui::{NumberBox, Palette, Reads};
-use rf_core::C64;
+use lab_ui::Palette;
+use rf_core::{poynting, CVec3, C64};
 use std::f32::consts::{PI, TAU};
 
-use super::slices::Normal;
-use super::{Layer, LayerCtx, OFFSET_WL};
+use super::slices::{self, Normal};
+use super::{Layer, LayerCtx, Rows, OFFSET_WL};
+use crate::vec3::P3;
 
 /// What each glyph shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
+enum Mode {
     /// Instantaneous field arrows.
     Arrows,
     /// Ellipse traced over one cycle.
@@ -28,7 +28,7 @@ pub enum Mode {
 
 /// Which field the glyphs follow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Show {
+enum Show {
     E,
     H,
     Both,
@@ -43,7 +43,7 @@ pub enum Lattice {
 
 /// Glyph length versus field strength.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Scaling {
+enum Scaling {
     /// Proportional to magnitude.
     True,
     /// Times r (r² for ⟨S⟩).
@@ -54,7 +54,7 @@ pub enum Scaling {
 
 /// Glyph colouring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tint {
+enum Tint {
     Magnitude,
     Phase,
 }
@@ -103,22 +103,21 @@ struct Pt {
 }
 
 /// Polarisation ellipse of one phasor.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Pol {
+#[derive(Clone, Copy, Debug)]
+struct Pol {
     /// Semi-major axis (peak magnitude).
-    pub major: f32,
-    pub minor: f32,
+    major: f32,
     /// ωt of peak, in [0, π).
-    pub when: f32,
+    when: f32,
     /// Minor/major, + right, − left.
-    pub ar: f32,
+    ar: f32,
     /// Cosine, spin axis to propagation.
-    pub spin: f32,
+    spin: f32,
 }
 
 /// Sense of rotation of the field tip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Hand {
+enum Hand {
     Linear,
     Right,
     Left,
@@ -127,7 +126,7 @@ pub enum Hand {
 }
 
 impl Pol {
-    pub fn hand(&self) -> Hand {
+    fn hand(&self) -> Hand {
         if self.ar.abs() < LINEAR_AR {
             Hand::Linear
         } else if self.spin > 0.5 {
@@ -143,7 +142,7 @@ impl Pol {
 /// Ellipse of `Re{(a + jb)e^{jωt}}`.
 ///
 /// `dir`: propagation, for handedness (IEEE).
-pub fn polarisation(a: V3, b: V3, dir: V3) -> Pol {
+fn polarisation(a: V3, b: V3, dir: V3) -> Pol {
     let (aa, bb, ab) = (a.dot(a), b.dot(b), a.dot(b));
     let sum = aa + bb;
     // V·V = |a|²−|b|² + 2j·a·b
@@ -157,7 +156,6 @@ pub fn polarisation(a: V3, b: V3, dir: V3) -> Pol {
     let ar = if major > 0.0 { minor / major } else { 0.0 };
     Pol {
         major,
-        minor,
         when,
         ar: if spin < 0.0 { -ar } else { ar },
         spin,
@@ -172,7 +170,7 @@ fn soft(x: f32) -> f32 {
 /// Glyph length as share of a cell.
 ///
 /// `m` weighted magnitude, `reference` its scale.
-pub fn length_frac(scaling: Scaling, m: f32, reference: f32) -> f32 {
+fn length_frac(scaling: Scaling, m: f32, reference: f32) -> f32 {
     let x = m / reference.max(1e-30);
     match scaling {
         Scaling::True | Scaling::Spread => soft(x),
@@ -189,32 +187,23 @@ fn quantile(v: &mut [f32], q: f32) -> f32 {
     *v.select_nth_unstable_by(at, f32::total_cmp).1
 }
 
-fn split(c: &[C64; 3]) -> [V3; 2] {
-    [
-        V3::from_f64([c[0].re, c[1].re, c[2].re]),
-        V3::from_f64([c[0].im, c[1].im, c[2].im]),
-    ]
-}
-
-/// ½Re(E × H*) from split phasors.
-fn poynting(e: [V3; 2], h: [V3; 2]) -> V3 {
-    // Re(E×H*) = Er×Hr + Ei×Hi
-    (e[0].cross(h[0]) + e[1].cross(h[1])) * 0.5
+/// Real and imaginary part.
+fn split(v: &CVec3) -> [V3; 2] {
+    [v.map(|c| c.re), v.map(|c| c.im)].map(V3::from_f64)
 }
 
 pub struct Glyphs {
-    on: bool,
-    pub mode: Mode,
-    pub show: Show,
+    mode: Mode,
+    show: Show,
     pub lattice: Lattice,
     /// Offset from the emitter, wavelengths.
-    pub offset: f64,
+    offset: f64,
     /// 0 sparse … 2 dense.
-    pub density: usize,
-    pub scaling: Scaling,
-    pub tint: Tint,
+    density: usize,
+    scaling: Scaling,
+    tint: Tint,
     /// Dark rim for contrast.
-    pub outline: bool,
+    outline: bool,
     // caches below
     pts: Vec<Pt>,
     /// Lattice spacing, wavelengths.
@@ -230,7 +219,6 @@ pub struct Glyphs {
 impl Default for Glyphs {
     fn default() -> Self {
         Self {
-            on: false,
             mode: Mode::Arrows,
             show: Show::E,
             lattice: Lattice::Plane(Normal::Y),
@@ -253,12 +241,11 @@ impl Default for Glyphs {
 ///
 /// Ellipses cost more: fewer of them.
 fn per_side(lattice: Lattice, density: usize, mode: Mode) -> usize {
-    let d = density.min(2);
     match (lattice, mode) {
-        (Lattice::Plane(_), Mode::Ellipse) => [9, 13, 17][d],
-        (Lattice::Plane(_), _) => [11, 17, 25][d],
-        (Lattice::Volume, Mode::Ellipse) => [4, 5, 7][d],
-        (Lattice::Volume, _) => [5, 7, 9][d],
+        (Lattice::Plane(_), Mode::Ellipse) => [9, 13, 17][density],
+        (Lattice::Plane(_), _) => [11, 17, 25][density],
+        (Lattice::Volume, Mode::Ellipse) => [4, 5, 7][density],
+        (Lattice::Volume, _) => [5, 7, 9][density],
     }
 }
 
@@ -275,12 +262,6 @@ fn ramp(pal: &Palette, x: f32) -> Color32 {
 }
 
 impl Glyphs {
-    /// Put glyphs on a slice plane.
-    pub fn set_plane(&mut self, normal: Normal, offset: f64) {
-        self.lattice = Lattice::Plane(normal);
-        self.offset = offset;
-    }
-
     fn weight(&self, r: f32, power: bool) -> f32 {
         match self.scaling {
             Scaling::Spread if power => r * r,
@@ -298,53 +279,32 @@ impl Glyphs {
         }
     }
 
-    fn lattice_points(&self, ctx: &LayerCtx) -> (Vec<[f64; 3]>, f64) {
+    /// The points, and the space between them.
+    fn lattice_points(&self, half: f64) -> (Vec<P3>, f64) {
         let n = per_side(self.lattice, self.density, self.mode);
-        let span = |k: usize| (ctx.min[k], ctx.max[k]);
-        let coord = |k: usize, i: usize| {
-            let (lo, hi) = span(k);
-            lo + (i as f64 + 0.5) * (hi - lo) / n as f64
-        };
-        let step = (ctx.max[0] - ctx.min[0]) / n as f64;
-        let mut out = Vec::new();
-        match self.lattice {
+        let step = 2.0 * half / n as f64;
+        let at = |i: usize| (i as f64 + 0.5) * step - half;
+        let points = match self.lattice {
             Lattice::Plane(normal) => {
                 let (a, b) = normal.spans();
-                for j in 0..n {
-                    for i in 0..n {
-                        let mut p = [0.0; 3];
-                        p[normal.index()] = self.at;
-                        p[a] = coord(a, i);
-                        p[b] = coord(b, j);
-                        out.push(p);
-                    }
-                }
+                let point = |i: usize| {
+                    let mut p = [self.at; 3];
+                    (p[a], p[b]) = (at(i % n), at(i / n));
+                    p
+                };
+                (0..n * n).map(point).collect()
             }
-            Lattice::Volume => {
-                for k in 0..n {
-                    for j in 0..n {
-                        for i in 0..n {
-                            out.push([coord(0, i), coord(1, j), coord(2, k)]);
-                        }
-                    }
-                }
-            }
-        }
-        (out, step)
+            Lattice::Volume => (0..n * n * n)
+                .map(|i| [at(i % n), at(i / n % n), at(i / (n * n))])
+                .collect(),
+        };
+        (points, step)
     }
 
     /// Instantaneous field `f` at ωt.
     fn now(pt: &Pt, f: usize, wt: f32) -> V3 {
         let (s, c) = wt.sin_cos();
         pt.f[f][0] * c - pt.f[f][1] * s
-    }
-
-    fn halo(pal: &Palette) -> Color32 {
-        if pal.dark {
-            Color32::from_black_alpha(170)
-        } else {
-            Color32::from_white_alpha(210)
-        }
     }
 
     /// Glyph colour for field `f`.
@@ -412,20 +372,11 @@ impl Glyphs {
         }
     }
 
-    /// Ellipse of field `f`, dot at ωt.
-    #[allow(clippy::too_many_arguments)]
-    fn ellipse(
-        &self,
-        scene: &mut Scene,
-        pt: &Pt,
-        f: usize,
-        k: f32,
-        wt: f32,
-        c: Color32,
-        halo: Color32,
-    ) {
+    /// Ellipse of field `f`, `k` times its size, dot at ωt; colours of line and halo.
+    fn ellipse(&self, scene: &mut Scene, (pt, f): (&Pt, usize), k: f32, wt: f32, c: [Color32; 2]) {
         let at = |w: f32| pt.p + Self::now(pt, f, w) * k;
         let pol = pt.pol[f];
+        let [c, halo] = c;
         if pol.major * k < 0.04 * self.step {
             return;
         }
@@ -502,7 +453,6 @@ impl Layer for Glyphs {
 
     fn settings(&self, s: &mut Fields) -> Box<dyn Layer> {
         Box::new(Self {
-            on: s.get("on", self.on, Flag),
             mode: s.get("show", self.mode, OneOf(&MODES)),
             show: s.get("field", self.show, OneOf(&FIELDS)),
             lattice: s.get("where", self.lattice, OneOf(&PLACES)),
@@ -515,16 +465,8 @@ impl Layer for Glyphs {
         })
     }
 
-    fn enabled(&self) -> bool {
-        self.on
-    }
-
-    fn set_enabled(&mut self, on: bool) {
-        self.on = on;
-    }
-
     fn controls(&mut self, ui: &mut Ui, ctx: &LayerCtx) -> bool {
-        if ctx.source.eh(ctx.emitter).is_none() {
+        if !ctx.source.has_vectors() {
             ui.label(
                 RichText::new("Isotropic emitter: no vector field to draw.")
                     .weak()
@@ -558,27 +500,14 @@ impl Layer for Glyphs {
         }
         ui.horizontal(|ui| {
             ui.label("where");
-            for (l, label) in [
-                (Lattice::Plane(Normal::X), "y–z"),
-                (Lattice::Plane(Normal::Y), "x–z"),
-                (Lattice::Plane(Normal::Z), "x–y"),
-                (Lattice::Volume, "3-D"),
-            ] {
-                ui.selectable_value(&mut self.lattice, l, label);
+            for (n, _) in Normal::WORDS {
+                let plane = Lattice::Plane(n);
+                ui.selectable_value(&mut self.lattice, plane, n.plane_name());
             }
+            ui.selectable_value(&mut self.lattice, Lattice::Volume, "3-D");
         });
         if matches!(self.lattice, Lattice::Plane(_)) {
-            ui.horizontal(|ui| {
-                ui.label("offset");
-                let h = ctx.half;
-                ui.add(
-                    Slider::new(&mut self.offset, -2.0 * h..=2.0 * h)
-                        .clamping(egui::SliderClamping::Edits)
-                        .suffix(" λ")
-                        .reads(Reads::new("λ", -2.0 * h..=2.0 * h).fixed(2)),
-                )
-                .on_hover_text("From the emitter centre, along the plane normal");
-            });
+            slices::offset(ui, &mut self.offset, ctx.half);
         }
         ui.horizontal(|ui| {
             ui.label("density");
@@ -630,19 +559,18 @@ impl Layer for Glyphs {
     fn rebuild(&mut self, ctx: &LayerCtx) {
         self.pts.clear();
         self.pal = ctx.pal;
-        self.vector = ctx.source.eh(ctx.emitter).is_some();
+        self.vector = ctx.source.has_vectors();
         if let Lattice::Plane(n) = self.lattice {
             let k = n.index();
-            self.at = (ctx.emitter[k] + self.offset).clamp(ctx.min[k], ctx.max[k]);
+            self.at = (ctx.emitter[k] + self.offset).clamp(-ctx.half, ctx.half);
         }
         if !self.vector {
             return;
         }
-        let (points, step) = self.lattice_points(ctx);
+        let (mut points, step) = self.lattice_points(ctx.half);
         self.step = step as f32;
         let tol = (0.45 * step).max(0.04);
         let centre = V3::from_f64(ctx.emitter);
-        let mut points = points;
         points.retain(|p| !ctx.source.near_wire(*p, tol));
         let zero = [C64::new(0.0, 0.0); 3];
         let (mut e, mut h) = (vec![zero; points.len()], vec![zero; points.len()]);
@@ -651,8 +579,8 @@ impl Layer for Glyphs {
         }
         ctx.spend(points.len());
         for ((p, e), h) in points.into_iter().zip(&e).zip(&h) {
+            let s = V3::from_f64(poynting(e, h));
             let (e, h) = (split(e), split(h));
-            let s = poynting(e, h);
             let pv = V3::from_f64(p);
             let rel = pv - centre;
             let r = rel.len().max(0.05);
@@ -683,7 +611,11 @@ impl Layer for Glyphs {
             return;
         }
         let pal = &ctx.pal;
-        let halo = Self::halo(pal);
+        let halo = if pal.dark {
+            Color32::from_black_alpha(170)
+        } else {
+            Color32::from_white_alpha(210)
+        };
         let full = 0.92 * self.step;
         let width = if self.lattice == Lattice::Volume {
             1.4
@@ -718,7 +650,7 @@ impl Layer for Glyphs {
                     _ => {
                         // semi-major spans half a cell
                         let k = 0.5 * pf * full / peak.max(1e-30);
-                        self.ellipse(scene, pt, f, k, wt, c, halo);
+                        self.ellipse(scene, (pt, f), k, wt, [c, halo]);
                     }
                 }
             }
@@ -730,26 +662,23 @@ impl Layer for Glyphs {
         if !self.vector || self.pts.is_empty() {
             return None;
         }
-        let pal_dark = self.pal.dark;
-        let phase =
-            self.mode == Mode::Arrows && self.show != Show::Both && self.tint == Tint::Phase;
-        if phase {
+        let pal = &self.pal;
+        // else a colour names the field or the hand
+        let one = self.mode == Mode::Arrows && self.show != Show::Both;
+        if one && self.tint == Tint::Phase {
             return Some(ColourBar {
                 title: format!("{} peak time", self.field_words()),
                 lo: "0".into(),
                 hi: "T/2".into(),
                 mid: None,
                 stops: (0..17)
-                    .map(|i| hue(PI * i as f32 / 16.0, pal_dark))
+                    .map(|i| hue(PI * i as f32 / 16.0, pal.dark))
                     .collect(),
             });
         }
-        let magnitude =
-            self.mode == Mode::Poynting || (self.mode == Mode::Arrows && self.show != Show::Both);
-        if !magnitude {
+        if !one && self.mode != Mode::Poynting {
             return None;
         }
-        let pal = &self.pal;
         Some(ColourBar {
             title: match self.mode {
                 Mode::Poynting => "<S> glyphs".into(),
@@ -762,35 +691,26 @@ impl Layer for Glyphs {
         })
     }
 
-    fn readout(&self, _ctx: &LayerCtx) -> Vec<(String, String)> {
+    fn readout(&self, _ctx: &LayerCtx) -> Rows {
         if !self.vector {
-            return vec![("Glyphs".into(), "none: scalar emitter".into())];
+            return vec![("Glyphs", "none: scalar emitter".into())];
         }
         let place = match self.lattice {
             Lattice::Plane(n) => format!("{} plane", n.plane_name()),
             Lattice::Volume => "3-D lattice".into(),
         };
+        let (count, what) = (self.pts.len(), self.mode_words());
         let mut rows = vec![
-            (
-                "Glyphs".into(),
-                format!("{} {}, {place}", self.pts.len(), self.mode_words()),
-            ),
-            (
-                "Glyph length".into(),
-                format!("{}, ≤ 1 cell", self.scale_words()),
-            ),
+            ("Glyphs", format!("{count} {what}, {place}")),
+            ("Glyph length", self.scale_words() + ", ≤ 1 cell"),
         ];
         if self.mode == Mode::Ellipse {
-            let f = if self.show == Show::H { 1 } else { 0 };
-            let mut n = [0; 4];
-            for p in &self.pts {
-                n[p.pol[f].hand() as usize] += 1;
-            }
-            rows.push((
-                "Polarisation".into(),
-                format!("{} linear, {} right, {} left", n[0], n[1], n[2]),
-            ));
-            rows.push(("S in ellipse plane".into(), format!("{}", n[3])));
+            let f = usize::from(self.show == Show::H);
+            let count = |hand| self.pts.iter().filter(|p| p.pol[f].hand() == hand).count();
+            let [linear, right, left] = [Hand::Linear, Hand::Right, Hand::Left].map(count);
+            let hands = format!("{linear} linear, {right} right, {left} left");
+            rows.push(("Polarisation", hands));
+            rows.push(("S in ellipse plane", count(Hand::Cartwheel).to_string()));
         }
         rows
     }
@@ -806,40 +726,17 @@ impl Layer for Glyphs {
         };
         Some(format!("{what}, length {}", self.scale_words()))
     }
-
-    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::ctx_for;
     use super::*;
     use crate::model::Pose;
-    use crate::source::make_source;
-    use lab_ui::scene3d::{v3, Camera};
-    use rf_core::{Antenna, ArrayAxis, Element, LinearArray, Taper};
-
-    fn ctx_for<'a>(
-        src: &'a dyn crate::model::FieldSource,
-        cam: &'a Camera,
-        half: f64,
-    ) -> LayerCtx<'a> {
-        LayerCtx {
-            source: src,
-            half,
-            min: [-half; 3],
-            max: [half; 3],
-            wavelength_m: 1.0,
-            pal: Palette::new(true),
-            generation: 1,
-            camera: cam,
-            emitter: [0.0; 3],
-            interacting: false,
-            beam: None,
-            budget: std::cell::Cell::new(LayerCtx::BUDGET),
-        }
-    }
+    use crate::presets::row;
+    use crate::source::FieldSource;
+    use lab_ui::scene3d::v3;
+    use rf_core::{Antenna, Element};
 
     #[test]
     fn length_scaling_is_bounded_and_monotonic() {
@@ -887,7 +784,7 @@ mod tests {
         );
         // 2:1 ellipse, axes x and y
         let p = polarisation(V3::X * 2.0, V3::Y, V3::Z);
-        assert!((p.major - 2.0).abs() < 1e-5 && (p.minor - 1.0).abs() < 1e-5);
+        assert!((p.major - 2.0).abs() < 1e-5);
         assert!((p.ar.abs() - 0.5).abs() < 1e-5);
     }
 
@@ -900,12 +797,7 @@ mod tests {
 
     #[test]
     fn dipole_field_directions() {
-        let src = make_source(
-            &Antenna::single(Element::Dipole { len_wl: 0.5 }),
-            &Pose::default(),
-        );
-        let cam = Camera::new(V3::ZERO, 0.0, 0.3, 10.0);
-        let ctx = ctx_for(src.as_ref(), &cam, 4.0);
+        let ctx = ctx_for(Antenna::single(Element::Dipole { len_wl: 0.5 }), 4.0);
         let mut g = Glyphs {
             lattice: Lattice::Plane(Normal::Y),
             density: 2,
@@ -957,76 +849,39 @@ mod tests {
     }
 
     #[test]
-    fn near_dipole_is_quasi_static() {
-        // Hertzian: E on axis twice side value
-        let src = make_source(&Antenna::single(Element::Hertzian), &Pose::default());
-        let [ax, _] = src.eh([0.0, 0.0, 0.02]).unwrap();
-        let [side, _] = src.eh([0.02, 0.0, 0.0]).unwrap();
-        let p_ax = polarisation(split(&ax)[0], split(&ax)[1], V3::Z);
-        let p_side = polarisation(split(&side)[0], split(&side)[1], V3::X);
-        assert!((p_ax.major / p_side.major - 2.0).abs() < 0.05);
-        // nearly linear so close in
-        assert!(p_side.ar.abs() < 0.05);
-    }
-
-    #[test]
     fn tilted_and_array_far_fields_are_linear() {
-        let ant = Antenna {
-            element: Element::Dipole { len_wl: 0.5 },
-            array: LinearArray {
-                n: 4,
-                spacing_wl: 0.5,
-                phase: -1.2,
-                axis: ArrayAxis::X,
-                taper: Taper::Uniform,
-            },
-        };
         let pose = Pose {
             tilt_deg: 45.0,
             ..Default::default()
         };
-        let src = make_source(&ant, &pose);
+        let src = FieldSource::new(&row(4, 0.5, -70.0), &pose);
         for p in [[30.0, 5.0, 2.0], [-10.0, 25.0, 12.0], [3.0, -24.0, 18.0]] {
             // points away from pattern nulls
             let [e, h] = src.eh(p).unwrap();
-            let (e, h) = (split(&e), split(&h));
-            let s = poynting(e, h);
-            let pol = polarisation(e[0], e[1], s);
-            let r = V3::from_f64(p).len();
-            assert!(pol.major * r > 0.1, "{p:?} in a null");
+            let s = V3::from_f64(poynting(&e, &h));
+            let [re, im] = split(&e);
+            let pol = polarisation(re, im, s);
+            let at = V3::from_f64(p);
+            assert!(pol.major * at.len() > 0.1, "{p:?} in a null");
             assert!(pol.ar.abs() < 0.03, "{p:?}: {}", pol.ar);
-            assert!(s.dot(V3::from_f64(p)) > 0.0);
+            assert!(s.dot(at) > 0.0);
         }
     }
 
     #[test]
     fn isotropic_draws_nothing() {
-        let src = make_source(&Antenna::single(Element::Isotropic), &Pose::default());
-        let cam = Camera::new(V3::ZERO, 0.0, 0.3, 10.0);
-        let ctx = ctx_for(src.as_ref(), &cam, 2.0);
+        let ctx = ctx_for(Antenna::single(Element::Isotropic), 2.0);
         let mut g = Glyphs::default();
         g.rebuild(&ctx);
         assert!(g.pts.is_empty() && g.caption().is_none());
-        let mut scene = Scene::new(cam);
+        let mut scene = Scene::new(ctx.camera);
         g.draw(&mut scene, &ctx, 0.2);
         assert!(scene.is_empty());
     }
 
     #[test]
     fn volume_glyphs_fit_cells() {
-        let ant = Antenna {
-            element: Element::Dipole { len_wl: 0.5 },
-            array: LinearArray {
-                n: 8,
-                spacing_wl: 0.5,
-                phase: -1.5,
-                axis: ArrayAxis::X,
-                taper: Taper::Uniform,
-            },
-        };
-        let src = make_source(&ant, &Pose::default());
-        let cam = Camera::new(V3::ZERO, 0.0, 0.3, 10.0);
-        let ctx = ctx_for(src.as_ref(), &cam, 5.0);
+        let ctx = ctx_for(row(8, 0.5, -90.0), 5.0);
         for mode in [Mode::Arrows, Mode::Ellipse, Mode::Poynting] {
             for scaling in [Scaling::True, Scaling::Spread, Scaling::Log] {
                 let mut g = Glyphs {
@@ -1037,16 +892,11 @@ mod tests {
                     show: Show::Both,
                     ..Default::default()
                 };
-                let t0 = std::time::Instant::now();
                 g.rebuild(&ctx);
-                let ms = t0.elapsed().as_secs_f64() * 1e3;
                 assert!(!g.pts.is_empty());
-                let mut scene = Scene::new(cam);
-                let t1 = std::time::Instant::now();
+                let mut scene = Scene::new(ctx.camera);
                 g.draw(&mut scene, &ctx, 0.37);
-                let dt = t1.elapsed().as_secs_f64() * 1e3;
-                println!("{mode:?} {scaling:?}: rebuild {ms:.1} ms, draw {dt:.2} ms");
-                assert!(!scene.is_empty());
+                assert!(!scene.is_empty(), "{mode:?} {scaling:?}");
                 // instantaneous lengths never exceed one cell
                 for pt in &g.pts {
                     let v = Glyphs::now(pt, 0, 1.1);

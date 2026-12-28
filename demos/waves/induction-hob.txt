@@ -1,6 +1,7 @@
 # Why an induction hob wants steel
-# See: The field of a 25 kHz hob in a steel pan (μr = 100) falls to 37 % within 0.25 mm, with H a full 45° behind E and η = 3.51 mΩ. For the same coil current the heat goes with η, and copper has only 0.058 mΩ: 60 times less heat.
-# Try: `set medium.mu_r 1` and then `set medium.conductivity 5.8e7` is the copper pan: δ hardly changes, 0.42 mm, but η drops to 58 µΩ.
+# See: The field of a 25 kHz hob goes into the steel of a pan, with E in blue and H in orange. After 0.25 mm 37 % of it is left, after 1 mm 2 %. The readout gives η = 3.51 mΩ, with H 45° behind E.
+# Why: The coil sets H at the surface of the pan, and H drives a current in a layer about one skin depth thick, δ = √(2 / (ωμσ)). For a given H the heat goes with the surface resistance R = 1 / (σδ), which is |η| / √2. Steel is magnetic, μr = 100, so δ is only 0.25 mm and R is 2.5 mΩ. Copper has 0.041 mΩ. The same coil current therefore makes 60 times less heat in a copper pan.
+# Try: `set medium.mu_r 1` and then `set medium.conductivity 5.8e7`: the copper pan. δ is not much larger, 0.42 mm, but η drops to 58 µΩ, and the heat with it.
 new
 theme dark
 tab media

@@ -65,13 +65,13 @@ impl Default for LineCircuit {
 pub struct LineSolution {
     pub z0: f64,
     /// γℓ = αℓ + jβℓ.
-    pub gl: C64,
+    gl: C64,
     pub gamma_load: C64,
     pub gamma_in: C64,
     /// Forward wave at the generator end.
-    pub v_plus0: C64,
+    v_plus0: C64,
     pub vg: f64,
-    pub zg: C64,
+    zg: C64,
 }
 
 impl LineCircuit {

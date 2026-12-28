@@ -1,18 +1,19 @@
 //! Bars and side panels every tab shares.
 
 use egui::{
-    CentralPanel, CollapsingHeader, Frame, Id, Panel, Rect, RichText, ScrollArea, SliderClamping,
-    Ui, UiBuilder,
+    CentralPanel, CollapsingHeader, Frame, Id, Panel, Rect, RichText, ScrollArea, Ui, UiBuilder,
 };
 use lab_ui::knobs::Slider;
 use lab_ui::render::{backdrop, RenderStyle};
-use lab_ui::settings::{Fields, Flag, OneOf, Or};
+use lab_ui::settings::{Fields, Flag, OneOf, Or, Table};
 use lab_ui::{Clock, Palette};
+
+use crate::module::{Caption, Module};
 
 /// Least width of a window with both panels: 300 points are left between them.
 const BOTH: f32 = 880.0;
 
-/// Panel switches and status of one tab.
+/// Panel switches, status and example of one tab.
 pub struct TabFrame {
     /// Prefix of the panel ids.
     id: &'static str,
@@ -21,6 +22,7 @@ pub struct TabFrame {
     readout: Option<bool>,
     /// About the loaded example.
     pub about: &'static str,
+    caption: Caption,
 }
 
 impl TabFrame {
@@ -30,18 +32,18 @@ impl TabFrame {
             controls: None,
             readout: None,
             about: "",
+            caption: Caption::default(),
         }
     }
 
     /// Which panels are open, and the example the text is about.
     ///
     /// `examples`: title and text of each.
-    pub fn settings(
-        &self,
-        s: &mut Fields,
-        examples: impl Iterator<Item = (&'static str, &'static str)>,
-    ) -> Self {
-        let list: Vec<(&str, &str)> = examples.map(|(title, about)| (about, title)).collect();
+    pub fn settings(&self, s: &mut Fields, examples: &[(&'static str, &'static str)]) -> Self {
+        let list: Vec<_> = examples
+            .iter()
+            .map(|(title, about)| (*about, *title))
+            .collect();
         let words: Vec<&str> = list.iter().map(|e| e.1).chain(["none"]).collect();
         let about = Some(self.about).filter(|a| list.iter().any(|e| e.0 == *a));
         let about = s.get("started_from", about, Or("none", OneOf(&list)));
@@ -56,7 +58,20 @@ impl TabFrame {
             controls: s.get("controls_panel", self.controls, Or("auto", Flag)),
             readout: s.get("readout_panel", self.readout, Or("auto", Flag)),
             about,
+            caption: Caption::default(),
         }
+    }
+
+    /// What to say about the example, for a tab like `M` with the settings `now`.
+    ///
+    /// `view` as for [`Caption::text`].
+    pub fn caption<M: Module + Default>(
+        &mut self,
+        now: Table,
+        examples: &[(&str, &str)],
+        view: &[&str],
+    ) -> String {
+        self.caption.text::<M>(now, self.about, examples, view)
     }
 
     fn id(&self, part: &str) -> Id {
@@ -102,22 +117,32 @@ impl TabFrame {
         self.open(ui, "right", self.readout)
     }
 
-    /// Tool bar under the tabs.
+    /// Tool bar under the tabs, the examples first; the example picked, if any.
     ///
-    /// Call first: it fits the panels.
-    pub fn bar<R>(&mut self, ui: &mut Ui, add: impl FnOnce(&mut Self, &mut Ui) -> R) -> R {
+    /// `rule`: draw a separator before that example. Call first: it fits the panels.
+    pub fn bar(
+        &mut self,
+        ui: &mut Ui,
+        examples: &[(&str, &str)],
+        rule: Option<usize>,
+        add: impl FnOnce(&mut Self, &mut Ui),
+    ) -> Option<usize> {
         let width = ui.available_width();
         ui.data_mut(|d| d.insert_temp(self.id("width"), width));
         self.fit(ui);
+        let panel = Panel::top(self.id("bar"));
+        let fill = |ui: &mut Ui| {
+            let pick = menu(ui, examples, rule);
+            add(self, ui);
+            pick
+        };
         if bare(ui) {
             // out of sight, but it answers
             let nowhere = Rect::from_min_size(ui.max_rect().min, egui::vec2(4000.0, 20.0));
             let mut ui = ui.new_child(UiBuilder::new().max_rect(nowhere).invisible());
-            return add(self, &mut ui);
+            return fill(&mut ui);
         }
-        Panel::top(self.id("bar"))
-            .show(ui, |ui| ui.horizontal_wrapped(|ui| add(self, ui)).inner)
-            .inner
+        panel.show(ui, |ui| ui.horizontal_wrapped(fill).inner).inner
     }
 
     /// Buttons that open the side panels.
@@ -173,10 +198,16 @@ fn bare(ui: &Ui) -> bool {
     RenderStyle::of(ui.ctx()).bare
 }
 
+/// The view between the panels, with a margin.
+pub fn central(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let frame = Frame::central_panel(ui.style());
+    page(ui, frame, add);
+}
+
 /// The view between the panels.
 ///
 /// Its page follows the render style.
-pub fn central(ui: &mut Ui, frame: Frame, add: impl FnOnce(&mut Ui)) {
+pub fn page(ui: &mut Ui, frame: Frame, add: impl FnOnce(&mut Ui)) {
     let pal = Palette::of(ui);
     // pictures bring their own margins
     let frame = if pal.look.bare {
@@ -218,20 +249,14 @@ fn side(ui: &mut Ui, panel: Panel, size: f32, least: f32, add: impl FnOnce(&mut 
 }
 
 /// Examples menu; the index picked, if any.
-///
-/// `rule`: draw a separator before it.
-pub fn examples(
-    ui: &mut Ui,
-    items: impl Iterator<Item = (&'static str, &'static str)>,
-    rule: Option<usize>,
-) -> Option<usize> {
+fn menu(ui: &mut Ui, examples: &[(&str, &str)], rule: Option<usize>) -> Option<usize> {
     let mut pick = None;
     ui.menu_button("Examples", |ui| {
-        for (i, (title, about)) in items.enumerate() {
+        for (i, (title, about)) in examples.iter().enumerate() {
             if rule == Some(i) {
                 ui.separator();
             }
-            if ui.button(title).on_hover_text(about).clicked() {
+            if ui.button(*title).on_hover_text(*about).clicked() {
                 pick = Some(i);
                 ui.close();
             }
@@ -249,7 +274,6 @@ pub fn play(ui: &mut Ui, clock: &mut Clock) {
     }
     ui.add(
         Slider::new(&mut clock.speed, Clock::SPEED)
-            .clamping(SliderClamping::Edits)
             .logarithmic(true)
             .show_value(false)
             .text("speed"),
@@ -257,8 +281,8 @@ pub fn play(ui: &mut Ui, clock: &mut Clock) {
 }
 
 /// Section of a side panel, open.
-pub fn section<R>(ui: &mut Ui, title: impl Into<String>, add: impl FnOnce(&mut Ui) -> R) {
-    CollapsingHeader::new(title.into())
+pub fn section<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) {
+    CollapsingHeader::new(title)
         .default_open(true)
         .show(ui, add);
 }

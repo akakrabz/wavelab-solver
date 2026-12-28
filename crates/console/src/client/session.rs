@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::io;
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::BorrowedFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -20,7 +20,8 @@ use super::history::History;
 use super::keys::{Decoder, Key};
 use super::look::Look;
 use super::screen::{Screen, Tone, TITLE_BACK};
-use super::{foreground, own_command, wait, Link};
+use super::{foreground, own_command, Link};
+use crate::sockets::wait;
 use crate::wire::{Ask, Tell};
 use crate::words;
 
@@ -143,7 +144,6 @@ enum State {
     },
 }
 
-#[derive(Clone, Copy, PartialEq)]
 enum End {
     Bye,
     Crashed,
@@ -151,8 +151,6 @@ enum End {
     Unanswered,
     /// Ctrl+D.
     Left,
-    /// The terminal is gone.
-    Closed,
 }
 
 impl Session<'_> {
@@ -192,28 +190,13 @@ impl Session<'_> {
             }
             self.screen.flush()?;
 
-            let now = Instant::now();
-            let timeout = match () {
-                _ if !front => Some(BACKGROUND),
-                _ => {
-                    let answer = self
-                        .completing
-                        .map(|end| end.saturating_duration_since(now));
-                    let look = self.screen.typing().then_some(RESIZE);
-                    let rest = self.decoder.patience();
-                    let rest = rest.map(|time| time.saturating_sub(self.read.elapsed()));
-                    let greeting = (self.state == State::Greeting && !self.late())
-                        .then(|| LATE.saturating_sub(self.began.elapsed()));
-                    let all = [answer, look, rest, greeting, fading];
-                    all.into_iter().flatten().min()
-                }
-            };
             let app = PollFd::new(&self.link.stream, PollFlags::IN);
             let keys = PollFd::new(&self.input, PollFlags::IN);
             let ready = if front {
-                wait(&mut [app, keys], timeout)?
+                let next = [fading, self.next_look()].into_iter().flatten().min();
+                wait(&mut [app, keys], next)?
             } else {
-                wait(&mut [app], timeout)?
+                wait(&mut [app], Some(BACKGROUND))?
             };
             if ready[0] {
                 let open = self.link.read();
@@ -231,9 +214,7 @@ impl Session<'_> {
                 }
             }
             if ready.get(1) == Some(&true) {
-                if !self.read()? {
-                    return Ok(End::Closed);
-                }
+                self.read()?;
             } else if let Some(time) = self.decoder.patience() {
                 if self.read.elapsed() >= time {
                     self.keys.extend(self.decoder.give_up());
@@ -244,6 +225,19 @@ impl Session<'_> {
                 self.completing = None;
             }
         }
+    }
+
+    /// When there is something to do although nothing has come.
+    fn next_look(&self) -> Option<Duration> {
+        let answer = self
+            .completing
+            .map(|end| end.saturating_duration_since(Instant::now()));
+        let width = self.screen.typing().then_some(RESIZE);
+        let rest = self.decoder.patience();
+        let rest = rest.map(|time| time.saturating_sub(self.read.elapsed()));
+        let greeting = (self.state == State::Greeting && !self.late())
+            .then(|| LATE.saturating_sub(self.began.elapsed()));
+        [answer, width, rest, greeting].into_iter().flatten().min()
     }
 
     fn late(&self) -> bool {
@@ -357,22 +351,22 @@ impl Session<'_> {
         Some(self.screen.with_end(&text, end))
     }
 
-    /// False if the terminal is gone.
-    fn read(&mut self) -> io::Result<bool> {
+    /// Take in keys; [`Errno::IO`] if the terminal is gone.
+    fn read(&mut self) -> io::Result<()> {
         if !foreground(self.input) {
-            return Ok(true);
+            return Ok(());
         }
         let mut bytes = [0; 4096];
         match rustix::io::read(self.input, &mut bytes) {
-            Ok(0) | Err(Errno::IO) => Ok(false),
+            Ok(0) => return Err(Errno::IO.into()),
             Ok(n) => {
                 self.read = Instant::now();
                 self.decoder.feed(&bytes[..n], &mut self.keys);
-                Ok(true)
             }
-            Err(Errno::INTR | Errno::AGAIN) => Ok(true),
-            Err(error) => Err(error.into()),
+            Err(Errno::INTR | Errno::AGAIN) => {}
+            Err(error) => return Err(error.into()),
         }
+        Ok(())
     }
 
     fn press(&mut self, key: Key) -> io::Result<Option<End>> {
@@ -576,9 +570,6 @@ impl Session<'_> {
     }
 
     fn leave(&mut self, end: End) -> io::Result<()> {
-        if end == End::Closed {
-            return Ok(());
-        }
         self.screen.settle();
         self.screen.erase();
         match self.waiting.len() {
@@ -609,7 +600,6 @@ impl Session<'_> {
                 self.screen.flush()?;
                 self.wait_for_enter()?;
             }
-            End::Closed => {}
         }
         self.screen.flush()
     }
@@ -618,10 +608,8 @@ impl Session<'_> {
         self.keys.clear();
         let leaves = |key: &Key| matches!(key, Key::Enter | Key::Ctrl('c' | 'd'));
         while foreground(self.input) && !self.keys.iter().any(leaves) {
-            wait(&mut [PollFd::new(&self.input.as_fd(), PollFlags::IN)], None)?;
-            if !self.read()? {
-                break;
-            }
+            wait(&mut [PollFd::new(&self.input, PollFlags::IN)], None)?;
+            self.read()?;
         }
         Ok(())
     }

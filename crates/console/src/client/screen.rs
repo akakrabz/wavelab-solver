@@ -218,7 +218,7 @@ impl<'a> Screen<'a> {
     }
 
     /// Text that fits in `width` columns of this terminal.
-    pub fn row(&self, text: &str, width: usize) -> String {
+    fn row(&self, text: &str, width: usize) -> String {
         shorten(&self.look.show(text), width, &self.look.show("…"))
     }
 

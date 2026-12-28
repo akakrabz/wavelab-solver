@@ -1,6 +1,7 @@
 # bat16: echoes along the board
-# See: bat16 an octave low, at 20 kHz, so that it solves fast; places and heights of its three cans are guesses. For echoes almost in the plane of the board board and cans make false copies of typically −11.0 dB, −4.4 dB at worst, where the 16 microphones alone show −30 dB.
-# Try: `set acoustics.array.echoes in-front`: from in front of the board the typical copy is only −22.6 dB, the worst −15.0 dB.
+# See: The board bat16 with 16 microphones and three cans, at 20 kHz so that it solves in seconds; the places and heights of the cans are guesses. An echo comes from −20°, almost in the plane of the board. In the upper plot the plain array (blue) also shows false copies of it, the strongest −14.3 dB at 4.4°. The lower plot has the strongest copy for every direction of the echo: typically (the median) −11.0 dB, at worst −4.4 dB.
+# Why: An array finds a direction by adding its microphones with the delays of a plane wave from there. The cans scatter the echo to the microphones from other directions, so the sum also peaks where nothing is: a false copy. At 20 kHz λ = c / f = 17 mm. The cans, 20 mm tall, stand like walls in the way of sound along the board. With nothing around the microphones the copies stay at −30 dB (grey); −11 dB is 28 % of the echo's pressure.
+# Try: `set acoustics.array.echoes in-front`: the lower plot and the table now count echoes from in front of the board, which run along the walls of the cans. The typical copy is −22.6 dB, the worst −15.0 dB.
 new
 theme dark
 tab acoustics

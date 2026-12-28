@@ -6,15 +6,12 @@
 //! [`show`] draws the chart; [`panels`] the controls.
 //! All act on one [`SmithState`].
 
-pub mod chart;
-pub mod fmt;
-pub mod grid;
+mod chart;
+mod grid;
 pub mod panels;
 mod settings;
-pub mod state;
-pub mod view;
+mod state;
+mod view;
 
-pub use chart::{show, ChartResponse};
-pub use rf_core;
+pub use chart::show;
 pub use state::{Marker, Options, Overlay, SmithState, Tool};
-pub use view::{Transform, View};

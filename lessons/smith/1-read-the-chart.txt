@@ -1,0 +1,67 @@
+# Read the Smith chart
+# About: You can read impedance, reflection and SWR from a point, and you know which way a line moves it.
+new
+tab smith
+set points '[{ name = "L", impedance = [100, 50] }]'
+set selected 0
+set show.swr_circle off
+set show.extrema off
+set show.radial off
+set show.rim off
+set show.rx_curves on
+
+## The way round the tab
+# On the left you set things. Points lists what is on the chart, Add a point makes a new one, Line holds the impedance of the line, and Display chooses what is drawn.
+# On the right, Readout gives the numbers of the chosen point, and below it are two calculators. The buttons Controls and Readout in the bar at the top open and close the two sides. Scroll over the chart to zoom; Reset view brings it back.
+# Point: Controls
+
+## A point is an impedance
+# The orange point L is a load of 100 + j50 Ω. It is drawn divided by the impedance of the line, the box Z₀ under Line on the left: z = Z / Z₀ = r + jx = 2 + j1.
+# Two curves cross at L. On the full circle the resistance is r = 2, on the arc the reactance is x = 1. The numbers on the horizontal axis are r, those at the edge x.
+# Point: Z₀
+
+## Your turn: from coil to capacitor
+# The upper half of the chart is for coils, x > 0, the lower half for capacitors, x < 0. On the axis between them the impedance is a pure resistance: 0 at the left end (a short circuit), 1 in the centre, ∞ at the right end (an open circuit).
+# Make the load a capacitor: under Points, on the left, click the number beside X, type −50 and press Enter. You can also drag such a number sideways.
+# Point: X
+# Goal: smith.points.0.impedance [100, -50]
+# Answer: set smith.points.0.impedance [100, -50]
+
+## The distance from the centre
+# The load is 100 + j50 Ω again. From the centre to L goes the reflection Γ = (z − 1) / (z + 1). Its length is reflected over arriving voltage, its angle the phase between the two.
+# On the circle through L, |Γ| is the same everywhere, and so is the SWR, highest over lowest voltage on the line. Readout gives Γ = 0.4472 ∠ 26.6° and SWR = (1 + |Γ|) / (1 − |Γ|) = 2.618.
+# Point: SWR
+set points.0.impedance [100, 50]
+set show.rx_curves off
+set show.swr_circle on
+set show.radial on
+
+## Your turn: no reflection
+# A load that reflects nothing has Γ = 0 and SWR 1. It is in the centre, where z = 1, and it is called matched.
+# Under Points, type R and X so that L goes to the centre. For this line that is 50 Ω without reactance. The circle shrinks on the way until it is gone, and Readout says 0 % for the reflected power.
+# Point: R
+# Goal: smith.points.0.impedance [50, 0]
+# Answer: set smith.points.0.impedance [50, 0]
+
+## A line turns the point
+# The load is 100 + j50 Ω again, and the thick arc shows what you see through 0.125 λ of line: z = 1 − j1. A line without loss keeps |Γ| and changes only its phase, so the point stays on its circle.
+# Away from the load, toward the generator, it goes clockwise. The echo passes the line twice, there and back, so half a wavelength is already a full turn. The rings at the edge count these wavelengths.
+# Point: Move along the line
+set points.0.impedance [100, 50]
+set show.rim on
+set input.move_wl 0.125
+set input.move_toward generator
+set construction.kind move
+set construction.from [0.4, 0.2]
+set construction.distance_wl 0.125
+
+## Your turn: a quarter wavelength
+# Under Move along the line, on the right, type 0.25 for d and press Show. The arc is now half a turn and ends opposite L, at z = 0.4 − j0.2.
+# That is 1 / z of the load: 1 / (2 + j1) = 0.4 − j0.2. A quarter wavelength of line turns a high impedance into a low one, a coil into a capacitor, and a short into an open circuit.
+# Point: d
+# Goal: smith.construction.distance_wl 0.249..0.251
+# Answer: set smith.construction.distance_wl 0.25
+
+## What you know now
+# A place on the chart is an impedance, and its distance from the centre is the reflection. A line turns it clockwise round the centre, once in half a wavelength.
+# Two demos to go on with: `demo six-loads-one-swr` and `demo short-becomes-open`. The next lesson brings a load to the centre.

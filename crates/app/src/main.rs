@@ -15,6 +15,7 @@ mod field3d_module;
 mod frames;
 mod install;
 mod left;
+mod lessons;
 mod libraries;
 mod line_module;
 mod media_module;
@@ -22,6 +23,7 @@ mod module;
 mod program;
 mod project;
 mod raster;
+mod ring;
 mod sessions;
 mod shot;
 #[cfg(test)]

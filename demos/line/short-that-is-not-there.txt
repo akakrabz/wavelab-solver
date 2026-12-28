@@ -1,5 +1,6 @@
 # A short circuit that draws no current
-# See: A line shorted at λ/4 has an infinite Z in: 1 V at its input and no current from the generator, yet 20 mA in the short, because the stored wave keeps swinging. Such a stub can carry an antenna, grounded for lightning and invisible for the signal.
+# See: A line λ/4 long, shorted at its end. At the generator, left, the voltage is 1 V and the current zero, as if nothing were connected. At the short, right, the voltage is zero and the current 20 mA.
+# Why: A shorted line of length ℓ shows Z in = j · Z₀ · tan(360° · ℓ / λ), and at λ/4 the tangent is infinite. The generator feeds nothing into it, yet the wave stored in the line swings on, with 1 V / 50 Ω = 20 mA through the short. For direct current it is plain wire. Such a stub can ground an antenna against lightning, or hold the inner wire of a coaxial line, and the signal does not notice, at this one frequency.
 # Try: `set length_wl 0.2` lowers the frequency by 20 %, and the stub is a coil of j154 Ω that draws 6.2 mA.
 new
 theme dark

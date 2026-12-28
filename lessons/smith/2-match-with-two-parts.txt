@@ -1,0 +1,66 @@
+# Match with a coil and a capacitor
+# About: You can bring an antenna to 50 Ω with one or two parts, and you know why it can take two.
+new
+tab smith
+set points '[{ name = "antenna", impedance = [50, -40], colour = "#f0e442" }]'
+set selected 0
+set show.swr_circle off
+set show.extrema off
+set show.radial off
+set show.rim off
+set show.rx_curves on
+
+## An antenna that does not fit
+# This antenna has 50 − j40 Ω at 2.4 GHz and hangs on a 50 Ω cable. Readout, on the right, says that 13.8 % of the power comes back. To match it means to bring the point to the centre with parts that use no power: coils and capacitors.
+# The resistance is right already. Only the reactance of −40 Ω is in the way.
+# Point: Power reflected
+
+## Your turn: a coil in series
+# A part in series adds its reactance to X and leaves R alone, so the point can only run along its circle of constant r, drawn in yellow. This one, r = 1, leads through the centre.
+# Under Points, on the left, type 0 for X in place of −40 Ω. The 40 Ω that you add are a coil: L = X / (2πf) = 40 Ω / (2π · 2.4 GHz) = 2.65 nH.
+# Point: X
+# Goal: smith.points.0.impedance [50, 0]
+# Answer: set smith.points.0.impedance [50, 0]
+
+## When the resistance is wrong
+# The next antenna has 25 − j10 Ω. Its yellow circle, r = 0.5, does not lead through the centre: a part in series is not enough, a second one must go in parallel.
+# In parallel the admittances add up, y = 1 / z = g + jb. The orange grid shows them. A part in parallel changes only b: the point moves along an orange circle of constant g. The one through the centre is g = 1.
+# Point: Admittance grid
+set points '[{ name = "antenna", impedance = [25, -10], colour = "#f0e442" }, { name = "50 Ω", impedance = [50, 0], colour = "#a0a4ad" }]'
+set selected 0
+set show.impedance_grid off
+set show.admittance_grid on
+
+## Your turn: reach the circle g = 1
+# The plan: a part in series up to the circle g = 1, then a part in parallel along it to the centre.
+# Under Points, raise X until the antenna is on the orange circle through 50 Ω. That is at X = 25 Ω, type it: Readout says y = 1 − j1. You have added 35 Ω, a coil of 2.32 nH.
+# Point: X
+# Goal: smith.points.0.impedance [25, 25]
+# Answer: set smith.points.0.impedance [25, 25]
+
+## Your turn: a capacitor in parallel
+# At 25 + j25 Ω the admittance is Y = 20 − j20 mS, and 50 Ω are 20 mS. Only B = −20 mS is in the way. A capacitor in parallel adds to B: C = B / (2πf) = 20 mS / (2π · 2.4 GHz) = 1.33 pF.
+# The boxes under Add a point hold this Y. Type 0 for B and press Add point: the new point lands on 50 Ω.
+# Point: B
+# Goal: smith.input.point [20, 0]
+# Answer: set smith.input.point [20, 0]
+set points.0.impedance [25, 25]
+set selected 0
+set input.point_as admittance-ms
+set input.point [20, -20]
+
+## Your turn: the lower way
+# The circle r = 0.5 crosses g = 1 a second time, in the lower half. The antenna has 25 − j10 Ω again; type −25 for X. The −15 Ω that you add are a capacitor in series, 4.42 pF. Then y = 1 + j1, which asks for a coil in parallel, 50 Ω or 3.32 nH.
+# Both ways match. The first lets direct current pass and holds back harmonics, the second blocks direct current.
+# Point: X
+# Goal: smith.points.0.impedance [25, -25]
+# Answer: set smith.points.0.impedance [25, -25]
+set points '[{ name = "antenna", impedance = [25, -10], colour = "#f0e442" }, { name = "50 Ω", impedance = [50, 0], colour = "#a0a4ad" }]'
+set selected 0
+
+## What you know now
+# The chart shows the first way: the series part (blue) moves the point along a circle of constant r to g = 1, the parallel part (green) along g = 1 to the centre. This is called an L network.
+# Two demos to go on with: `demo four-parts-four-ways` shows all directions, `demo l-match` both ways from 10 to 50 Ω.
+set points '[{ name = "antenna", impedance = [25, -10], colour = "#f0e442" }, { name = "", impedance = [25, -5], colour = "#56b4e9" }, { name = "", impedance = [25, 0], colour = "#56b4e9" }, { name = "", impedance = [25, 5], colour = "#56b4e9" }, { name = "series coil", impedance = [25, 10], colour = "#56b4e9" }, { name = "", impedance = [25, 15], colour = "#56b4e9" }, { name = "", impedance = [25, 20], colour = "#56b4e9" }, { name = "", impedance = [25, 25], colour = "#56b4e9" }, { name = "", impedance = [30.49, 24.39], colour = "#35c48f" }, { name = "", impedance = [36.76, 22.06], colour = "#35c48f" }, { name = "parallel capacitor", impedance = [43.1, 17.24], colour = "#35c48f" }, { name = "", impedance = [48.08, 9.62], colour = "#35c48f" }, { name = "50 Ω", impedance = [50, 0], colour = "#35c48f" }]'
+set selected none
+set show.impedance_grid on

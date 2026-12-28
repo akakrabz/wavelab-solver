@@ -1,6 +1,7 @@
 # Beam squint: 20 % up, 5° off
-# See: A row for 10 GHz, 15 mm between elements and 90° per step, beams 30.0° off broadside; at 12 GHz the same phases send it to 24.6°. Where the beam should be (yellow line) it is now 12.6 dB down.
-# Try: `set spacing_wl 0.5` is the same board at 10 GHz: the beam is back at 60° from the row.
+# See: The azimuth cut of 16 dipoles, 15 mm apart, with 90° of phase from one to the next. The row was made for 10 GHz and a beam at 60° (yellow line). At 12 GHz the beam stands at 65.4°, and at 60° the signal is 12.6 dB down.
+# Why: The beam stands where the path to the next element makes up for its phase step: sin δ = (α / 360°) · λ/d, with δ from broadside, the direction at right angles to the row. A phase shifter keeps α = 90° at every frequency, but λ changes. At 10 GHz λ/d = 2 and δ = 30.0°, at 12 GHz λ/d = 1.67 and δ = 24.6°. The beam squints. Cables that delay by a fixed time avoid this: their phase grows with the frequency.
+# Try: `set spacing_wl 0.5` is the same board at 10 GHz, where 15 mm are half a wavelength: the beam is back at 60°.
 new
 theme dark
 tab antenna

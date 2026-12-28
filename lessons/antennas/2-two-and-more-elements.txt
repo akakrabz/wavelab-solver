@@ -1,0 +1,68 @@
+# Waves that add: a row of antennas
+# About: You can tell where a row of antennas sends from the spacing and the phase between neighbours.
+new
+tab antenna
+set element isotropic
+set elements 2
+set spacing_wl 0.5
+set phase_deg 0
+
+## Two sources in step
+# Two point sources stand λ/2 apart on the x axis and send the same wave at the same time. Orange and blue are its positive and negative halves.
+# Upward and downward in this picture both paths are equally long: crest meets crest, and the waves add. To the left and right one path is λ/2 longer: crest meets trough, and the waves cancel.
+# Point: Wave
+set view wave
+
+## One angle decides
+# The phase between the waves of two neighbours is ψ = kd · cos γ + α. γ is the direction, counted from the row. The spacing gives kd = 360° · d / λ, here 180°. The feed gives the phase step α, here 0°.
+# The plot at the bottom shows the strength for every ψ, in units of π (180°): full at 0, zero at ±1. Real directions lie in the shaded part.
+# Point: Cuts
+set view cuts
+
+## Your turn: send to one side
+# The sources are now λ/4 apart, so kd = 90°. The right cut shows the row from above, and the row still sends as much to the left as to the right.
+# Slide α, under Array, until nothing goes to the left. The right source then waits until the wave of the left one has arrived, a quarter of a period later.
+# Point: α
+# Goal: antenna.phase_deg -100..-80
+# Answer: set phase_deg -90
+set spacing_wl 0.25
+set phase_deg 0
+
+## More elements, a narrower beam
+# Now eight dipoles stand λ/2 apart, all in phase. At right angles to the row all eight waves add, and the gain is 12.37 dBi. A little to one side their phases already spread over a full circle, and they cancel. The beam is 12.8° wide; two dipoles would give 60°.
+# Between the nulls small side lobes are left. The strongest is 12.8 dB under the beam.
+set element dipole
+set elements 8
+set spacing_wl 0.5
+set phase_deg 0
+set cut_phi_deg 90
+
+## Your turn: steer the beam
+# A phase step turns the beam although nothing moves. The beam (dashed line, with its mirror image) stands where path and phase step cancel, at ψ = 0, so cos γ₀ = −α / kd. The slider steer γ₀ works out α for you.
+# Turn the beam to 60° from the row. α becomes −180° · cos 60° = −90°, and the dials in the sketch show the phase of each dipole.
+# Point: steer γ₀
+# Goal: antenna.steer_deg 57..63
+# Answer: set steer_deg 60
+set view wave
+set show.side_cuts off
+set steer_deg 90
+
+## Too far apart
+# The eight dipoles are in phase again, but 1 λ apart. Along the row the path from one to the next is now a whole wavelength, so the waves are in step there too. Two more beams leave at 0° and 180°, as strong as the wanted ones.
+# They are called grating lobes. In the plot the shaded part now reaches the next peaks, at ψ = ±2π.
+set view cuts
+set show.side_cuts on
+set steer_deg 90
+set spacing_wl 1
+
+## Your turn: only the wanted beams
+# Slide d, under Array, to the left until the two beams along the row are gone. The shaded part of the plot shrinks and leaves the outer peaks.
+# The wanted beam at 90°, between the green marks, becomes wider at the same time, from 6.4° at 1 λ to 12.8° at λ/2. Every row is such a compromise: far apart for a narrow beam, but not so far that grating lobes appear.
+# Point: d
+# Goal: antenna.spacing_wl 0.4..0.85
+# Answer: set spacing_wl 0.5
+
+## What you know now
+# Neighbours differ by ψ = kd · cos γ + α, and a full beam stands wherever ψ is 0 or a whole number of turns. The spacing sets how many such directions there are, the phase step turns them, and more elements make the beams narrower.
+# Go on with `demo end-fire`, a row that sends along itself, and `demo steer-60`, where steering brings a grating lobe.
+set spacing_wl 0.5

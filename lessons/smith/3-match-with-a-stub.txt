@@ -1,0 +1,66 @@
+# Match with a stub
+# About: You can match a load with nothing but line: how far from the load to put a stub, and how long to make it.
+new
+tab smith
+set points '[{ name = "L", impedance = [100, 50], colour = "#56b4e9" }]'
+set selected 0
+set show.swr_circle off
+set show.extrema off
+set show.radial off
+set show.rim off
+set show.impedance_grid off
+set show.admittance_grid on
+
+## The load as an admittance
+# At a few gigahertz a piece of line is a better part than a small coil. A stub is such a piece, joined to the main line in parallel. Admittances in parallel add up, so the chart shows only their grid, in orange: y = 1 / z = g + jb.
+# The load is 100 + j50 Ω on a 50 Ω line; Readout gives y = 0.4 − j0.2. The goal is still the centre, y = 1.
+# Point: Admittance grid
+
+## What a stub can do
+# A stub that is shorted at its end takes no power, so it adds nothing to g. It adds b = −1 / tan(360° · ℓ / λ): −1 when it is λ/8 long, and any other value at another length.
+# So a stub moves the point along its circle of constant g. It helps only where g is 1 already, on the circle through the centre. At the load g is 0.4.
+
+## Your turn: go to the circle g = 1
+# The main line does the first half: it turns the point clockwise round the centre. The thick arc has gone 0.1 λ, not far enough.
+# Choose Move on line in the bar at the top. Drag L clockwise to the orange circle through the centre, near y = 1 + j1, and let go. The app adds a point there; Readout shows its y. The distance is about 0.2 λ.
+# Point: Move on line
+# Goal: smith.construction.distance_wl 0.19..0.208
+# Answer: set smith.construction.distance_wl 0.199
+set construction.kind move
+set construction.from [0.4, 0.2]
+set construction.distance_wl 0.1
+
+## Your turn: add the stub
+# There y = 1 + j1, so the stub must add −j1. The app works out both lengths: under Matching, on the right, press Stub 1.
+# The arc from L is the main line, d = 0.1988 λ. Green is the stub, along g = 1 into the centre. It is 0.1250 λ long if its end is shorted (short stub), 0.3750 λ if it is left open (open stub).
+# Point: Stub 1
+# Goal: smith.construction.kind single-stub
+# Answer: set smith.construction.kind single-stub
+set tool pointer
+set points '[{ name = "L", impedance = [100, 50], colour = "#56b4e9" }]'
+set selected 0
+set construction.kind none
+set input.stub shunt
+
+## Your turn: the second way
+# The way round the centre crosses the circle g = 1 twice. Press Stub 2. Now d = 0.3750 λ, y = 1 − j1, and the stub must add +j1: 0.3750 λ long if shorted, 0.1250 λ if open.
+# Both match exactly, but at one frequency only. The lengths are fixed in metres, so another frequency turns the point too far or too little, and more line makes this worse. The first way has the wider band.
+# Point: Stub 2
+# Goal: smith.construction.solution second
+# Answer: set smith.construction.solution second
+set construction.kind single-stub
+set construction.stub shunt
+set construction.solution first
+
+## Lengths for a board
+# To build it you need real lengths. Under Line, on the left, also in metres is on now, with 2.4 GHz and a velocity factor of 0.55: the wave on this board runs at 0.55 times the speed of light, and λ is 6.87 cm.
+# The first way needs 1.366 cm of line to the stub and 8.588 mm of shorted stub. The chart and Matching show both.
+# Point: also in metres
+set construction.solution first
+set lengths_in_metres on
+set frequency 2.4GHz
+set velocity_factor 0.55
+
+## What you know now
+# The main line turns the point to the circle g = 1, and a stub of the right length takes it along that circle to the centre. The shorter solution works over the wider band.
+# Two demos to go on with: `demo stub-bandwidth` compares the two ways over frequency, `demo double-stub-blind-spot` uses two stubs at fixed places.

@@ -1,27 +1,28 @@
 //! Box around array, target and scan.
 
-use egui::Align2;
-use lab_ui::scene3d::{v3, V3};
-use lab_ui::Palette;
-use sonic_core::{Law, Scan};
+use egui::{Align2, Pos2};
+use lab_ui::scene3d::{v3, Camera, V3};
+use lab_ui::{fmt, Palette};
+use sonic_core::{Law, Scan, V3 as M3};
 
-use super::stage::Stage;
+use super::stage::{get, Stage};
+use super::sum::P;
 use crate::setup::Config;
 
 /// What the view is built around.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Bounds {
+pub(super) struct Bounds {
     /// World unit and its name.
     pub per_m: f64,
     pub unit: &'static str,
     /// Tick spacing, world units.
     pub step: f32,
     /// Half widths in x, y; metres.
-    pub half: [f64; 2],
+    half: [f64; 2],
     /// Height, metres.
     pub top: f64,
     /// Where the slices cross, metres.
-    pub cut: [f64; 3],
+    pub cut: M3,
     /// Reach of the scan about `cut`.
     pub sweep: [f64; 3],
     /// The law has a target point.
@@ -43,73 +44,65 @@ fn nice(x: f64) -> f64 {
     }
 }
 
-/// Scan centre, as `Setup` picks it.
-pub fn centre(cfg: &Config) -> [f64; 3] {
-    let ahead = cfg.law.direction().map(|c| 0.1 * c);
-    cfg.law.target().unwrap_or(ahead)
+/// Largest distance from the middle along one axis.
+pub(super) fn farthest(points: &[M3], axis: usize) -> f64 {
+    points.iter().map(|p| p[axis].abs()).fold(0.0, f64::max)
+}
+
+/// Corner of a box; bits of `i`: x, y, z from `hi`.
+pub(super) fn corner(lo: V3, hi: V3, i: usize) -> V3 {
+    let pick = |a: usize| get(if i >> a & 1 == 0 { lo } else { hi }, a);
+    v3(pick(0), pick(1), pick(2))
 }
 
 /// The scan does something to this law.
-pub fn scanned(cfg: &Config) -> bool {
+pub(super) fn scanned(cfg: &Config) -> bool {
     cfg.scan != Scan::Off && cfg.law != Law::Flat
 }
 
-/// Aim point at scan phase `s`.
+/// Aim point at scan phase `s`; none: the scan stands still.
 ///
 /// Steering only has a direction: `ray` out.
-fn spot(cfg: &Config, ray: f64, s: f64) -> [f64; 3] {
-    let p = if scanned(cfg) {
-        cfg.scan.at(centre(cfg), s)
-    } else {
-        centre(cfg)
-    };
-    if cfg.law.target().is_some() {
-        return p;
-    }
-    p.map(|x| x * ray / sonic_core::norm(p).max(1e-9))
+fn spot(cfg: &Config, ray: f64, s: Option<f64>) -> M3 {
+    let law = s.map_or(cfg.law, |s| cfg.law_at(s));
+    let ahead = || law.direction().map(|x| x * ray);
+    law.target().unwrap_or_else(ahead)
 }
 
 impl Bounds {
     pub fn new(cfg: &Config, wavelength: f64) -> Self {
-        let r = cfg.spec.radius;
-        let (mut ex, mut ey) = (r, r);
-        for p in cfg.spec.positions() {
-            ex = ex.max(p[0].abs() + r);
-            ey = ey.max(p[1].abs() + r);
-        }
+        let els = cfg.spec.positions();
+        let edge = [0, 1].map(|a| farthest(&els, a) + cfg.spec.radius);
+        let outer = edge[0].max(edge[1]);
         // beams part beyond the near field
-        let wide = 2.0 * ex.max(ey);
+        let wide = 2.0 * outer;
         let reach = (0.375 * wide * wide / wavelength)
             .min(5.0 * wide)
             .max(1.6 * wide)
             .max(16.0 * wavelength);
-        let scanning = scanned(cfg);
         let aimed = cfg.law.target().is_some();
         let ray = 0.6 * reach;
-        let still = Config {
-            scan: Scan::Off,
-            ..cfg.clone()
-        };
-        let cut = spot(&still, ray, 0.0);
+        let cut = spot(cfg, ray, None);
         let mut pts = vec![cut];
-        if let (Law::TwoFoci { b, .. }, false) = (cfg.law, scanning) {
+        if scanned(cfg) {
+            pts.extend((0..64).map(|i| spot(cfg, ray, Some(i as f64 / 64.0))));
+        } else if let Law::TwoFoci { b, .. } = cfg.law {
             pts.push(b);
         }
-        if scanning {
-            pts.extend((0..64).map(|i| spot(cfg, ray, i as f64 / 64.0)));
-        }
-        let far = |a: usize| pts.iter().map(|p| p[a].abs()).fold(0.0, f64::max);
-        let sweep = [0, 1, 2].map(|a| {
-            pts.iter()
-                .map(|p| (p[a] - cut[a]).abs())
-                .fold(0.0, f64::max)
-        });
-        let top = if aimed { 1.5 * far(2) } else { reach };
-        let top = top.max(0.8 * ex.max(ey)).max(4.0 * wavelength);
+        let off: Vec<M3> = pts.iter().map(|p| sonic_core::sub(*p, cut)).collect();
+        let top = if aimed {
+            1.5 * farthest(&pts, 2)
+        } else {
+            reach
+        };
+        let top = top.max(0.8 * outer).max(4.0 * wavelength);
         let tick = nice(top / 5.0);
         // whole ticks high, half ticks wide
         let up = |x: f64, q: f64| (x / q - 1e-6).ceil() * q;
-        let wide = |e: f64, a: usize| up((1.1 * e).max(1.18 * far(a)).max(0.36 * top), 0.5 * tick);
+        let half = [0, 1].map(|a| {
+            let least = (1.1 * edge[a]).max(1.18 * farthest(&pts, a));
+            up(least.max(0.36 * top), 0.5 * tick)
+        });
         let (per_m, unit) = if tick >= 0.1999 {
             (1.0, "m")
         } else if tick >= 0.00999 {
@@ -121,23 +114,28 @@ impl Bounds {
             per_m,
             unit,
             step: (tick * per_m) as f32,
-            half: [wide(ex, 0), wide(ey, 1)],
+            half,
             top: up(top, tick),
             cut,
-            sweep,
+            sweep: [0, 1, 2].map(|a| farthest(&off, a)),
             aimed,
             ray,
         }
     }
 
     /// Aim point at scan phase `s`, metres.
-    pub fn spot(&self, cfg: &Config, s: f64) -> [f64; 3] {
-        spot(cfg, self.ray, s)
+    pub fn spot(&self, cfg: &Config, s: f64) -> M3 {
+        spot(cfg, self.ray, Some(s))
     }
 
     /// Metres to world.
-    pub fn world(&self, p: [f64; 3]) -> V3 {
+    pub fn world(&self, p: M3) -> V3 {
         V3::from_f64(p.map(|x| x * self.per_m))
+    }
+
+    /// Metres to world, for a computed point.
+    pub fn place(&self, p: P) -> V3 {
+        self.world(p.map(f64::from))
     }
 
     pub fn scale(&self, m: f64) -> f32 {
@@ -145,21 +143,17 @@ impl Bounds {
     }
 
     /// Box corners, metres.
-    pub fn lo(&self) -> [f64; 3] {
+    pub fn lo(&self) -> M3 {
         [-self.half[0], -self.half[1], 0.0]
     }
 
-    pub fn hi(&self) -> [f64; 3] {
+    pub fn hi(&self) -> M3 {
         [self.half[0], self.half[1], self.top]
     }
 
     /// Middle and radius, world units.
     pub fn ball(&self) -> (V3, f32) {
-        let half = v3(
-            self.scale(self.half[0]),
-            self.scale(self.half[1]),
-            0.5 * self.scale(self.top),
-        );
+        let half = self.world([self.half[0], self.half[1], 0.5 * self.top]);
         (v3(0.0, 0.0, half.z), half.len())
     }
 
@@ -167,15 +161,7 @@ impl Bounds {
     pub fn draw(&self, stage: &mut Stage, pal: &Palette) {
         let (lo, hi) = (self.world(self.lo()), self.world(self.hi()));
         let eye = stage.camera().eye();
-        let at = |i: usize| {
-            v3(
-                if i & 1 == 0 { lo.x } else { hi.x },
-                if i & 2 == 0 { lo.y } else { hi.y },
-                if i & 4 == 0 { lo.z } else { hi.z },
-            )
-        };
         // walls facing us are in front
-        let get = |p: V3, a: usize| [p.x, p.y, p.z][a];
         let faces_eye = |a: usize, high: bool| {
             if high {
                 get(eye, a) > get(hi, a)
@@ -184,20 +170,15 @@ impl Bounds {
             }
         };
         let edge = Palette::fade(pal.frame, if pal.dark { 0.8 } else { 0.9 });
-        for i in 0..8usize {
-            for a in 0..3 {
-                if i & (1 << a) != 0 {
-                    continue;
-                }
-                let near = (0..3)
-                    .filter(|b| *b != a)
-                    .any(|b| faces_eye(b, i & (1 << b) != 0));
+        for a in 0..3 {
+            for i in (0..8).filter(|i| i >> a & 1 == 0) {
+                let near = (0..3).any(|b| b != a && faces_eye(b, i >> b & 1 == 1));
                 let scene = if near {
                     &mut stage.front
                 } else {
                     &mut stage.back
                 };
-                scene.line(at(i), at(i | (1 << a)), 1.1, edge);
+                scene.line(corner(lo, hi, i), corner(lo, hi, i | 1 << a), 1.1, edge);
             }
         }
         self.ticks(stage, pal, lo, hi);
@@ -205,88 +186,71 @@ impl Bounds {
 
     fn ticks(&self, stage: &mut Stage, pal: &Palette, lo: V3, hi: V3) {
         let cam = *stage.camera();
-        let mid = (lo + hi) * 0.5;
-        let axes = [V3::X, V3::Y, V3::Z];
-        let mut taken: Vec<egui::Pos2> = Vec::new();
-        let (l, h) = ([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]);
-        for a in 0..3 {
-            let (b, c) = ((a + 1) % 3, (a + 2) % 3);
-            // outermost of four edges on screen
-            let mut best: Option<(f32, V3, V3)> = None;
-            for k in 0..4 {
-                let mut p = [0.0; 3];
-                p[b] = if k & 1 == 0 { l[b] } else { h[b] };
-                p[c] = if k & 2 == 0 { l[c] } else { h[c] };
-                let mut q = p;
-                p[a] = l[a];
-                q[a] = h[a];
-                let (p, q) = (v3(p[0], p[1], p[2]), v3(q[0], q[1], q[2]));
-                let Some((s, _)) = cam.project((p + q) * 0.5) else {
-                    continue;
-                };
-                let score = if a == 2 { -s.x } else { s.y };
-                if best.is_none_or(|b| score > b.0) {
-                    best = Some((score, p, q));
-                }
-            }
-            let Some((_, p, q)) = best else {
+        let gap = 13.0 / cam.scale_at_target();
+        let decimals = usize::from(self.step < 0.999);
+        let mut taken: Vec<Pos2> = Vec::new();
+        for (a, dir) in [V3::X, V3::Y, V3::Z].into_iter().enumerate() {
+            let Some((p, q)) = outer_edge(&cam, lo, hi, a) else {
+                continue;
+            };
+            let (Some((sp, _)), Some((sq, _))) = (cam.project(p), cam.project(q)) else {
                 continue;
             };
             // skip an axis seen end-on
-            let (Some(sp), Some(sq)) = (cam.project(p), cam.project(q)) else {
-                continue;
-            };
-            let long = (sp.0 - sq.0).length();
-            let dir = axes[a];
+            let long = (sp - sq).length();
             if long < 40.0 || cam.forward().dot(dir).abs() > 0.94 {
                 continue;
             }
-            let off = (p + q) * 0.5 - mid;
+            let off = (p + q) * 0.5 - (lo + hi) * 0.5;
             let out = (off - dir * off.dot(dir)).norm();
-            let gap = 13.0 / cam.scale_at_target();
-            let n = ((h[a] - l[a]) / self.step).max(1.0);
+            let (from, to) = (get(lo, a), get(hi, a));
             // labels at least 26 px apart
+            let n = ((to - from) / self.step).max(1.0);
             let every = (26.0 * n / long).ceil().max(1.0) as i32;
-            let mut i = (l[a] / self.step - 1e-3).ceil() as i32;
-            while i as f32 * self.step <= h[a] + 1e-3 * self.step {
+            let first = (from / self.step - 1e-3).ceil() as i32;
+            let last = (to / self.step + 1e-3).floor() as i32;
+            for i in first..=last {
                 let t = i as f32 * self.step;
-                let at = p + dir * (t - l[a]);
+                let at = p + dir * (t - from);
                 stage.front.line(at, at + out * (0.35 * gap), 1.0, pal.weak);
-                let spot = cam.project(at + out * gap).map(|s| s.0);
-                let free = |s: egui::Pos2| taken.iter().all(|o| (s - *o).length() > 24.0);
-                if i % every == 0 && spot.is_some_and(free) {
-                    taken.extend(spot);
-                    let text = lab_ui::fmt::fixed(t as f64, usize::from(self.step < 0.999));
-                    stage.labels.label_ex(
-                        at + out * gap,
-                        text,
-                        11.0,
-                        pal.weak,
-                        Align2::CENTER_CENTER,
-                        None,
-                        true,
-                    );
+                let label = at + out * gap;
+                let Some((s, _)) = cam.project(label).filter(|_| i % every == 0) else {
+                    continue;
+                };
+                if taken.iter().any(|o| (s - *o).length() <= 24.0) {
+                    continue;
                 }
-                i += 1;
+                taken.push(s);
+                let text = fmt::fixed(t as f64, decimals);
+                let anchor = Align2::CENTER_CENTER;
+                stage
+                    .labels
+                    .label_ex(label, text, 11.0, pal.weak, anchor, None, true);
             }
+            let (away, anchor) = if a == 2 {
+                (2.0, Align2::RIGHT_CENTER)
+            } else {
+                (3.0, Align2::CENTER_CENTER)
+            };
+            let at = (p + q) * 0.5 + out * (away * gap) + dir * (0.5 * self.step);
             let name = format!("{} / {}", ["x", "y", "z"][a], self.unit);
-            stage.labels.label_ex(
-                (p + q) * 0.5
-                    + out * (if a == 2 { 2.0 } else { 3.0 } * gap)
-                    + dir * (0.5 * self.step),
-                name,
-                12.0,
-                pal.weak,
-                if a == 2 {
-                    Align2::RIGHT_CENTER
-                } else {
-                    Align2::CENTER_CENTER
-                },
-                None,
-                true,
-            );
+            stage
+                .labels
+                .label_ex(at, name, 12.0, pal.weak, anchor, None, true);
         }
     }
+}
+
+/// The edge along axis `a` that is outermost on screen.
+fn outer_edge(cam: &Camera, lo: V3, hi: V3, a: usize) -> Option<(V3, V3)> {
+    let (b, c) = (1 << ((a + 1) % 3), 1 << ((a + 2) % 3));
+    let edges = [0, b, c, b | c].into_iter().filter_map(|i| {
+        let (p, q) = (corner(lo, hi, i), corner(lo, hi, i | 1 << a));
+        let (s, _) = cam.project((p + q) * 0.5)?;
+        Some((if a == 2 { -s.x } else { s.y }, p, q))
+    });
+    let (_, p, q) = edges.reduce(|best, e| if e.0 > best.0 { e } else { best })?;
+    Some((p, q))
 }
 
 #[cfg(test)]

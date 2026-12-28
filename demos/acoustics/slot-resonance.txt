@@ -1,5 +1,6 @@
 # Two walls make a microphone louder
-# See: walls 4 mm high stand on both sides of a microphone, 6 mm apart, at 20 kHz. Straight up it hears +11.3 dB, 5.3 dB more than an endless plate would give; in return there is a deep notch near ±50° to the sides.
+# See: A microphone on the floor of a slot: walls 4 mm high stand on both sides of it, 6 mm apart, at 20 kHz. Straight up it hears +11.3 dB, 5.3 dB more than an endless plate (dashed) gives. Across the walls there are deep notches near ±50°.
+# Why: On the rigid floor of the slot the air cannot move, so the pressure is highest there, like the voltage at the open end of a transmission line: without loss p(floor) = p(mouth) / cos(2πh/λ), largest at a depth of h = λ/4. Here λ/4 = 4.3 mm and h = 4 mm. The wide mouth sends much of this back out, and 5.6 dB over the bare board remain. From ±50° the paths over both walls and round the edges nearly cancel.
 # Try: `part remove b1`, `part remove b2`, then `solve`: without walls straight up is +5.7 dB, and the notches are gone.
 new
 theme dark

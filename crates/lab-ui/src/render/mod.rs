@@ -43,7 +43,7 @@ impl Background {
     }
 
     /// One colour for plots and maps.
-    pub fn mean(self) -> Option<Color32> {
+    fn mean(self) -> Option<Color32> {
         match self {
             Self::Theme => None,
             Self::Flat(c) => Some(c),
@@ -170,7 +170,7 @@ impl RenderStyle {
     /// Colours for this style and theme.
     ///
     /// Dark or light follows the background.
-    pub fn palette(&self, dark: bool) -> Palette {
+    pub(crate) fn palette(&self, dark: bool) -> Palette {
         let mean = self.back.mean();
         let dark = mean.map_or(dark, |c| luma(c) < 0.5);
         let mut p = Palette::new(dark);
@@ -188,6 +188,18 @@ impl RenderStyle {
         }
         p.look = *self;
         p
+    }
+}
+
+/// The theme's gradient behind a 3-D view, top and bottom.
+pub fn sky(pal: &Palette) -> [Color32; 2] {
+    if pal.dark {
+        [Color32::from_rgb(30, 35, 48), Color32::from_rgb(11, 12, 16)]
+    } else {
+        [
+            Color32::from_rgb(252, 252, 250),
+            Color32::from_rgb(226, 231, 238),
+        ]
     }
 }
 
@@ -229,23 +241,14 @@ pub fn inset(painter: &Painter, rect: Rect, pal: &Palette) {
 }
 
 /// Fades far things into the background.
-#[derive(Clone, Copy, Debug)]
+///
+/// The default does nothing.
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Fog {
     amount: f32,
     near: f32,
     far: f32,
     to: Color32,
-}
-
-impl Default for Fog {
-    fn default() -> Self {
-        Self {
-            amount: 0.0,
-            near: 0.0,
-            far: 1.0,
-            to: Color32::TRANSPARENT,
-        }
-    }
 }
 
 impl Fog {

@@ -1,6 +1,6 @@
 //! What was open before, for `restore`: after a load, a quit or a crash.
 
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -168,7 +168,7 @@ impl Sessions {
     /// Remember the present state until [`Sessions::forget`].
     pub fn autosave(&self, session: &Session) -> Result<(), String> {
         let mut copy = lock(&self.copy);
-        *copy = Some(self.write(&self.own(), session, |f| _ = take(f))?);
+        *copy = Some(self.write(&self.own(), session, |f| _ = f.try_lock())?);
         Ok(())
     }
 
@@ -214,41 +214,27 @@ impl Sessions {
     }
 }
 
-/// Lock a file for this process; the error is [`std::io::ErrorKind::WouldBlock`] if another has it.
-fn take(file: &File) -> std::io::Result<()> {
-    use std::os::fd::AsRawFd as _;
-    // SAFETY: a plain system call on an open file
-    match unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } {
-        0 => Ok(()),
-        _ => Err(std::io::Error::last_os_error()),
-    }
-}
-
 /// Is the app gone that wrote this copy?
 fn abandoned(copy: &Path, pid: &str) -> bool {
     let file = File::options().read(true).write(true).open(copy);
-    match file.and_then(|f| take(&f)) {
-        Ok(()) => true,
-        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => false,
+    match file.map(|f| f.try_lock()) {
+        Ok(Ok(())) => true,
+        Ok(Err(TryLockError::WouldBlock)) => false,
         // some network drives have no locks; one with our own number is from an earlier life
-        Err(_) => pid == std::process::id().to_string() || !alive(pid),
+        _ => pid == std::process::id().to_string() || !alive(pid),
     }
 }
 
 /// Is this process number one of us?
 fn alive(pid: &str) -> bool {
     let name = |p: &str| std::fs::read_to_string(format!("/proc/{p}/comm")).ok();
-    let Some(name) = name(pid) else { return false };
+    let Some(its) = name(pid) else { return false };
     // one that ended, but whose parent has not looked yet, has a name and no program
     if std::fs::read_link(format!("/proc/{pid}/exe")).is_err() {
         return false;
     }
     // the second is what an AppImage starts
-    ["wavelab-solver", "AppRun"].contains(&name.trim()) || Some(name) == self::own_name()
-}
-
-fn own_name() -> Option<String> {
-    std::fs::read_to_string("/proc/self/comm").ok()
+    ["wavelab-solver", "AppRun"].contains(&its.trim()) || Some(its) == name("self")
 }
 
 /// `3 minutes ago`
@@ -266,7 +252,6 @@ pub fn age(when: SystemTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     fn scratch(name: &str) -> Sessions {
         let dir = format!("wavelab-sessions-{name}-{}", std::process::id());

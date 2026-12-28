@@ -1,5 +1,6 @@
 # A corner always sends sound back
-# See: a right-angled corner, turned by 32°. After two bounces the sound leaves the way it came, and a clear echo returns: 0.4 of the pressure that was sent.
+# See: A right-angled corner, turned by 32°. A clear echo comes back to the row all the same: about 0.4 p₀ in the signal below, p₀ being the pressure at the face of the elements.
+# Why: A wall is a mirror for sound: the angle at which the wave leaves is the angle at which it came. One wall sends it back only if it faces the source. Two walls at 90° turn the direction twice, together by 180°, however the corner stands. So every wave that meets both walls goes back the way it came. The radar reflectors on boats use this, with three walls instead of two.
 # Try: `set ultrasound.time.obstacle wall` and `set ultrasound.time.obstacle_turn_deg 32`: a wall turned as much throws the sound away, and the echo is 20 times smaller.
 new
 theme dark

@@ -1,7 +1,9 @@
 //! Array, medium and drive, shared by views.
 
-use lab_ui::Clock;
+use lab_ui::{Clock, Palette};
 use sonic_core::{ArraySpec, Beam, Drive, Law, Medium, Scan};
+
+use crate::ViewCtx;
 
 /// Everything the user sets for the array.
 #[derive(Clone, Debug, PartialEq)]
@@ -31,6 +33,19 @@ impl Default for Config {
     }
 }
 
+impl Config {
+    /// The law at a phase of the scan, 0 to 1.
+    pub(crate) fn law_at(&self, phase: f64) -> Law {
+        if self.scan == Scan::Off {
+            return self.law;
+        }
+        // steering has a direction, no point
+        let ahead = self.law.direction().map(|c| 0.1 * c);
+        let centre = self.law.target().unwrap_or(ahead);
+        self.law.aimed_at(self.scan.at(centre, phase))
+    }
+}
+
 /// The array solved for one instant.
 #[derive(Clone, Debug)]
 pub struct Solved {
@@ -45,9 +60,9 @@ pub struct Setup {
     /// Scan phase runs on this clock.
     pub clock: Clock,
     /// Seconds of animation per scan pass.
-    pub scan_time: f64,
-    last: Option<(Config, Law)>,
-    solved: Option<Solved>,
+    pub(crate) scan_time: f64,
+    /// The latest solution and what it is for.
+    solved: Option<(Config, Solved)>,
     /// Geometry or medium changed.
     pub geometry_gen: u64,
     /// Any change, scan steps included.
@@ -60,7 +75,6 @@ impl Default for Setup {
             cfg: Config::default(),
             clock: Clock::new(1.0),
             scan_time: 6.0,
-            last: None,
             solved: None,
             geometry_gen: 0,
             drive_gen: 0,
@@ -75,56 +89,63 @@ impl Setup {
     }
 
     /// Law now, scan included.
-    pub fn law_now(&self) -> Law {
-        if self.cfg.scan == Scan::Off {
-            return self.cfg.law;
-        }
-        // steering has a direction, no point
-        let ahead = self.cfg.law.direction().map(|c| 0.1 * c);
-        let centre = self.cfg.law.target().unwrap_or(ahead);
-        self.cfg
-            .law
-            .aimed_at(self.cfg.scan.at(centre, self.scan_phase()))
+    pub(crate) fn law_now(&self) -> Law {
+        self.cfg.law_at(self.scan_phase())
     }
 
     /// Latest solution; call `solve` first.
     pub fn solved(&self) -> &Solved {
-        self.solved.as_ref().expect("solve first")
+        &self.solved.as_ref().expect("solve first").1
     }
 
     /// Re-solve only what changed.
     pub fn solve(&mut self) -> &Solved {
         let law = self.law_now();
-        let key = (self.cfg.clone(), law);
-        if self.last.as_ref() != Some(&key) || self.solved.is_none() {
-            let same = |a: &Config, b: &Config| a.spec == b.spec && a.medium == b.medium;
-            let moved = !self
-                .last
-                .as_ref()
-                .is_some_and(|(old, _)| same(old, &self.cfg));
-            if moved {
+        let c = &self.cfg;
+        let old = self.solved.as_ref();
+        if !old.is_some_and(|(old, s)| old == c && s.law == law) {
+            if !old.is_some_and(|(old, _)| old.spec == c.spec && old.medium == c.medium) {
                 self.geometry_gen += 1;
             }
             self.drive_gen += 1;
-            let c = &self.cfg;
             let wavelength = c.medium.wavelength(c.spec.freq_hz);
             let k = std::f64::consts::TAU / wavelength;
-            let mut drive = law.drive(&c.spec.positions(), k).quantized(c.phase_steps);
-            for &i in &c.dead {
-                if let Some(a) = drive.amp.get_mut(i) {
-                    *a = 0.0;
-                }
-            }
+            let drive = law.drive(&c.spec.positions(), k);
+            let drive = drive.quantized(c.phase_steps).without(&c.dead);
             let beam = Beam::new(&c.spec, &c.medium, &drive);
-            self.solved = Some(Solved {
+            let solved = Solved {
                 law,
                 drive,
                 beam,
                 wavelength,
-            });
-            self.last = Some(key);
+            };
+            self.solved = Some((c.clone(), solved));
         }
-        self.solved.as_ref().expect("just solved")
+        self.solved()
+    }
+
+    /// What a view gets to see; call `solve` first.
+    pub fn context(&self, pal: Palette, interacting: bool) -> ViewCtx<'_> {
+        ViewCtx {
+            cfg: &self.cfg,
+            solved: self.solved(),
+            geometry_gen: self.geometry_gen,
+            drive_gen: self.drive_gen,
+            t: self.clock.t,
+            playing: self.clock.playing,
+            scan_phase: self.scan_phase(),
+            pal,
+            interacting,
+        }
+    }
+
+    /// The same with the clock stopped.
+    #[cfg(test)]
+    pub(crate) fn still(&self) -> ViewCtx<'_> {
+        ViewCtx {
+            playing: false,
+            ..self.context(Palette::new(true), false)
+        }
     }
 }
 

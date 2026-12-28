@@ -1,5 +1,6 @@
 # A dipole swept through its resonance
-# See: A 97.7 cm dipole of 6 mm wire, one bead every 2 MHz: a capacitor below 146 MHz (lower half), a coil above, and 63 Ω without reactance in between. On 50 Ω the SWR stays under 2 from 139.4 to 152.4 MHz.
+# See: Each bead is the impedance of a 97.7 cm dipole of 6 mm wire, one every 2 MHz from 130 to 162 MHz. The curve rises from the lower half of the chart to the upper and crosses the axis at 146 MHz, at 63 Ω. The dashed circle is SWR 2 on 50 Ω: the beads from 139.4 to 152.4 MHz are inside.
+# Why: Below 146 MHz the antenna acts like a capacitor (reactance X < 0, lower half), above like a coil (X > 0, upper half). At resonance X = 0, and what is left is the resistance that stands for the radiated power. This happens a little below half a wavelength, c / (2f) = 102.7 cm, because the field at the ends makes the wire act longer: 97.7 cm are 95 % of it. The circle shows the band that a 50 Ω transmitter can use.
 # Try: `set z0 75` moves the curve to the left, because its points are loads in ohms, and the band grows to 138.7–155.3 MHz.
 # Picture: 1200x800 dark 1.8
 new

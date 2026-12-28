@@ -69,12 +69,6 @@ static __device__ __forceinline__ void turn(float x, float* s, float* c) {
   *c = ((n + 1) & 2) ? -cs : cs;
 }
 
-// Sums over all points x of `outer` and y of `inner`, `gap` from the centre of one to that of the other;
-// `out[i][j]` for hat i of `outer` and hat j of `inner`, `whole` the integral of G alone, all for unit
-// areas and without 1/4pi. With n the normal of `inner`, d = x - y and G = exp(-jkr)/r:
-//   for the matrix  -n.d (1 + jkr) G/r^2 + j facing G     (`outer` receives, `inner` sends)
-//   for a flux      -G + j/k n.d (1 + jkr) G/r^2          (`outer` sends, `inner` receives)
-// n.d is the same for all y because they lie in one plane.
 // the same for |x| < 2, good to 6e-8: no multiples of pi/2 to take away
 static __device__ __forceinline__ void small_turn(float x, float* s, float* c) {
   float z = x * x;
@@ -86,6 +80,12 @@ static __device__ __forceinline__ void small_turn(float x, float* s, float* c) {
 
 static __device__ __forceinline__ float3 three(float4 a) { return make_float3(a.x, a.y, a.z); }
 
+// Sums over all points x of `outer` and y of `inner`, `gap` from the centre of one to that of the other;
+// `out[i][j]` for hat i of `outer` and hat j of `inner`, `whole` the integral of G alone, all for unit
+// areas and without 1/4pi. With n the normal of `inner`, d = x - y and G = exp(-jkr)/r:
+//   for the matrix  -n.d (1 + jkr) G/r^2 + j facing G     (`outer` receives, `inner` sends)
+//   for a flux      -G + j/k n.d (1 + jkr) G/r^2          (`outer` sends, `inner` receives)
+// n.d is the same for all y because they lie in one plane.
 template <bool FLUX>
 static __device__ __forceinline__ void pair(const float4* outer, bool six_outer, const float4* inner,
                                             bool six_inner, float3 gap, float k, float facing, float curl,
@@ -200,7 +200,6 @@ static __device__ __forceinline__ float3 between(const double* centres, int to, 
   const double *a = centres + 3 * to, *b = centres + 3 * from;
   return make_float3((float)(b[0] - a[0]), (float)(b[1] - a[1]), (float)(b[2] - a[2]));
 }
-
 
 extern "C" __global__ __maxnreg__(64) void matrix(const float4* triangles, const double* centres, const uint* receive,
                                   const uint* send, const uint* index, const uint* masks, int slots,

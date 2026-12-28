@@ -2,9 +2,10 @@
 //!
 //! Angle around, radius from 0 to 1.
 
-use egui::{pos2, vec2, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke, Ui};
+use egui::{vec2, Align, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke, Ui};
 use std::f64::consts::TAU;
 
+use crate::plot::on_patch;
 use crate::theme::Palette;
 
 /// Where angle zero sits on screen.
@@ -62,15 +63,6 @@ impl Polar {
         a.rem_euclid(TAU)
     }
 
-    pub fn painter(&self) -> &Painter {
-        &self.painter
-    }
-
-    /// Filled disc behind everything.
-    pub fn background(&self, color: Color32) {
-        self.painter.circle_filled(self.center, self.radius, color);
-    }
-
     /// Circles at the given radii.
     pub fn rings(&self, radii: &[f64]) {
         for r in radii {
@@ -108,23 +100,14 @@ impl Polar {
             let deg = k as f64 * step_deg;
             let d = self.dir(deg.to_radians());
             // anchor on the side facing in
-            let h = if d.x > 0.3 {
-                egui::Align::Min
-            } else if d.x < -0.3 {
-                egui::Align::Max
-            } else {
-                egui::Align::Center
-            };
-            let v = if d.y > 0.3 {
-                egui::Align::Min
-            } else if d.y < -0.3 {
-                egui::Align::Max
-            } else {
-                egui::Align::Center
+            let side = |x: f32| match x {
+                x if x > 0.3 => Align::Min,
+                x if x < -0.3 => Align::Max,
+                _ => Align::Center,
             };
             self.painter.text(
                 self.center + d * (self.radius + 5.0),
-                Align2([h, v]),
+                Align2([side(d.x), side(d.y)]),
                 text(deg),
                 font.clone(),
                 self.pal.weak,
@@ -227,49 +210,11 @@ impl Polar {
             self.painter
                 .layout_no_wrap(text.to_owned(), FontId::proportional(size), color);
         let rect = anchor.anchor_size(at, galley.size());
-        self.painter.rect_filled(
-            rect.expand2(vec2(3.0, 1.0)),
-            2.0,
-            Palette::fade(self.pal.bg, 0.85),
-        );
-        self.painter.galley(rect.min, galley, color);
+        on_patch(&self.painter, rect, galley, color, self.pal.bg);
     }
-}
-
-/// Square, centred, as large as fits.
-pub fn square_in(rect: Rect) -> Rect {
-    let side = rect.width().min(rect.height());
-    Rect::from_center_size(rect.center(), vec2(side, side))
 }
 
 /// Corner of `rect`, inset for text.
 pub fn corner(rect: Rect, anchor: Align2) -> Pos2 {
-    let r = rect.shrink2(vec2(6.0, 4.0));
-    pos2(
-        match anchor.x() {
-            egui::Align::Min => r.left(),
-            egui::Align::Center => r.center().x,
-            egui::Align::Max => r.right(),
-        },
-        match anchor.y() {
-            egui::Align::Min => r.top(),
-            egui::Align::Center => r.center().y,
-            egui::Align::Max => r.bottom(),
-        },
-    )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn squares() {
-        let r = Rect::from_min_size(pos2(10.0, 20.0), vec2(300.0, 200.0));
-        let s = square_in(r);
-        assert_eq!(s.size(), vec2(200.0, 200.0));
-        assert_eq!(s.center(), r.center());
-        assert_eq!(corner(r, Align2::LEFT_TOP), pos2(16.0, 24.0));
-        assert_eq!(corner(r, Align2::RIGHT_BOTTOM), pos2(304.0, 216.0));
-    }
+    anchor.pos_in_rect(&rect.shrink2(vec2(6.0, 4.0)))
 }

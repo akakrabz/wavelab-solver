@@ -13,14 +13,11 @@ mod solve;
 mod sweep;
 
 pub use beam::{Beam, FalseCopy, Mode, Output, Survey, Tally};
-pub use chance::{percentile, rank_correlation, Random};
-pub use hears::{Bodies, Body, Free, Hears, Listed};
+pub use chance::percentile;
+pub use hears::{Free, Hears, Listed};
 pub use looks::{bearings, Echoes, Frame, Looks};
 pub use methods::Taper;
 pub use patterns::{Directions, Patterns};
-pub use solve::{air, fine, Ask, Solver};
+pub use solve::{air, fine};
 pub use sound_solver::C64;
-pub use sweep::{
-    figure, figures, outputs, Column, Driver, Knows, Limit, Plan, Run, Spread, Spreading, Steps,
-    Summary, Table, Vary,
-};
+pub use sweep::{figure, Column, Driver, Knows, Plan, Run, Spread, Steps, Summary, Table, Vary};

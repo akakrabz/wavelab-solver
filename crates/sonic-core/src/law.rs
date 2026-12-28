@@ -38,17 +38,6 @@ pub struct Drive {
     pub phase: Vec<f64>,
 }
 
-/// Amplitude from array centre to edge.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Taper {
-    #[default]
-    Uniform,
-    /// Raised cosine down to `edge`.
-    Cosine { edge: f64 },
-    /// Gaussian down to `edge`.
-    Gaussian { edge: f64 },
-}
-
 fn radius(p: &V3) -> f64 {
     p[0].hypot(p[1])
 }
@@ -126,7 +115,7 @@ impl Law {
     }
 
     /// Amplitude and extra phase beyond focusing.
-    pub fn signature(&self, elements: &[V3]) -> Vec<(f64, f64)> {
+    fn signature(&self, elements: &[V3]) -> Vec<(f64, f64)> {
         let tiny = 1e-9 * reach(elements);
         match *self {
             Law::Twin { .. } => elements
@@ -163,15 +152,6 @@ impl Law {
             .map(|(path, (amp, extra))| (amp, wrap(k * path + extra)))
             .unzip();
         Drive { amp, phase }
-    }
-
-    /// True firing delays, seconds, earliest 0.
-    ///
-    /// For pulses; add `signature` phases separately.
-    pub fn delays(&self, elements: &[V3], c: f64) -> Vec<f64> {
-        let paths = self.paths(elements);
-        let far = paths.iter().copied().fold(f64::MIN, f64::max);
-        paths.iter().map(|p| (far - p) / c).collect()
     }
 
     /// Move the target or steering direction.
@@ -241,31 +221,6 @@ fn wrap(p: f64) -> f64 {
     }
 }
 
-/// Small seeded generator (splitmix64).
-#[derive(Clone, Debug)]
-pub struct Rng(u64);
-
-impl Rng {
-    pub fn new(seed: u64) -> Self {
-        Self(seed)
-    }
-
-    /// Uniform in [0, 1).
-    pub fn uniform(&mut self) -> f64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
-    }
-
-    /// Mean 0, variance 1.
-    pub fn normal(&mut self) -> f64 {
-        let r = (-2.0 * (1.0 - self.uniform()).ln()).sqrt();
-        r * (TAU * self.uniform()).cos()
-    }
-}
-
 impl Drive {
     /// Round phases to `steps` per cycle.
     pub fn quantized(mut self, steps: usize) -> Self {
@@ -278,36 +233,12 @@ impl Drive {
         self
     }
 
-    /// Scale amplitudes by the taper.
-    pub fn tapered(mut self, elements: &[V3], taper: Taper) -> Self {
-        let far = reach(elements).max(1e-12);
-        for (a, p) in self.amp.iter_mut().zip(elements) {
-            let x = radius(p) / far;
-            *a *= match taper {
-                Taper::Uniform => 1.0,
-                Taper::Cosine { edge } => edge + (1.0 - edge) * (0.5 * PI * x).cos().powi(2),
-                Taper::Gaussian { edge } => edge.clamp(1e-6, 1.0).powf(x * x),
-            };
-        }
-        self
-    }
-
     /// Switch these elements off.
     pub fn without(mut self, dead: &[usize]) -> Self {
         for &i in dead {
             if let Some(a) = self.amp.get_mut(i) {
                 *a = 0.0;
             }
-        }
-        self
-    }
-
-    /// Gaussian errors: phase rad, relative amplitude.
-    pub fn perturbed(mut self, phase_sd: f64, amp_sd: f64, seed: u64) -> Self {
-        let mut rng = Rng::new(seed);
-        for (a, p) in self.amp.iter_mut().zip(&mut self.phase) {
-            *p = wrap(*p + phase_sd * rng.normal());
-            *a *= (1.0 + amp_sd * rng.normal()).max(0.0);
         }
         self
     }
@@ -339,42 +270,6 @@ mod tests {
             assert!(apart(arrives, 0.0) < 1e-9);
             assert!((0.0..TAU).contains(ph));
         }
-    }
-
-    #[test]
-    fn delays_match_phases() {
-        let (e, c) = (grid(), 343.0);
-        for law in [
-            Law::Focus { at: AT },
-            Law::Steer {
-                theta: 0.4,
-                phi: 1.0,
-            },
-            Law::TwoFoci {
-                a: AT,
-                b: [-0.02, 0.0, 0.1],
-            },
-        ] {
-            let t = law.delays(&e, c);
-            let d = law.drive(&e, K);
-            assert!(t.iter().all(|t| *t >= 0.0));
-            assert!(t.contains(&0.0));
-            // −ω·delay is the phase, plus a constant
-            for i in 1..e.len() {
-                let by_time = -K * c * (t[i] - t[0]);
-                assert!(apart(by_time, d.phase[i] - d.phase[0]) < 1e-8);
-            }
-        }
-    }
-
-    #[test]
-    fn nearest_element_fires_last() {
-        let e = grid();
-        let t = Law::Focus { at: AT }.delays(&e, 343.0);
-        let near = (0..e.len())
-            .min_by(|&a, &b| norm(sub(AT, e[a])).total_cmp(&norm(sub(AT, e[b]))))
-            .unwrap();
-        assert!(t.iter().all(|x| *x <= t[near]));
     }
 
     #[test]
@@ -421,6 +316,13 @@ mod tests {
             assert_eq!(*first, cell(p) == cell(&e[0]));
         }
         assert_eq!(c.iter().filter(|x| **x).count(), 32);
+        // each half is driven as a focus of its own
+        let b = [-0.02, 0.0, 0.1];
+        let phase = |law: Law| law.drive(&e, K).phase;
+        let (one, two) = (phase(Law::Focus { at: AT }), phase(Law::Focus { at: b }));
+        for (i, p) in phase(Law::TwoFoci { a: AT, b }).iter().enumerate() {
+            assert_eq!(*p, if c[i] { one[i] } else { two[i] });
+        }
     }
 
     #[test]
@@ -430,33 +332,5 @@ mod tests {
         assert_eq!(silent(Law::Twin { at: AT }), 5);
         assert_eq!(silent(Law::Vortex { at: AT, charge: 1 }), 1);
         assert_eq!(silent(Law::Focus { at: AT }), 0);
-    }
-
-    #[test]
-    fn taper_reaches_the_edge_value() {
-        let e = Layout::Line { n: 9 }.positions(0.01);
-        for t in [Taper::Cosine { edge: 0.3 }, Taper::Gaussian { edge: 0.3 }] {
-            let a = Law::Flat.drive(&e, K).tapered(&e, t).amp;
-            assert!((a[4] - 1.0).abs() < 1e-12);
-            assert!((a[0] - 0.3).abs() < 1e-12 && (a[8] - 0.3).abs() < 1e-12);
-            assert!(a[1] > a[0] && a[2] > a[1]);
-        }
-    }
-
-    #[test]
-    fn random_errors_have_the_asked_spread() {
-        let n = 20_000;
-        let d = Drive {
-            amp: vec![0.5; n],
-            phase: vec![PI; n],
-        };
-        let p = d.clone().perturbed(0.3, 0.1, 7);
-        let sd = |v: &[f64], m: f64| {
-            (v.iter().map(|x| (x - m) * (x - m)).sum::<f64>() / n as f64).sqrt()
-        };
-        assert!((sd(&p.phase, PI) - 0.3).abs() < 0.01);
-        assert!((sd(&p.amp, 0.5) - 0.05).abs() < 0.002);
-        assert_eq!(p, d.clone().perturbed(0.3, 0.1, 7));
-        assert_ne!(p, d.perturbed(0.3, 0.1, 8));
     }
 }

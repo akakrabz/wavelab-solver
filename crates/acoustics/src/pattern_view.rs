@@ -3,7 +3,7 @@
 use egui::{vec2, Align2, Color32, FontId, Painter, Rect, Sense, Shape, Stroke, Ui};
 use lab_ui::plot::Legend;
 use lab_ui::polar::{corner, Polar, Zero};
-use lab_ui::render::{backdrop, plate};
+use lab_ui::render::{backdrop, plate, sky};
 use lab_ui::scene3d::{gizmo, v3, Light, Scene as Pieces};
 use lab_ui::{fmt, Palette, Plot};
 use mic_array::{Frame, Hears, Patterns, C64};
@@ -14,7 +14,7 @@ use std::sync::Arc;
 use crate::setup::{board, Setup};
 
 /// Level on an endless rigid plate, dB over open air: the wall doubles the pressure.
-pub const PLATE_DB: f64 = 6.020_599_913;
+const PLATE_DB: f64 = 6.020_599_913;
 /// Between points of a cut, degrees.
 const FINE_DEG: usize = 1;
 /// Between lines of the balloon, degrees.
@@ -39,7 +39,7 @@ pub struct PatternView {
     pieces: Option<Pieces>,
 }
 
-pub fn db(x: C64) -> f64 {
+fn db(x: C64) -> f64 {
     20.0 * x.norm().max(1e-6).log10()
 }
 
@@ -203,10 +203,7 @@ impl PatternView {
         let top = c.peak.max(PLATE_DB);
         let floor = top - st.pattern.range_db;
         let share = |x: f64| ((x - floor) / (top - floor)).clamp(0.0, 1.0) as f32;
-        if !st.pattern.balloon {
-            plate(&painter, rect, 2.0, pal);
-            maps(&painter, c, rect, &share, pal, fresh);
-        } else {
+        if st.pattern.balloon {
             let id = ui.scope_id().with("balloon");
             let resp = ui.interact(rect, id, Sense::click_and_drag());
             st.turntable.set_viewport(rect);
@@ -214,42 +211,19 @@ impl PatternView {
                 ui.ctx().request_repaint();
             }
             let cam = st.turntable;
-            let own = if pal.dark {
-                [Color32::from_rgb(30, 35, 48), Color32::from_rgb(11, 12, 16)]
-            } else {
-                [
-                    Color32::from_rgb(252, 252, 250),
-                    Color32::from_rgb(226, 231, 238),
-                ]
-            };
-            backdrop(&painter, rect, pal, own);
+            backdrop(&painter, rect, pal, sky(pal));
             let mut pieces = self.pieces.take().unwrap_or_else(|| Pieces::new(cam));
             pieces.clear(cam);
             pieces.sun = pal.look.sun;
             if st.pattern.plate {
-                let r = share(PLATE_DB);
                 let ink = Palette::fade(pal.weak, 0.55);
-                let at = |t: f32, f: f32| v3(t.sin() * f.cos(), t.sin() * f.sin(), t.cos()) * r;
-                let n = 72;
-                let turn = |i: usize| i as f32 / n as f32 * std::f32::consts::TAU;
-                for t in [30f32, 60.0, 90.0] {
-                    for i in 0..n {
-                        let t = t.to_radians();
-                        pieces.line(at(t, turn(i)), at(t, turn(i + 1)), 1.0, ink);
-                    }
-                }
-                for f in 0..8 {
-                    for i in 0..18 {
-                        let a = |i: usize| (i as f32 * 5.0).to_radians();
-                        pieces.line(at(a(i), turn(f * 9)), at(a(i + 1), turn(f * 9)), 1.0, ink);
-                    }
-                }
+                endless_plate(&mut pieces, share(PLATE_DB), ink);
             }
             balloon(&mut pieces, c, &share, pal, fresh);
             if let Some((_, [w, d])) = board(&st.scene) {
                 // the board, not to scale, lies where the sound comes from
                 let k = 0.34 / w.max(d) as f32;
-                let (x, y) = (0.5 * w as f32 * k * 2.0, 0.5 * d as f32 * k * 2.0);
+                let (x, y) = (w as f32 * k, d as f32 * k);
                 let q = [
                     v3(-x, -y, 0.0),
                     v3(x, -y, 0.0),
@@ -266,6 +240,9 @@ impl PatternView {
                 let centre = rect.right_bottom() + vec2(-38.0, -38.0);
                 gizmo(&painter, &cam, centre, 22.0, pal.dark, pal.gizmo_plate());
             }
+        } else {
+            plate(&painter, rect, 2.0, pal);
+            maps(&painter, c, rect, &share, pal, fresh);
         }
         let title = format!("{} hears, dB over open air", st.mic);
         painter.text(
@@ -315,6 +292,25 @@ pub fn aged(c: Color32, fresh: bool) -> Color32 {
     let y = lab_ui::render::luma(c);
     let grey = Color32::from_gray((y * 255.0) as u8);
     lab_ui::theme::mix(c, grey, 0.75).gamma_multiply(0.7)
+}
+
+/// Lines on the half of a sphere: what a microphone on a plate without end hears.
+fn endless_plate(pieces: &mut Pieces, r: f32, ink: Color32) {
+    let at = |t: f32, f: f32| v3(t.sin() * f.cos(), t.sin() * f.sin(), t.cos()) * r;
+    let n = 72;
+    let turn = |i: usize| i as f32 / n as f32 * std::f32::consts::TAU;
+    for t in [30f32, 60.0, 90.0] {
+        for i in 0..n {
+            let t = t.to_radians();
+            pieces.line(at(t, turn(i)), at(t, turn(i + 1)), 1.0, ink);
+        }
+    }
+    for f in 0..8 {
+        for i in 0..18 {
+            let a = |i: usize| (i as f32 * 5.0).to_radians();
+            pieces.line(at(a(i), turn(f * 9)), at(a(i + 1), turn(f * 9)), 1.0, ink);
+        }
+    }
 }
 
 fn balloon(
@@ -491,11 +487,16 @@ fn cut(ui: &Ui, st: &Setup, c: &Curves, k: usize, rect: Rect, pal: &Palette, fre
     polar.fill(pts(), Palette::fade(color, 0.14));
     polar.curve(pts(), Stroke::new(1.7, color));
     polar.ring_labels(-60.0, &rings);
-    let name = ["along the line", "across the line"][k];
+    // a single microphone makes no line: its frame has the axes of the board
+    let names = if c.level.len() == 1 {
+        ["along x", "along y"]
+    } else {
+        ["along the line", "across the line"]
+    };
     painter.text(
         corner(rect, Align2::LEFT_TOP),
         Align2::LEFT_TOP,
-        name,
+        names[k],
         FontId::proportional(12.0),
         pal.ink,
     );
@@ -528,9 +529,12 @@ fn lines(ui: &Ui, c: &Curves, mic: usize, phase: bool, rect: Rect, fresh: bool) 
     let plot = Plot::new(ui, frame, (-90.0, 90.0), y);
     let pal = plot.pal;
     plot.background();
-    plot.x_axis("direction along the line, degrees", |v, s| {
-        lab_ui::plot::tick_label(v, s)
-    });
+    let along = if all.len() == 1 {
+        "direction along x, degrees"
+    } else {
+        "direction along the line, degrees"
+    };
+    plot.x_axis(along, lab_ui::plot::tick_label);
     plot.y_axis(if phase {
         "phase against open air, degrees"
     } else {

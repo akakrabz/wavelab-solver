@@ -1,5 +1,6 @@
-# How tall may a part be?
-# See: a block 20 × 4 mm lies 9 mm behind eight microphones and grows from 0.5 to 6.5 mm; echoes come almost along the board at 40 kHz, λ = 8.6 mm. At 0.5 mm the typical false copy is −28 dB, at 1.5 mm −22 dB, at 6.5 mm −10 dB: only flat parts are harmless.
+# How tall a part may be
+# See: A block of 20 × 4 mm, 9 mm behind eight microphones, grows from 0.5 to 6.5 mm while echoes come almost along the board at 40 kHz. The typical false copy (blue, the median over all directions of the echo) rises from −28 dB at 0.5 mm to −22 dB at 1.5 mm and −10 dB at 6.5 mm.
+# Why: A step much lower than a wavelength hardly stops sound that runs along the board. Here λ = c / f = 8.6 mm: the block of 0.5 mm is λ/17 high and throws back almost nothing. Near λ/2 = 4.3 mm it is a wall that reflects the echo, and the array shows the reflection as a second echo, a false copy. Beyond that more height changes little. So a part near the microphones should stay below about λ/6, here 1.4 mm.
 # Try: `set acoustics.study.figure pointing`: from 4.5 mm on some echoes appear about 20° beside their true direction.
 new
 theme dark

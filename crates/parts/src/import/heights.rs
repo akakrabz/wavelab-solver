@@ -1,12 +1,9 @@
 //! How high a part is when nobody says so: from its footprint's name, else a table by package.
 
-/// Where a height comes from, best first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// How sure a height is.
 pub enum Source {
-    /// A field of the footprint, or KiCad 11's own height.
-    Said,
-    Model,
-    Name,
+    /// The file, the 3-D model or the name says it.
+    Known,
     /// Typical of the package.
     Table,
     /// From the part's area alone.
@@ -42,7 +39,7 @@ fn number(s: &str) -> Option<(f64, &str)> {
 }
 
 /// `6.3x7.7` in `CP_Elec_6.3x7.7`: the first two sizes of a name.
-pub fn pair(name: &str) -> Option<(f64, f64)> {
+fn pair(name: &str) -> Option<(f64, f64)> {
     let start = name.find(|c: char| c.is_ascii_digit())?;
     let (a, rest) = number(&name[start..])?;
     let rest = rest.strip_prefix("mm").unwrap_or(rest);
@@ -194,6 +191,7 @@ const TABLE: &[(&str, f64)] = &[
     ("BarrelJack", 9.0),
     ("Jack_3.5mm", 5.0),
     ("Jack", 11.0),
+    ("D_SMA", 2.3),
     ("SMA_", 9.5),
     ("U.FL", 1.3),
     ("SW_PUSH_6mm", 4.3),
@@ -208,8 +206,6 @@ const TABLE: &[(&str, f64)] = &[
     ("Buzzer", 8.0),
     ("Heatsink", 12.7),
     ("Battery", 8.6),
-    ("BatteryHolder", 8.6),
-    ("ESP32-WROOM", 3.1),
     ("ESP32-S", 3.1),
     ("ESP-", 3.2),
     ("RaspberryPi_Pico", 3.7),
@@ -245,7 +241,6 @@ const TABLE: &[(&str, f64)] = &[
     ("SOT-5", 0.6),
     ("SOT-", 0.6),
     ("SC-", 1.0),
-    ("D_SMA", 2.3),
     ("D_SMB", 2.3),
     ("D_SMC", 2.4),
     ("SOD-123F", 1.1),
@@ -268,7 +263,6 @@ const TABLE: &[(&str, f64)] = &[
     ("SOIC-28W", 2.6),
     ("SOIC", 1.75),
     ("TSSOP", 1.1),
-    ("HTSSOP", 1.1),
     ("VSSOP", 1.0),
     ("MSOP", 1.1),
     ("SSOP", 1.7),
@@ -424,6 +418,9 @@ mod tests {
         assert_eq!(from_table("R_0402_1005Metric"), Some(0.35));
         assert_eq!(from_table("C_1206_3216Metric"), Some(1.6));
         assert_eq!(from_table("R0603"), Some(0.45));
+        // a diode, not the connector
+        assert_eq!(from_table("D_SMA_Handsoldering"), Some(2.3));
+        assert_eq!(from_table("SMA_Amphenol_901-144_Vertical"), Some(9.5));
         assert_eq!(from_table("LED_0603_1608Metric"), Some(0.8));
         assert_eq!(from_table("Knowles_LGA-5_3.5x2.65mm"), Some(0.98));
         assert_eq!(from_table("PinHeader_2x05_P2.54mm_Vertical"), Some(8.5));

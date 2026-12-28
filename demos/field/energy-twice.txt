@@ -1,6 +1,7 @@
 # Energy passes twice per period
-# See: the energy density round a dipole, seen from above. The bright rings are λ/2 apart, not λ, because energy goes as E²: a crest with E up and a trough with E down carry the same.
-# Try: `set field.slice.quantity ez`: now the rings of one colour are a full λ apart.
+# See: The energy density round an upright half-wave dipole, on a plane through its middle. The bright rings are λ/2 apart, and they move outward.
+# Why: A field holds the energy u = ½ε|E|² + ½μ|H|² in each cubic metre. The square does not know the sign: a crest with E up and a trough with E down hold the same energy. Each wavelength has one crest and one trough, so there are two bright rings per λ, and at any fixed place the energy passes twice per period. The power from a 50 Hz socket pulses at 100 Hz for the same reason.
+# Try: `set field.slice.quantity ez`: E itself, with its sign in the colour. Now the rings of one colour are a full λ apart.
 new
 theme dark
 tab field

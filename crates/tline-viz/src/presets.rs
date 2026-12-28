@@ -1,13 +1,8 @@
 //! Ready-made circuits.
 
-use crate::state::{LineState, LoadKind, Mode};
+use lab_ui::Preset;
 
-/// A scenario to load in one click.
-pub struct Preset {
-    pub title: &'static str,
-    pub about: &'static str,
-    pub apply: fn(&mut LineState),
-}
+use crate::state::{LineState, LoadKind, Mode};
 
 /// The same circuit and picture whatever was open.
 ///
@@ -35,7 +30,7 @@ fn transient(st: &mut LineState, rg: f64, rl: Option<f64>, t_max: f64) {
     st.tclock.playing = true;
 }
 
-pub const PRESETS: &[Preset] = &[
+pub const PRESETS: &[Preset<LineState>] = &[
     Preset {
         title: "100 + j50 Ω on a 50 Ω line",
         about: "Partial standing wave: SWR 2.62, first V max 0.037 λ from the load.",

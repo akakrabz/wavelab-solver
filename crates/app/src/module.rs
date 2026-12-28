@@ -1,5 +1,6 @@
 //! One feature of the app, one tab.
 
+use lab_ui::settings::{self, Fields};
 use rf_core::{Medium, C64};
 use toml::{Table, Value};
 
@@ -46,16 +47,39 @@ pub trait Module {
     /// One lowercase word for commands and project files, such as `line`.
     fn name(&self) -> &'static str;
 
+    /// Title and text of each example, in menu order.
+    fn presets(&self) -> Vec<(&'static str, &'static str)> {
+        Vec::new()
+    }
+
     /// Titles of the examples, in menu order.
-    fn examples(&self) -> Vec<&'static str>;
+    fn examples(&self) -> Vec<&'static str> {
+        self.presets().into_iter().map(|p| p.0).collect()
+    }
+
+    /// The example that a new tab opens by itself.
+    fn first() -> usize
+    where
+        Self: Sized,
+    {
+        0
+    }
 
     /// Load an example, as its menu does; false if there is none.
     fn open_example(&mut self, i: usize) -> bool;
 
-    /// Every setting of the tab, for project files and `get`.
+    /// List every setting as it is.
     ///
-    /// Results that can be worked out again are not in it.
-    fn state(&self) -> Result<toml::Table, String>;
+    /// Results that can be worked out again are not listed.
+    fn list(&self, _s: &mut Fields) {}
+
+    /// List every setting as it is in a new tab.
+    fn list_defaults(&self, _s: &mut Fields) {}
+
+    /// Every setting of the tab, for project files and `get`.
+    fn state(&self) -> Result<Table, String> {
+        Ok(settings::save(self.name(), |s| self.list(s)))
+    }
 
     /// Take settings back.
     ///
@@ -64,23 +88,23 @@ pub trait Module {
     ///
     /// `by_hand`: `state` is what [`Module::state`] gave with one setting
     /// changed by somebody. Others may follow, as they do on the panels.
-    fn take(&mut self, state: toml::Table, by_hand: bool) -> Result<(), String>;
+    fn take(&mut self, state: Table, by_hand: bool) -> Result<(), String>;
 
     /// Take the settings of a file, each as it is.
-    fn set_state(&mut self, state: toml::Table) -> Result<(), String> {
+    fn set_state(&mut self, state: Table) -> Result<(), String> {
         self.take(state, false)
     }
 
     /// Take the settings after `set` changed one of them.
-    fn change(&mut self, state: toml::Table) -> Result<(), String> {
+    fn change(&mut self, state: Table) -> Result<(), String> {
         self.take(state, true)
     }
 
     /// When `setting`, such as `clock.speed`, counts, if it has no effect now.
     ///
     /// For those that are kept and may be set all the same.
-    fn rests(&self, _setting: &str) -> Option<String> {
-        None
+    fn rests(&self, setting: &str) -> Option<String> {
+        settings::resting(setting, |s| self.list(s))
     }
 
     /// What the last `set_state` led to that was not asked for, once.
@@ -91,10 +115,15 @@ pub trait Module {
     /// Drop what this version has no name for, before `set_state`.
     ///
     /// Returns the rest and the names of what went, such as `clock.speed`.
-    fn known(&self, state: toml::Table) -> (toml::Table, Vec<String>);
+    fn known(&self, state: Table) -> (Table, Vec<String>) {
+        let before = self.state().unwrap_or_default();
+        settings::known(self.name(), before, |s| self.list_defaults(s), state)
+    }
 
     /// The animation, if it has one.
-    fn clock(&mut self) -> Option<&mut lab_ui::Clock>;
+    fn clock(&mut self) -> Option<&mut lab_ui::Clock> {
+        None
+    }
 
     /// Draw panels and content into `ui`.
     fn ui(&mut self, ui: &mut egui::Ui, out: &mut Vec<Request>);
@@ -145,11 +174,10 @@ impl Caption {
         &mut self,
         now: Table,
         about: &str,
-        examples: impl Iterator<Item = (&'static str, &'static str)>,
+        examples: &[(&str, &str)],
         view: &[&str],
     ) -> String {
-        let example = examples.enumerate().find(|(_, e)| e.1 == about);
-        let Some((i, (title, _))) = example else {
+        let Some(i) = examples.iter().position(|e| e.1 == about) else {
             return String::new();
         };
         let seen = Some((i, without(now, view)));
@@ -162,7 +190,11 @@ impl Caption {
         }
         if self.holds {
             about.into()
+        } else if i == M::first() {
+            // the tab opened it, not the user
+            String::new()
         } else {
+            let title = examples[i].0;
             format!("Started from the example “{title}”, changed since.")
         }
     }
@@ -199,132 +231,36 @@ fn without(mut t: Table, names: &[&str]) -> Table {
 }
 
 #[cfg(test)]
+pub mod testing;
+
+#[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::time::{Duration, Instant};
 
-    use egui::{pos2, vec2, Color32, ColorImage, RawInput, Rect, ViewportId};
+    use egui::{pos2, vec2, Color32, ColorImage};
 
+    use super::testing::*;
     use super::*;
-    use crate::acoustics_module::AcousticsModule;
     use crate::antenna_module::AntennaModule;
     use crate::app::{StartOptions, WavelabApp};
     use crate::field3d_module::FieldModule;
     use crate::line_module::LineModule;
-    use crate::media_module::MediaModule;
-    use crate::raster::{self, Textures};
+    use crate::raster;
     use crate::smith_module::SmithModule;
     use crate::ultrasound_module::UltrasoundModule;
 
-    const TABS: usize = 7;
-
-    fn tab(i: usize) -> Box<dyn Module> {
-        let start = StartOptions::default();
-        match i {
-            0 => Box::new(SmithModule::new(&start)),
-            1 => Box::new(MediaModule::new(&start)),
-            2 => Box::new(LineModule::new(&start)),
-            3 => Box::new(AntennaModule::new(&start)),
-            4 => Box::new(FieldModule::new(&start)),
-            5 => Box::new(UltrasoundModule::new(&start)),
-            _ => Box::new(AcousticsModule::new(&start)),
-        }
-    }
-
-    /// A tab on a screen of its own.
-    struct Screen {
-        ctx: egui::Context,
-        textures: Textures,
-        frame: u32,
-        size: [f32; 2],
-        /// For the next frame.
-        events: Vec<egui::Event>,
-    }
-
-    impl Screen {
-        fn new(size: [f32; 2]) -> Self {
-            Self {
-                ctx: egui::Context::default(),
-                textures: Textures::default(),
-                frame: 0,
-                size,
-                events: Vec::new(),
-            }
-        }
-
-        /// Press at `from`, let go at `to`.
-        fn drag(&mut self, m: &mut dyn Module, from: egui::Pos2, to: egui::Pos2) {
-            let button = |pos, pressed| egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            };
-            for event in [
-                egui::Event::PointerMoved(from),
-                button(from, true),
-                egui::Event::PointerMoved(to),
-                button(to, false),
-                egui::Event::PointerGone,
-            ] {
-                self.events.push(event);
-                self.draw(m, 1);
-            }
-        }
-
-        /// The text is somewhere on the screen.
-        fn says(&mut self, m: &mut dyn Module, text: &str) -> bool {
-            let mut seen = Vec::new();
-            for _ in 0..3 {
-                let input = RawInput {
-                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.size.into())),
-                    ..Default::default()
-                };
-                let mut out = self.ctx.run_ui(input, |ui| m.ui(ui, &mut Vec::new()));
-                out.textures_delta.clear();
-                seen.clear();
-                out.shapes.iter().for_each(|s| texts(&s.shape, &mut seen));
-            }
-            seen.iter().any(|t| t == text)
-        }
-
-        /// So many frames; the last one's triangles.
-        fn draw(&mut self, m: &mut dyn Module, frames: usize) -> Vec<egui::ClippedPrimitive> {
-            let mut shapes = Vec::new();
-            for _ in 0..frames {
-                let mut input = RawInput {
-                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.size.into())),
-                    time: Some(f64::from(self.frame) / 60.0),
-                    events: std::mem::take(&mut self.events),
-                    ..Default::default()
-                };
-                let root = input.viewports.entry(ViewportId::ROOT).or_default();
-                root.native_pixels_per_point = Some(1.0);
-                let mut out = self.ctx.run_ui(input, |ui| m.ui(ui, &mut Vec::new()));
-                self.textures.apply(&mut out.textures_delta);
-                shapes = std::mem::take(&mut out.shapes);
-                self.frame += 1;
-            }
-            self.ctx.tessellate(shapes, 1.0)
-        }
-
-        fn picture(&mut self, m: &mut dyn Module, frames: usize) -> ColorImage {
-            let prims = self.draw(m, frames);
-            let size = self.size.map(|x| x as usize);
-            raster::paint(
-                &prims,
-                &self.textures,
-                size,
-                1.0,
-                1,
-                Color32::BLACK,
-                &std::sync::atomic::AtomicBool::default(),
-            )
-        }
-    }
-
-    fn through_text(state: Table) -> Table {
-        let text = toml::to_string(&state).unwrap();
-        text.parse().unwrap()
+    fn picture(m: &mut dyn Module) -> ColorImage {
+        let mut screen = Screen::new(1100.0, 700.0);
+        raster::paint(
+            &screen.draw(m, 5),
+            &screen.textures,
+            [1100, 700],
+            1.0,
+            1,
+            Color32::BLACK,
+            &std::sync::atomic::AtomicBool::default(),
+        )
     }
 
     /// Every example, saved and loaded: same settings, same picture.
@@ -347,11 +283,8 @@ mod tests {
                 assert_eq!(used.state().unwrap(), saved, "{what} over another");
                 assert_eq!(a.known(saved.clone()), (saved, Vec::new()), "{what}");
 
-                let size = [1100.0, 700.0];
-                let (mut one, mut two) = (Screen::new(size), Screen::new(size));
-                let (pa, pb) = (one.picture(a.as_mut(), 5), two.picture(b.as_mut(), 5));
-                let off = pa.pixels.iter().zip(&pb.pixels).filter(|(p, q)| p != q);
-                assert_eq!(off.count(), 0, "{what} looks different");
+                let same = picture(a.as_mut()) == picture(b.as_mut());
+                assert!(same, "{what} looks different");
 
                 // drawing made some choices of its own
                 let saved = a.state().unwrap();
@@ -382,7 +315,7 @@ mod tests {
             set(m, panel, true).unwrap();
         }
         let before = m.state().unwrap();
-        let mut screen = Screen::new([1200.0, 900.0]);
+        let mut screen = Screen::new(1200.0, 900.0);
         screen.ctx.memory_mut(|m| m.set_everything_is_visible(true));
         screen.draw(m, 3);
         m.report();
@@ -430,28 +363,10 @@ mod tests {
         }
     }
 
-    /// Names of every setting in a table, with dots.
-    fn leaves(t: &Table, path: &str, out: &mut Vec<String>) {
-        for (key, value) in t {
-            let path = format!("{path}{key}");
-            match value {
-                Value::Table(t) => leaves(t, &format!("{path}."), out),
-                _ => out.push(path),
-            }
-        }
-    }
-
-    fn at<'a>(t: &'a mut Table, path: &str) -> &'a mut Value {
-        match path.split_once('.') {
-            Some((group, rest)) => at(t[group].as_table_mut().unwrap(), rest),
-            None => &mut t[path],
-        }
-    }
-
     fn odd_values() -> Vec<Value> {
         let mut out: Vec<Value> = [0, -1, 1, 7, i64::MAX, i64::MIN].map(Value::Integer).into();
         let inf = f64::INFINITY;
-        for x in [
+        let floats = [
             0.5,
             -0.5,
             1e-300,
@@ -462,14 +377,12 @@ mod tests {
             inf,
             -inf,
             f64::NAN,
-        ] {
-            out.push(Value::Float(x));
-        }
+        ];
+        out.extend(floats.map(Value::Float));
         for text in ["", "none", "auto", "all", "#", "é", &"long ".repeat(5000)] {
             out.push(Value::String(text.into()));
         }
-        out.push(Value::Boolean(true));
-        out.push(Value::Boolean(false));
+        out.extend([true, false].map(Value::Boolean));
         for list in [vec![], vec![0.0; 2], vec![0.0; 3], vec![1e300; 3]] {
             out.push(Value::Array(list.into_iter().map(Value::Float).collect()));
         }
@@ -487,25 +400,14 @@ mod tests {
         let start = Instant::now();
         let saved = m.state().unwrap();
         tab_like(m).set_state(through_text(saved)).expect(what);
-        for clipped in screen.draw(m, 2) {
-            if let egui::epaint::Primitive::Mesh(mesh) = clipped.primitive {
-                let fine = |v: &egui::epaint::Vertex| v.pos.x.is_finite() && v.pos.y.is_finite();
-                assert!(mesh.vertices.iter().all(fine), "{what}: nowhere to draw");
-            }
-        }
+        let drawn = screen.draw(m, 2);
+        let fine = corners(&drawn).all(|v| v.pos.is_finite());
+        assert!(fine, "{what}: nowhere to draw");
         for (name, value) in m.report() {
             assert!(!name.is_empty() && !value.is_empty(), "{what}: {name}");
         }
         let took = start.elapsed();
         assert!(took < Duration::from_secs(8), "{what} took {took:?}");
-        if took > Duration::from_millis(1000) {
-            println!("{what}: {took:?}");
-        }
-    }
-
-    fn tab_like(m: &dyn Module) -> Box<dyn Module> {
-        let all = (0..TABS).map(tab);
-        all.into_iter().find(|t| t.name() == m.name()).unwrap()
     }
 
     #[test]
@@ -513,14 +415,12 @@ mod tests {
         let odd = odd_values();
         for i in 0..TABS {
             let mut m = tab(i);
-            let mut screen = Screen::new([900.0, 600.0]);
+            let mut screen = Screen::new(900.0, 600.0);
             let mut seen = Vec::new();
             for k in 0..m.examples().len() {
                 m.open_example(k);
                 let base = m.state().unwrap();
-                let mut paths = Vec::new();
-                leaves(&base, "", &mut paths);
-                for path in paths {
+                for path in names(&base) {
                     if seen.contains(&path) {
                         continue;
                     }
@@ -552,7 +452,6 @@ mod tests {
                     assert!(good < odd.len() / 2, "{path} takes nearly anything");
                 }
             }
-            println!("{}: {} settings", m.name(), seen.len());
         }
     }
 
@@ -570,10 +469,7 @@ mod tests {
         if rest.starts_with("true") {
             out.extend([Value::Boolean(true), Value::Boolean(false)]);
         }
-        if let Some((_, range)) = rest.split_once("between ") {
-            let mut words = range.split_whitespace();
-            let mut next = || words.next().and_then(|w| w.parse::<f64>().ok());
-            let (lo, _, hi) = (next().unwrap(), next(), next().unwrap());
+        if let Some((lo, hi)) = range_in(rest) {
             let mut ends = vec![lo, hi, 0.5 * (lo + hi), 0.3 * lo + 0.7 * hi];
             if lo > 0.0 {
                 ends.push((lo * hi).sqrt());
@@ -602,54 +498,36 @@ mod tests {
         out
     }
 
-    /// Press the button with this text; what the tab asks for.
-    fn press(m: &mut dyn Module, text: &str) -> Vec<Request> {
-        let ctx = egui::Context::default();
-        let mut find = None;
-        let mut out = Vec::new();
-        for step in 0..5 {
-            let button = |pressed| egui::Event::PointerButton {
-                pos: find.unwrap_or_default(),
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: Default::default(),
-            };
-            let events = match step {
-                0 | 1 => vec![],
-                2 => vec![egui::Event::PointerMoved(find.expect(text))],
-                3 => vec![button(true)],
-                _ => vec![button(false)],
-            };
-            let input = RawInput {
-                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1360.0, 880.0))),
-                time: Some(f64::from(step) / 10.0),
-                events,
-                ..Default::default()
-            };
-            let mut frame = ctx.run_ui(input, |ui| m.ui(ui, &mut out));
-            frame.textures_delta.clear();
-            fn at(shape: &egui::Shape, text: &str) -> Option<egui::Pos2> {
-                match shape {
-                    egui::Shape::Vec(v) => v.iter().find_map(|s| at(s, text)),
-                    egui::Shape::Text(t) if t.galley.text() == text => {
-                        Some(t.pos + t.galley.rect.center().to_vec2())
-                    }
-                    _ => None,
-                }
-            }
-            find = frame
-                .shapes
-                .iter()
-                .find_map(|s| at(&s.shape, text))
-                .or(find);
-        }
-        out
+    /// The two numbers after "between".
+    fn range_in(message: &str) -> Option<(f64, f64)> {
+        let (_, range) = message.split_once("between ")?;
+        let mut words = range.split_whitespace();
+        let (lo, hi) = (words.next()?, words.nth(1)?);
+        Some((lo.parse().ok()?, hi.parse().ok()?))
     }
 
-    fn row(m: &mut dyn Module, name: &str) -> String {
-        let rows = m.report();
-        let row = rows.iter().find(|r| r.0 == name);
-        row.unwrap_or_else(|| panic!("{name}: {rows:?}")).1.clone()
+    /// What the tab says about a group where a plain setting belongs, and stays as it is.
+    fn complaint(m: &mut dyn Module, path: &str) -> Option<String> {
+        let mut t = m.state().unwrap();
+        *at(&mut t, path) = Value::Table(Table::new());
+        m.set_state(t).err()
+    }
+
+    /// Values that a setting may have.
+    fn offered(m: &mut dyn Module, path: &str) -> Vec<Value> {
+        complaint(m, path).map_or(Vec::new(), |e| allowed(&e))
+    }
+
+    /// Press the button with this text; what the tab asks for.
+    fn press(m: &mut dyn Module, text: &str) -> Vec<Request> {
+        let mut screen = Screen::new(1360.0, 880.0);
+        screen.draw(m, 2);
+        let at = screen.find(text).expect(text);
+        screen.drag(m, at, at)
+    }
+
+    fn number(m: &dyn Module, path: &str) -> f64 {
+        get(m, path).as_float().unwrap()
     }
 
     fn pair(v: &Value) -> C64 {
@@ -691,23 +569,17 @@ mod tests {
         let rounds = std::env::var("ROUNDS").ok().and_then(|n| n.parse().ok());
         for i in 0..TABS {
             let mut random = dice(11 + i as u64);
-            // least, most, and whether whole numbers only
-            type Range = Option<(f64, f64, bool)>;
-            let mut ranges: Vec<(String, Range)> = Vec::new();
-            let mut done = 0;
+            let mut ranges = HashMap::new();
             for round in 0..rounds.unwrap_or(120) {
                 let mut m = tab(i);
                 m.open_example(random(m.examples().len()));
                 let mut what = format!("{} round {round}", m.name());
                 for _ in 0..1 + random(12) {
-                    let mut paths = Vec::new();
-                    leaves(&m.state().unwrap(), "", &mut paths);
+                    let mut paths = names(&m.state().unwrap());
                     let path = paths.swap_remove(random(paths.len()));
-                    if !ranges.iter().any(|r| r.0 == path) {
-                        ranges.push((path.clone(), range_of(m.as_mut(), &path)));
-                    }
-                    let range = ranges.iter().find(|r| r.0 == path).unwrap().1;
-                    let Some((lo, hi, whole)) = range else {
+                    let range = ranges.entry(path.clone());
+                    let range = range.or_insert_with(|| range_of(m.as_mut(), &path));
+                    let Some((lo, hi, whole)) = *range else {
                         continue;
                     };
                     let inside = lo + (hi - lo) * random(1_000_003) as f64 / 1_000_003.0;
@@ -726,12 +598,10 @@ mod tests {
                     let said = format!("\n  {path} = {value}");
                     if set(m.as_mut(), &path, value).is_ok() {
                         what += &said;
-                        done += 1;
                     }
                 }
                 reopened(m.as_ref(), &what);
             }
-            println!("{}: {done} set", tab(i).name());
         }
     }
 
@@ -764,7 +634,7 @@ mod tests {
         }
         // the same by hand moves the camera with the box
         let mut m = tab(4);
-        let far = |m: &dyn Module| get(m, "camera.distance_wl").as_float().unwrap();
+        let far = |m: &dyn Module| number(m, "camera.distance_wl");
         let before = far(m.as_ref());
         set(m.as_mut(), "box_half_wl", 2.0).unwrap();
         assert!(far(m.as_ref()) < 0.9 * before);
@@ -789,11 +659,10 @@ mod tests {
         assert!(far(lab.tab(4)) < 0.9 * before);
     }
 
-    /// What was open before leaves no trace in an example.
+    /// What was open before leaves no trace in an example, but for the choices of whoever watches.
     #[test]
     fn an_example_is_the_same_whatever_was_open() {
-        // the choice of whoever watches
-        let kept: [&[&str]; 4] = [
+        let kept: [&[&str]; TABS] = [
             &["frequency", "velocity_factor", "lengths_in_metres"],
             &["view", "clock.speed", "clock.playing"],
             &[
@@ -809,40 +678,32 @@ mod tests {
                 "clock.speed",
                 "clock.playing",
             ],
+            &["clock.speed", "clock.playing"],
+            &["clock.speed", "clock.playing"],
+            &["clock.speed", "clock.playing"],
         ];
         for (i, kept) in kept.into_iter().enumerate() {
+            let kept = [kept, &["controls_panel", "readout_panel"]].concat();
             let mut random = dice(5);
-            let plain = |m: &dyn Module| {
-                let t = without(m.state().unwrap(), kept);
-                without(t, &["controls_panel", "readout_panel"])
-            };
+            let plain = |m: &dyn Module| without(m.state().unwrap(), &kept);
             let n = tab(i).examples().len();
-            let fresh = |k: usize| {
-                let mut m = tab(i);
-                m.open_example(k);
-                plain(m.as_ref())
-            };
             let mut used = tab(i);
             for k in (0..n).chain(0..n) {
                 for _ in 0..25 {
-                    let t = used.state().unwrap();
-                    let mut paths = Vec::new();
-                    leaves(&t, "", &mut paths);
+                    let mut paths = names(&used.state().unwrap());
                     let path = paths.swap_remove(random(paths.len()));
-                    let mut bad = t.clone();
-                    *at(&mut bad, &path) = Value::Table(Table::new());
-                    let list = used
-                        .set_state(bad)
-                        .map_or_else(|e| allowed(&e), |()| vec![]);
+                    let mut list = offered(used.as_mut(), &path);
                     if !list.is_empty() {
                         // some do not go together
-                        let _ = set(used.as_mut(), &path, list[random(list.len())].clone());
+                        let _ = set(used.as_mut(), &path, list.swap_remove(random(list.len())));
                     }
                 }
                 let before = used.state().unwrap();
                 used.open_example(k);
                 let what = format!("{} example {k} opened over\n{before}", used.name());
-                assert_same(&plain(used.as_ref()), &fresh(k), &what);
+                let mut fresh = tab(i);
+                fresh.open_example(k);
+                assert_same(&plain(used.as_ref()), &plain(fresh.as_ref()), &what);
                 for name in kept.iter().filter(|n| !n.ends_with("playing")) {
                     let of = |t: &Table| tree::at(t, name).cloned();
                     let mut want = of(&before);
@@ -862,7 +723,7 @@ mod tests {
     fn texts_about_values_go_when_they_change() {
         for (i, example, path, value) in [
             (2, 5, "loss_db", Value::from(3.0)),
-            (2, 0, "load_r", 80.0.into()),
+            (2, 1, "load", "open".into()),
             (2, 6, "transient_generator_r", 30.0.into()),
             (1, 8, "show.reference", false.into()),
             (1, 9, "medium_1.eps_r", 2.0.into()),
@@ -875,9 +736,10 @@ mod tests {
             set(m.as_mut(), path, value).unwrap();
             let said = m.caption();
             assert!(said.ends_with("changed since."), "{path}: {said}");
-            let mut screen = Screen::new([1100.0, 700.0]);
-            assert!(screen.says(m.as_mut(), &said), "{path}");
-            assert!(!screen.says(m.as_mut(), &about), "{path}: {about}");
+            let mut screen = Screen::new(1100.0, 700.0);
+            screen.draw(m.as_mut(), 3);
+            assert!(screen.find(&said).is_some(), "{path}");
+            assert_eq!(screen.find(&about), None, "{path}: {about}");
         }
         // what is not in use changes nothing the text is about
         for (i, example, path, value) in [
@@ -973,19 +835,12 @@ mod tests {
                 let base = m.state().unwrap();
                 let look = |m: &mut dyn Module| {
                     // its own time and wait: the same number of frames
-                    let shapes = Screen::new([1200.0, 900.0]).draw(m, 3);
-                    let mut out = Vec::new();
-                    for p in shapes {
-                        if let egui::epaint::Primitive::Mesh(mesh) = p.primitive {
-                            out.extend(mesh.vertices.iter().map(|v| (v.pos, v.uv, v.color)));
-                        }
-                    }
+                    let drawn = Screen::new(1200.0, 900.0).draw(m, 3);
+                    let out: Vec<_> = corners(&drawn).map(|v| (v.pos, v.uv, v.color)).collect();
                     (out, m.report())
                 };
                 let first = look(m.as_mut());
-                let mut paths = Vec::new();
-                leaves(&base, "", &mut paths);
-                for path in paths {
+                for path in names(&base) {
                     let name = format!("{}.{path}", m.name());
                     if !met.contains(&name) {
                         met.push(name.clone());
@@ -995,9 +850,7 @@ mod tests {
                         continue;
                     }
                     m.set_state(base.clone()).unwrap();
-                    let mut bad = base.clone();
-                    *at(&mut bad, &path) = Value::Table(Table::new());
-                    let list = m.set_state(bad).map_or_else(|e| allowed(&e), |()| vec![]);
+                    let list = offered(m.as_mut(), &path);
                     let now = tree::at(&base, &path).cloned();
                     let Some(other) = list.into_iter().rev().find(|v| Some(v) != now.as_ref())
                     else {
@@ -1037,7 +890,7 @@ mod tests {
         ];
         for (example, z0, loss, probe) in cases {
             let what = format!("example {example}, {loss} dB, probe {probe}");
-            let mut line = LineModule::new(&StartOptions::default());
+            let mut line = LineModule::default();
             line.open_example(example);
             set(&mut line, "z0", z0).unwrap();
             set(&mut line, "loss_db", loss).unwrap();
@@ -1058,7 +911,7 @@ mod tests {
             assert_eq!(row(&mut smith, "Z"), z, "{what}");
 
             // by hand: |Γ| falls by twice the loss, and turns by 720° a wavelength
-            let long = get(&line, "length_wl").as_float().unwrap() * (1.0 - probe);
+            let long = number(&line, "length_wl") * (1.0 - probe);
             let points = get(&smith, "points");
             let load = pair(&points[0]["gamma"]);
             let here = pair(&points.as_array().unwrap().last().unwrap()["gamma"]);
@@ -1080,7 +933,7 @@ mod tests {
             let mut other = SmithModule::default();
             other.set_state(through_text(saved.clone())).unwrap();
             assert_eq!(other.state().unwrap(), saved, "{what}");
-            Screen::new([900.0, 600.0]).draw(&mut other, 2);
+            Screen::new(900.0, 600.0).draw(&mut other, 2);
         }
     }
 
@@ -1214,7 +1067,7 @@ mod tests {
         let e = set(&mut m, "construction.solution", 0).unwrap_err();
         assert!(e.contains("must be one of first, second; got 0"), "{e}");
 
-        let mut m = UltrasoundModule::new(&StartOptions::default());
+        let mut m = UltrasoundModule::default();
         m.open_example(17);
         set(&mut m, "time.receiver", 0).unwrap();
         set(&mut m, "time.receiver", 15).unwrap();
@@ -1237,36 +1090,29 @@ mod tests {
             for k in 0..m.examples().len() {
                 m.open_example(k);
                 let base = m.state().unwrap();
-                let mut paths = Vec::new();
-                leaves(&base, "", &mut paths);
-                for path in paths {
+                for path in names(&base) {
                     let full = format!("{}.{path}", m.name());
-                    let number = match at(&mut base.clone(), &path) {
-                        Value::Float(_) => 1e13,
-                        _ => continue,
-                    };
-                    if seen.contains(&full) {
+                    if seen.contains(&full) || !tree::at(&base, &path).is_some_and(Value::is_float)
+                    {
                         continue;
                     }
                     seen.push(full.clone());
-                    let mut t = base.clone();
-                    *at(&mut t, &path) = Value::Float(number);
-                    let Err(e) = m.set_state(t) else { continue };
-                    let mut type_in = |value: &Value| {
+                    let mut type_in = |value: Value| {
                         let mut t = base.clone();
-                        *at(&mut t, &path) = value.clone();
+                        *at(&mut t, &path) = value;
                         let done = m.set_state(t);
                         m.set_state(base.clone()).unwrap();
                         done
                     };
+                    let Err(e) = type_in(1e13.into()) else {
+                        continue;
+                    };
                     for value in allowed(&e) {
                         // some have a narrower limit for this set-up, and say so
-                        let again = type_in(&value).err().map_or(vec![], |e| {
-                            assert!(e.starts_with(&full), "{e}");
-                            allowed(&e)
-                        });
-                        for value in again {
-                            type_in(&value).unwrap_or_else(|e| panic!("{value}: {e}"));
+                        let Err(e) = type_in(value) else { continue };
+                        assert!(e.starts_with(&full), "{e}");
+                        for value in allowed(&e) {
+                            type_in(value.clone()).unwrap_or_else(|e| panic!("{value}: {e}"));
                         }
                     }
                 }
@@ -1290,7 +1136,7 @@ mod tests {
                 let about = m.caption();
                 assert!(!about.contains("changed since"), "{what}: {about}");
                 assert!(!about.is_empty() && about != other, "{what}");
-                let mut screen = Screen::new([1100.0, 700.0]);
+                let mut screen = Screen::new(1100.0, 700.0);
                 screen.draw(m.as_mut(), 3);
                 assert_eq!(m.caption(), about, "{what} drawn");
 
@@ -1329,10 +1175,15 @@ mod tests {
                 m.set_state(changed.clone()).unwrap();
                 let title = m.examples()[k];
                 let said = m.caption();
-                assert!(
-                    said.contains(title) && said.contains("changed since"),
-                    "{what}: {said}"
-                );
+                if tab(i).caption() == about {
+                    // nobody chose the one that is there from the start
+                    assert_eq!(said, "", "{what}");
+                } else {
+                    assert!(
+                        said.contains(title) && said.contains("changed since"),
+                        "{what}: {said}"
+                    );
+                }
                 assert_eq!(m.state().unwrap()["started_from"].as_str(), Some(title));
                 // the same from a file, and from the panels drawn
                 let mut other = tab(i);
@@ -1347,156 +1198,10 @@ mod tests {
         assert_eq!(m.caption(), "", "from no example");
     }
 
-    /// Settings no text cares about, to be read by eye.
-    #[test]
-    #[ignore = "report, run by hand"]
-    fn settings_that_keep_a_caption() {
-        for i in 1..TABS {
-            let mut kept: Vec<(String, Vec<usize>)> = Vec::new();
-            for k in 0..tab(i).examples().len() {
-                let mut m = tab(i);
-                m.open_example(k);
-                let first = m.state().unwrap();
-                let about = m.caption();
-                let mut paths = Vec::new();
-                leaves(&first, "", &mut paths);
-                for path in paths {
-                    let mut t = first.clone();
-                    *at(&mut t, &path) = Value::Table(Table::new());
-                    let list = m.set_state(t).map_or_else(|e| allowed(&e), |()| Vec::new());
-                    for value in list {
-                        let mut t = first.clone();
-                        *at(&mut t, &path) = value.clone();
-                        if t == first || m.set_state(t.clone()).is_err() || m.caption() != about {
-                            continue;
-                        }
-                        match kept.iter_mut().find(|p| p.0 == path) {
-                            Some(p) if p.1.last() == Some(&k) => {}
-                            Some(p) => p.1.push(k),
-                            None => kept.push((path.clone(), vec![k])),
-                        }
-                    }
-                    m.set_state(first.clone()).unwrap();
-                }
-            }
-            let name = tab(i).name();
-            for (path, examples) in kept {
-                println!("{name}.{path}: {examples:?}");
-            }
-        }
-    }
-
-    #[test]
-    #[ignore = "timing report, run by hand"]
-    fn caption_times() {
-        for i in 1..TABS {
-            let mut m = tab(i);
-            let mut time = |other_examples: bool| {
-                let mut spent = Duration::ZERO;
-                for k in 0..200 {
-                    if other_examples {
-                        m.open_example(k % 5);
-                    }
-                    if let Some(clock) = m.clock() {
-                        clock.t = k as f64;
-                    }
-                    let start = Instant::now();
-                    std::hint::black_box(m.caption());
-                    spent += start.elapsed();
-                }
-                spent / 200
-            };
-            let (same, changed) = (time(false), time(true));
-            println!(
-                "{}: {same:?} a frame, {changed:?} after a change",
-                tab(i).name()
-            );
-        }
-    }
-
-    /// Random walks through everything the console can set.
-    #[test]
-    fn any_mix_of_settings_draws() {
-        let mut seed = 7_u64;
-        let mut random = |n: usize| {
-            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-            (seed >> 33) as usize % n
-        };
-        for i in 0..TABS {
-            let mut m = tab(i);
-            let mut screen = Screen::new([900.0, 600.0]);
-            let mut pool: Vec<(String, Vec<Value>)> = Vec::new();
-            let (mut done, mut refused) = (0, 0);
-            let mut trail = Vec::new();
-            for step in 0..600 {
-                if step % 60 == 0 {
-                    let k = random(m.examples().len());
-                    m.open_example(k);
-                    trail = vec![format!("{} example {k}", m.name())];
-                }
-                let mut t = m.state().unwrap();
-                let mut paths = Vec::new();
-                leaves(&t, "", &mut paths);
-                let path = paths.swap_remove(random(paths.len()));
-                if !pool.iter().any(|p| p.0 == path) {
-                    let mut t = t.clone();
-                    *at(&mut t, &path) = Value::Table(Table::new());
-                    let list = m.set_state(t).map_or_else(|e| allowed(&e), |()| Vec::new());
-                    pool.push((path.clone(), list));
-                }
-                let list = &pool.iter().find(|p| p.0 == path).unwrap().1;
-                if list.is_empty() {
-                    continue;
-                }
-                let value = list[random(list.len())].clone();
-                let what = format!("{path} = {value}");
-                *at(&mut t, &path) = value;
-                if let Err(e) = m.change(t) {
-                    assert!(e.contains(m.name()), "{what}: {e}");
-                    refused += 1;
-                    continue;
-                }
-                done += 1;
-                trail.push(what);
-                let what = trail.join("\n  ");
-                // and a file of it opens as it was
-                let now = m.state().unwrap();
-                assert_eq!(m.known(now.clone()), (now.clone(), Vec::new()), "{what}");
-                let mut other = tab(i);
-                other.set_state(now.clone()).expect(&what);
-                assert_eq!(other.state().unwrap(), now, "{what}");
-                if step % 4 == 0 {
-                    use_it(m.as_mut(), &mut screen, &what);
-                } else {
-                    screen.draw(m.as_mut(), 1);
-                }
-            }
-            println!("{}: {done} set, {refused} refused", m.name());
-            assert!(done > 4 * refused, "{}: {done}, {refused}", m.name());
-        }
-    }
-
-    fn get(m: &dyn Module, path: &str) -> Value {
-        at(&mut m.state().unwrap(), path).clone()
-    }
-
-    /// As the console does it: the whole state with one thing changed.
-    fn set(m: &mut dyn Module, path: &str, value: impl Into<Value>) -> Result<(), String> {
-        let mut t = m.state().unwrap();
-        let (mut group, mut key) = (&mut t, path);
-        while let Some((name, rest)) = key.split_once('.') {
-            group = group[name].as_table_mut().unwrap();
-            key = rest;
-        }
-        group.insert(key.into(), value.into());
-        m.change(t)
-    }
-
     /// What belongs together stays together, whichever was set last.
     #[test]
     fn a_j_pole_by_hand() {
         let mut m = AntennaModule::new(&StartOptions::default());
-        let number = |m: &AntennaModule, name: &str| get(m, name).as_float().unwrap();
         set(&mut m, "view", "match").unwrap();
         assert_eq!(get(&m, "element"), "j-pole".into());
         set(&mut m, "element", "dipole").unwrap();
@@ -1536,7 +1241,7 @@ mod tests {
     fn a_j_pole_is_matched_and_shown() {
         for (example, vf) in [(4, 1.0), (5, 1.0), (6, 0.8)] {
             let what = format!("example {example}, v/c {vf}");
-            let mut m = AntennaModule::new(&StartOptions::default());
+            let mut m = AntennaModule::default();
             m.open_example(example);
             set(&mut m, "j_pole.velocity_factor", vf).unwrap();
             press(&mut m, "Tap for a match");
@@ -1544,20 +1249,18 @@ mod tests {
             assert!(row(&mut m, "J-pole, input impedance").starts_with("50.00 "));
 
             let asked = press(&mut m, "Show on Smith chart");
-            let asked: Vec<_> = asked.iter().filter(|r| !r.is_broadcast()).collect();
             assert_eq!(asked.len(), 1, "{what}");
             let mut smith = SmithModule::default();
-            assert!(smith.accept(asked[0]), "{what}");
-            let z0 = get(&smith, "z0").as_float().unwrap();
+            assert!(smith.accept(&asked[0]), "{what}");
+            let z0 = number(&smith, "z0");
             let points = get(&smith, "points");
             let here = pair(&points.as_array().unwrap().last().unwrap()["gamma"]);
             // seen upwards from the tap, the conductance is the feeder's
             let y = (1.0 - here) / (1.0 + here) / z0;
             assert!((y.re - 1.0 / 50.0).abs() < 1e-6, "{what}: {y}");
             // and the shorted piece takes away what is left
-            let part = |name: &str| get(&m, name).as_float().unwrap();
-            let wl = rf_core::C0 / part("frequency");
-            let low = part("j_pole.tap_wl") * wl + 0.5 * part("j_pole.spacing");
+            let wl = rf_core::C0 / number(&m, "frequency");
+            let low = number(&m, "j_pole.tap_wl") * wl + 0.5 * number(&m, "j_pole.spacing");
             let t = std::f64::consts::TAU * low / (vf * wl);
             assert!((y.im - 1.0 / (z0 * t.tan())).abs() < 1e-6, "{what}: {y}");
         }
@@ -1566,13 +1269,13 @@ mod tests {
     /// The tap goes where the mouse lets go, in the drawing and in the plot.
     #[test]
     fn a_tap_can_be_dragged() {
-        let mut m = AntennaModule::new(&StartOptions::default());
+        let mut m = AntennaModule::default();
         m.open_example(4);
         for panel in ["controls_panel", "readout_panel"] {
             set(&mut m, panel, false).unwrap();
         }
-        let tap = |m: &AntennaModule| get(m, "j_pole.tap_wl").as_float().unwrap();
-        let mut screen = Screen::new([1200.0, 900.0]);
+        let tap = |m: &AntennaModule| number(m, "j_pole.tap_wl");
+        let mut screen = Screen::new(1200.0, 900.0);
         screen.draw(&mut m, 2);
         let before = tap(&m);
         screen.drag(&mut m, pos2(200.0, 800.0), pos2(200.0, 700.0));
@@ -1635,13 +1338,13 @@ mod tests {
 
     #[test]
     fn steering_and_phase_go_together() {
-        let mut m = AntennaModule::new(&StartOptions::default());
+        let mut m = AntennaModule::default();
         m.open_example(10);
         set(&mut m, "steer_deg", 60).unwrap();
-        let phase = get(&m, "phase_deg").as_float().unwrap();
+        let phase = number(&m, "phase_deg");
         assert!((phase + 90.0).abs() < 1e-9, "{phase}");
         set(&mut m, "phase_deg", 0).unwrap();
-        let steer = get(&m, "steer_deg").as_float().unwrap();
+        let steer = number(&m, "steer_deg");
         assert!((steer - 90.0).abs() < 1e-9, "{steer}");
         // a file may give only one of them
         for text in [
@@ -1649,7 +1352,7 @@ mod tests {
             "elements = 8\nphase_deg = -90",
         ] {
             m.set_state(text.parse().unwrap()).unwrap();
-            let both = ["steer_deg", "phase_deg"].map(|k| get(&m, k).as_float().unwrap());
+            let both = ["steer_deg", "phase_deg"].map(|name| number(&m, name));
             assert!((both[0] - 60.0).abs() < 1e-9 && (both[1] + 90.0).abs() < 1e-9);
         }
     }
@@ -1687,9 +1390,9 @@ mod tests {
     fn a_new_box_is_framed_like_the_old_one() {
         let mut m = FieldModule::new(&StartOptions::default());
         set(&mut m, "position", vec![3.0, 0.0, 0.0]).unwrap();
-        let far = get(&m, "camera.distance_wl").as_float().unwrap();
+        let far = number(&m, "camera.distance_wl");
         set(&mut m, "box_half_wl", 2).unwrap();
-        let near = get(&m, "camera.distance_wl").as_float().unwrap();
+        let near = number(&m, "camera.distance_wl");
         assert!((near - 0.5 * far).abs() < 1e-3, "{far} {near}");
         assert_eq!(get(&m, "position"), vec![2.0, 0.0, 0.0].into());
         let e = set(&mut m, "position", vec![3.0, 0.0, 0.0]).unwrap_err();
@@ -1698,13 +1401,13 @@ mod tests {
 
     #[test]
     fn a_new_law_aims_where_the_old_one_did() {
-        let mut m = UltrasoundModule::new(&StartOptions::default());
+        let mut m = UltrasoundModule::default();
         m.open_example(7);
         let target = get(&m, "drive.target");
         set(&mut m, "drive.law", "twin").unwrap();
         assert_eq!(get(&m, "drive.target"), target);
         set(&mut m, "drive.law", "steer").unwrap();
-        let tilt = get(&m, "drive.off_axis_deg").as_float().unwrap();
+        let tilt = number(&m, "drive.off_axis_deg");
         assert!((tilt - (51.0f64 / 140.0).atan().to_degrees()).abs() < 1e-9);
         let e = set(&mut m, "drive.target", target).unwrap_err();
         assert_eq!(
@@ -1730,9 +1433,9 @@ mod tests {
     /// Setting something else does not start a slow view again.
     #[test]
     fn running_views_go_on() {
-        let mut m = UltrasoundModule::new(&StartOptions::default());
+        let mut m = UltrasoundModule::default();
         m.open_example(17);
-        let mut screen = Screen::new([900.0, 600.0]);
+        let mut screen = Screen::new(900.0, 600.0);
         screen.draw(&mut m, 120);
         let heard = |m: &mut UltrasoundModule| {
             let rows = m.report();
@@ -1764,25 +1467,16 @@ mod tests {
             ("array.frequency", Value::Float(80e3)),
             ("array.frequency", Value::Float(20e3)),
         ] {
-            let mut m = UltrasoundModule::new(&StartOptions::default());
+            let mut m = UltrasoundModule::default();
             m.set_state(start.parse().unwrap()).unwrap();
             set(&mut m, path, value).unwrap();
             let t = m.state().unwrap();
             assert_eq!(get(&m, "imaging.points").as_array().unwrap().len(), 1);
-            let mut other = UltrasoundModule::new(&StartOptions::default());
+            let mut other = UltrasoundModule::default();
             other.set_state(t.clone()).unwrap();
             assert_eq!(other.state().unwrap(), t, "{path}");
-            Screen::new([900.0, 600.0]).draw(&mut m, 3);
+            Screen::new(900.0, 600.0).draw(&mut m, 3);
             assert_eq!(m.state().unwrap(), t, "{path}: the panel agrees");
-        }
-    }
-
-    /// Every text of a frame.
-    fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
-        match shape {
-            egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
-            egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
-            _ => {}
         }
     }
 
@@ -1792,27 +1486,13 @@ mod tests {
             for k in 0..tab(i).examples().len() {
                 let mut m = tab(i);
                 m.open_example(k);
-                if let Some(clock) = m.clock() {
-                    clock.playing = false;
-                }
+                pause(m.as_mut());
                 // no frame drawn yet
                 let early = m.report();
                 assert!(early.len() > 3 || i == 0, "{} {k}: {early:?}", m.name());
-                let ctx = egui::Context::default();
-                let mut seen = Vec::new();
-                for _ in 0..3 {
-                    let input = RawInput {
-                        screen_rect: Some(Rect::from_min_size(
-                            pos2(0.0, 0.0),
-                            vec2(1200.0, 4000.0),
-                        )),
-                        ..Default::default()
-                    };
-                    let mut out = ctx.run_ui(input, |ui| m.ui(ui, &mut Vec::new()));
-                    seen.clear();
-                    out.shapes.iter().for_each(|s| texts(&s.shape, &mut seen));
-                    out.textures_delta.clear();
-                }
+                let mut screen = Screen::new(1200.0, 4000.0);
+                screen.draw(m.as_mut(), 3);
+                let seen: Vec<_> = screen.texts.iter().map(|t| t.0.as_str()).collect();
                 let seen = seen.join("\n");
                 for (name, value) in m.report() {
                     // rows without a name are joined to the one above
@@ -1873,11 +1553,11 @@ mod tests {
         for (i, text) in cases.into_iter().chain(far) {
             let mut m = tab(i);
             m.set_state(text.parse().unwrap()).unwrap();
-            use_it(m.as_mut(), &mut Screen::new([900.0, 600.0]), text);
+            use_it(m.as_mut(), &mut Screen::new(900.0, 600.0), text);
         }
         // fewer points than the last one scanned
         let mut m = UltrasoundModule::new(&StartOptions::default());
-        let mut screen = Screen::new([900.0, 600.0]);
+        let mut screen = Screen::new(900.0, 600.0);
         let slice = "view = \"imaging\"\n[imaging]\nmethod = \"x-y-slice\"\nslice_points = 81";
         m.set_state(slice.parse().unwrap()).unwrap();
         screen.draw(&mut m, 75);
@@ -1887,14 +1567,10 @@ mod tests {
     }
 
     fn ultrasound(example: usize) -> UltrasoundModule {
-        let mut m = UltrasoundModule::new(&StartOptions::default());
+        let mut m = UltrasoundModule::default();
         assert!(m.open_example(example));
         pause(&mut m);
         m
-    }
-
-    fn number(m: &dyn Module, path: &str) -> f64 {
-        get(m, path).as_float().unwrap()
     }
 
     #[test]
@@ -1924,14 +1600,14 @@ mod tests {
             let mut m = ultrasound(0);
             set(&mut m, "view", "imaging").unwrap();
             if drawn > 0 {
-                Screen::new([900.0, 600.0]).draw(&mut m, drawn);
+                Screen::new(900.0, 600.0).draw(&mut m, drawn);
             }
             let names = ["imaging.range", "imaging.scene_range"];
             let before = names.map(|n| number(&m, n));
             set(&mut m, "medium.temperature_c", 35).unwrap();
             assert_eq!(names.map(|n| number(&m, n)), before);
             let mut other = reopened(&m, "35 degrees");
-            Screen::new([900.0, 600.0]).draw(other.as_mut(), 3);
+            Screen::new(900.0, 600.0).draw(other.as_mut(), 3);
             assert_eq!(
                 names.map(|n| number(other.as_ref(), n)),
                 before,
@@ -1999,7 +1675,7 @@ mod tests {
             set(&mut m, "space.camera.distance", end.clone()).expect(&far);
             set(&mut m, "view", "3-d").unwrap();
             let before = m.state().unwrap();
-            Screen::new([900.0, 600.0]).draw(&mut m, 3);
+            Screen::new(900.0, 600.0).draw(&mut m, 3);
             assert_same(
                 &m.state().unwrap(),
                 &before,
@@ -2014,7 +1690,7 @@ mod tests {
     fn the_camera_saved_is_the_one_drawn() {
         let mut m = ultrasound(0);
         set(&mut m, "view", "3-d").unwrap();
-        let mut screen = Screen::new([900.0, 600.0]);
+        let mut screen = Screen::new(900.0, 600.0);
         screen.draw(&mut m, 2);
         for own in [false, true] {
             if own {
@@ -2076,50 +1752,12 @@ mod tests {
         reopened(&m, "paint in water");
     }
 
-    /// The console again: everything of the tab in one file, on a new tab.
-    fn reopened(m: &dyn Module, what: &str) -> Box<dyn Module> {
-        let saved = through_text(m.state().unwrap());
-        let mut other = tab_like(m);
-        let (rest, gone) = other.known(saved.clone());
-        assert_eq!((&rest, gone.len()), (&saved, 0), "{what}: {gone:?}");
-        other.set_state(rest).expect(what);
-        assert_same(&other.state().unwrap(), &saved, what);
-        other
-    }
-
-    fn assert_same(a: &Table, b: &Table, what: &str) {
-        let mut names = Vec::new();
-        leaves(a, "", &mut names);
-        leaves(b, "", &mut names);
-        let get = |t: &Table, path: &str| {
-            path.split('.')
-                .try_fold(Value::Table(t.clone()), |v, key| v.get(key).cloned())
-        };
-        for name in names {
-            let (x, y) = (get(a, &name), get(b, &name));
-            assert_eq!(x, y, "{name} after {what}");
-        }
-    }
-
-    fn pause(m: &mut dyn Module) {
-        if let Some(clock) = m.clock() {
-            clock.playing = false;
-        }
-    }
-
-    /// Ends of the range a setting may have, if it is a number.
+    /// Least and most that a number may be, and whether only whole ones; none for other settings.
     fn range_of(m: &mut dyn Module, path: &str) -> Option<(f64, f64, bool)> {
-        let mut t = m.state().unwrap();
         // gone with the setting before it
-        tree::at(&t, path)?;
-        *at(&mut t, path) = Value::Table(Table::new());
-        let e = m.set_state(t).err()?;
-        let (_, range) = e
-            .split_once("between ")
-            .filter(|_| !e.contains("list of"))?;
-        let mut words = range.split_whitespace();
-        let mut next = || words.next().and_then(|w| w.parse::<f64>().ok());
-        let (lo, _, hi) = (next()?, next(), next()?);
+        tree::at(&m.state().unwrap(), path)?;
+        let e = complaint(m, path).filter(|e| !e.contains("list of"))?;
+        let (lo, hi) = range_in(&e)?;
         Some((lo, hi, e.contains("whole")))
     }
 
@@ -2127,23 +1765,19 @@ mod tests {
     #[test]
     fn drawing_leaves_odd_numbers_alone() {
         for i in 0..TABS {
-            let mut screen = Screen::new([1360.0, 2400.0]);
+            let mut screen = Screen::new(1360.0, 2400.0);
             // folded sections too
             screen.ctx.memory_mut(|m| m.set_everything_is_visible(true));
             let mut tried: Vec<String> = Vec::new();
-            let mut numbers = 0;
             for k in 0..tab(i).examples().len() {
                 let mut m = tab(i);
                 m.open_example(k);
                 pause(m.as_mut());
-                let mut paths = Vec::new();
-                leaves(&m.state().unwrap(), "", &mut paths);
+                let base = m.state().unwrap();
                 // every mode once, on whatever example has it first
                 let mut modes = vec![None];
-                for path in &paths {
-                    let mut t = m.state().unwrap();
-                    *at(&mut t, path) = Value::Table(Table::new());
-                    let list = m.set_state(t).map_or_else(|e| allowed(&e), |()| Vec::new());
+                for path in names(&base) {
+                    let list = offered(m.as_mut(), &path);
                     for word in list.into_iter().filter(|v| v.is_str() || v.is_bool()) {
                         let name = format!("{path} = {word}");
                         if path != "clock.playing" && !tried.contains(&name) {
@@ -2152,7 +1786,6 @@ mod tests {
                         }
                     }
                 }
-                let base = m.state().unwrap();
                 for mode in modes {
                     m.set_state(base.clone()).unwrap();
                     let mut what = format!("{} example {k}", m.name());
@@ -2164,18 +1797,14 @@ mod tests {
                     }
                     // another mode may have another clock
                     pause(m.as_mut());
-                    let mut paths = Vec::new();
-                    leaves(&m.state().unwrap(), "", &mut paths);
-                    for path in paths {
+                    for path in names(&m.state().unwrap()) {
                         let Some((lo, hi, whole)) = range_of(m.as_mut(), &path) else {
                             continue;
                         };
                         let small = path.ends_with(".t") || path.ends_with("frequency");
                         let x = match (whole, lo > 0.0 && hi > 50.0 * lo) {
                             (true, _) => (0.5 * (lo + hi.min(lo + 20.0))).floor(),
-                            _ if small => at(&mut m.state().unwrap(), &path)
-                                .as_float()
-                                .map_or(lo, |x| 1.012_345_67 * x + 0.123_456),
+                            _ if small => 1.012_345_67 * number(m.as_ref(), &path) + 0.123_456,
                             (_, true) => (lo.ln() * 0.612_345 + hi.ln() * 0.387_655).exp(),
                             _ => 0.612_345 * lo + 0.387_655 * hi,
                         };
@@ -2184,9 +1813,8 @@ mod tests {
                         } else {
                             Value::Float(x)
                         };
-                        if set(m.as_mut(), &path, value).is_ok() {
-                            numbers += 1;
-                        }
+                        // some do not go together
+                        let _ = set(m.as_mut(), &path, value);
                     }
                     let before = m.state().unwrap();
                     screen.draw(m.as_mut(), 3);
@@ -2194,11 +1822,6 @@ mod tests {
                     reopened(m.as_ref(), &what);
                 }
             }
-            println!(
-                "{}: {numbers} numbers, {} modes",
-                tab(i).name(),
-                tried.len()
-            );
         }
     }
 
@@ -2213,8 +1836,7 @@ mod tests {
                 let mut m = tab(i);
                 m.open_example(k);
                 let base = m.state().unwrap();
-                let mut paths = Vec::new();
-                leaves(&base, "", &mut paths);
+                let mut paths = names(&base);
                 paths.retain(|p| !seen.contains(p));
                 seen.extend(paths.iter().cloned());
                 for path in paths {
@@ -2318,17 +1940,11 @@ mod tests {
 
     /// Set, draw, click, save and open again, at random.
     fn walk(i: usize, steps: usize, seed: u64) {
-        let mut state = seed;
-        let mut random = |n: usize| {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1);
-            (state >> 33) as usize % n
-        };
+        let mut random = dice(seed);
         let mut m = tab(i);
-        let mut screen = Screen::new([1100.0, 1500.0]);
-        let mut pool: Vec<(String, Vec<Value>)> = Vec::new();
-        let (mut done, mut refused, mut clicks) = (0, 0, 0);
+        let mut screen = Screen::new(1100.0, 1500.0);
+        let mut pool = HashMap::new();
+        let (mut done, mut refused) = (0, 0);
         let mut trail = vec![format!("{} from seed {seed}", m.name())];
         for step in 0..steps {
             if step % 40 == 0 {
@@ -2344,29 +1960,23 @@ mod tests {
                 let to = spot + vec2(random(90) as f32 - 45.0, 0.0);
                 screen.drag(m.as_mut(), spot, to);
                 trail.push(format!("dragged from {spot:?} to {to:?}"));
-                clicks += 1;
             } else {
-                let mut t = m.state().unwrap();
-                let mut paths = Vec::new();
-                leaves(&t, "", &mut paths);
+                let mut paths = names(&m.state().unwrap());
                 let path = paths.swap_remove(random(paths.len()));
-                if !pool.iter().any(|p| p.0 == path) {
-                    let mut t = t.clone();
-                    *at(&mut t, &path) = Value::Table(Table::new());
-                    let mut list = m.set_state(t).map_or_else(|e| allowed(&e), |()| Vec::new());
+                let list = pool.entry(path.clone()).or_insert_with(|| {
+                    let mut list = offered(m.as_mut(), &path);
                     if let Some((lo, hi, false)) = range_of(m.as_mut(), &path) {
                         list.push(Value::Float(0.731_234_5 * lo + 0.268_765_5 * hi));
                     }
-                    pool.push((path.clone(), list));
-                }
-                let list = &pool.iter().find(|p| p.0 == path).unwrap().1;
+                    list
+                });
                 if list.is_empty() || path == "clock.playing" {
                     continue;
                 }
                 let value = list[random(list.len())].clone();
                 let what = format!("{path} = {value}");
-                *at(&mut t, &path) = value;
-                if m.change(t).is_err() {
+                if let Err(e) = set(m.as_mut(), &path, value) {
+                    assert!(e.contains(m.name()), "{what}: {e}");
                     refused += 1;
                     continue;
                 }
@@ -2380,25 +1990,24 @@ mod tests {
             screen.draw(m.as_mut(), 1 + random(2));
             assert_same(&m.state().unwrap(), &before, &format!("{what}\n  drawn"));
             if step % 3 == 0 {
-                Screen::new(screen.size).draw(early.as_mut(), 2);
-                assert_same(
-                    &early.state().unwrap(),
-                    &before,
-                    &format!("{what}\n  opened, drawn"),
-                );
+                Screen::new(1100.0, 1500.0).draw(early.as_mut(), 2);
+                let now = early.state().unwrap();
+                assert_same(&now, &before, &format!("{what}\n  opened, drawn"));
+                // and with the time running
+                if let Some(clock) = m.clock() {
+                    clock.playing = true;
+                }
+                use_it(m.as_mut(), &mut screen, &what);
             }
         }
-        println!(
-            "{}: seed {seed}, {done} set, {refused} refused, {clicks} drags",
-            m.name()
-        );
+        assert!(done > 4 * refused, "{}: {done}, {refused}", m.name());
     }
 
     /// `WALK=2000 SEED=5` for longer ones.
     #[test]
     fn a_long_walk_loses_nothing() {
         let number = |name: &str| std::env::var(name).ok().and_then(|n| n.parse().ok());
-        let steps = number("WALK").unwrap_or(120);
+        let steps = number("WALK").unwrap_or(300);
         let only = number("TAB").map(|n| n as usize);
         for i in (0..TABS).filter(|i| only.is_none_or(|o| o == *i)) {
             walk(i, steps as usize, number("SEED").unwrap_or(1));
@@ -2411,45 +2020,40 @@ mod tests {
         let count = |s: &mut Screen, m: &mut dyn Module| {
             s.draw(m, 3);
             let mut root = None;
-            s.ctx
-                .run_ui(RawInput::default(), |ui| root = Some(ui.scope_id()))
-                .drop_without_applying_deltas();
+            s.frame(Vec::new(), |ui| root = Some(ui.scope_id()));
             s.draw(m, 1);
-            let root = root.unwrap();
             // where egui has the handle of a panel
             let edge = |part: &str| {
-                root.with(egui::Id::unique((m.name(), part)))
+                root.unwrap()
+                    .with(egui::Id::unique((m.name(), part)))
                     .with("__resize")
             };
             let open = ["left", "right"].map(|part| s.ctx.read_response(edge(part)));
             open.iter().flatten().count()
         };
-        for i in [1, 2, 3, 5] {
+        // tabs that have a clock
+        for i in 1..TABS {
             let mut m = tab(i);
-            let mut screen = Screen::new([1360.0, 800.0]);
-            assert_eq!(count(&mut screen, m.as_mut()), 2, "{}: wide", m.name());
-            screen.size = [900.0, 800.0];
-            assert_eq!(
-                count(&mut screen, m.as_mut()),
-                2,
-                "{}: made smaller",
-                m.name()
-            );
-            set(m.as_mut(), "clock.speed", 0.5).unwrap();
-            assert_eq!(count(&mut screen, m.as_mut()), 2, "{}: set", m.name());
-            set(m.as_mut(), "controls_panel", false).unwrap();
-            assert_eq!(
-                count(&mut screen, m.as_mut()),
-                1,
-                "{}: one closed",
-                m.name()
-            );
-            set(m.as_mut(), "controls_panel", "auto").unwrap();
-            assert_eq!(count(&mut screen, m.as_mut()), 2, "{}: as before", m.name());
+            let mut screen = Screen::new(1360.0, 800.0);
+            let mut open = |width: f32, m: &mut dyn Module| {
+                screen.size.x = width;
+                count(&mut screen, m)
+            };
+            assert_eq!(open(1360.0, m.as_mut()), 2, "{}: wide", m.name());
+            assert_eq!(open(900.0, m.as_mut()), 2, "{}: made smaller", m.name());
+            for (setting, value, panels) in [
+                ("clock.speed", Value::Float(0.5), 2),
+                ("controls_panel", false.into(), 1),
+                ("controls_panel", "auto".into(), 2),
+            ] {
+                set(m.as_mut(), setting, value).unwrap();
+                let what = format!("{}: {setting}", m.name());
+                assert_eq!(open(900.0, m.as_mut()), panels, "{what}");
+            }
 
             // a narrow one starts without, and closing the other opens none
             let mut m = tab(i);
-            let mut screen = Screen::new([900.0, 800.0]);
+            let mut screen = Screen::new(900.0, 800.0);
             assert_eq!(count(&mut screen, m.as_mut()), 1, "{}: narrow", m.name());
             set(m.as_mut(), "controls_panel", false).unwrap();
             assert_eq!(count(&mut screen, m.as_mut()), 0, "{}: none", m.name());

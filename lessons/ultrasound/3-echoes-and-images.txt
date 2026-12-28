@@ -1,0 +1,68 @@
+# Echoes: from time to image
+# About: You can say what makes an echo image sharp: a short burst in depth, a long row from side to side.
+new
+tab ultrasound
+set array.layout line
+set array.elements 1
+set array.diameter 10mm
+set drive.law focus
+set drive.target [0, 0, 0.15]
+set view time-domain
+set time.signal burst
+set time.cycles 4
+set time.obstacle cylinder
+set time.shot_spacing_trips 2
+
+## A burst on its way
+# The view Time domain, chosen at the top, follows a burst of 4 cycles. The picture is turned: the transducer is the bar at the left edge, and the sound runs to the right. The grey disc is a hard rod, seen from its end, 15 cm away.
+# Watch the burst reach the rod and the echo come back. Pause and speed, at the top, hold it or slow it down.
+# Point: Time domain
+
+## Time is distance
+# The strip below the map is what the transducer hears. The echo of the rod arrives after 873 µs. The sound went there and back, so the distance is r = c · t / 2 = 150 mm. The strip has this distance as its scale.
+# The orange line shows how well the sound fits the burst; it peaks where an echo begins, and a mark names that place. In the grey part the transducer hears only itself.
+# Point: Strongest echo
+play
+
+## Your turn: tell two rods apart
+# Two rods now, one 45 mm further away than the other, and the burst is 20 cycles long. Wait for the echoes: in the strip they run into each other.
+# A burst of N cycles takes up N · λ / 2 of distance, here 86 mm. In the group Time domain, drag cycles down until that is less than 45 mm. A new shot starts, and two echoes come back. A third, weak one went from rod to rod.
+# Point: cycles
+set drive.target [0, 0, 0.2]
+set time.obstacle "two rods"
+set time.cycles 20
+play
+# Goal: ultrasound.time.cycles 1.5..10
+# Answer: set ultrasound.time.cycles 5
+
+## From echoes to a picture
+# One transducer hears how far away something is, but not in which direction. A row of 16 does: it steers its beam along one line after the other and draws every echo at its place. This is the view Imaging.
+# Two small points lie half a metre away, 52 mm apart, marked with rings. The image shows only one spot.
+# Point: Imaging
+set array.elements 16
+set array.pitch 4.2mm
+set array.diameter 2.6mm
+set view imaging
+set imaging.method sector
+set imaging.scene custom
+set imaging.points [[-0.026, 0.5, 0, 0], [0.026, 0.5, 0, 1]]
+set imaging.range 0.7
+set imaging.half_angle_deg 30
+set imaging.send_focus 0.5
+
+## The beam draws the spot
+# At the distance R a row of length D has a beam about λ · R / D wide, here 8.6 mm · 500 / 67 = 64 mm. Both points are in it at the same time, so they melt into one spot.
+# In depth the spot is 11 cm long. That comes from the burst: common 40 kHz parts pass only a narrow band of frequencies, so they swing for a long time.
+# Point: estimate λR/D
+
+## Your turn: two points, two spots
+# A longer row has a narrower beam. In the group Array, drag elements up until the two points stand apart. The image is drawn line by line, so it takes a few seconds to follow.
+# More elements help here because the row gets longer. The spacing between them stays 4.2 mm.
+# Point: elements
+set array.elements 16
+# Goal: ultrasound.array.elements 26..64
+# Answer: set ultrasound.array.elements 32
+
+## What you have learnt
+# Time gives the depth, and a short burst keeps two depths apart: N · λ / 2. From side to side the beam decides, λ · R / D, so a longer row or a shorter wave makes the image sharper.
+# `demo range-pair` shows the first rule in tissue at 3 MHz, `demo two-points-merge` the second one with the 16 microphones of a real board.

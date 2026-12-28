@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use super::bounds::Bounds;
 use super::stage::{Sheet, Stage};
-use super::sum::{len, Adaptive, Detail, Kernel, C, P};
+use super::sum::{len, power, Adaptive, Detail, Kernel, C, P};
 
 /// What the slices show.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -31,22 +31,18 @@ const OVER: f32 = 1.25;
 const FINE: f32 = 4.6;
 
 /// In-plane axes of a normal.
-pub fn spans(normal: usize) -> (usize, usize) {
-    match normal {
-        0 => (1, 2),
-        1 => (0, 2),
-        _ => (0, 1),
-    }
+fn spans(normal: usize) -> (usize, usize) {
+    [(1, 2), (0, 2), (0, 1)][normal]
 }
 
 /// One plane's sample grid.
-#[derive(Clone, Copy, Debug)]
-pub struct Plane {
-    pub normal: usize,
+#[derive(Clone, Copy)]
+pub(super) struct Plane {
+    normal: usize,
     at: f32,
     lo: [f32; 2],
     hi: [f32; 2],
-    pub n: [usize; 2],
+    n: [usize; 2],
     /// First point in the shared list.
     start: usize,
 }
@@ -66,7 +62,7 @@ impl Plane {
     }
 }
 
-pub type Planes = [Option<Plane>; 3];
+pub(super) type Planes = [Option<Plane>; 3];
 
 /// Planes through the target.
 ///
@@ -90,12 +86,17 @@ fn planes(b: &Bounds, on: [bool; 3], floor: f64) -> Planes {
 }
 
 /// Sample points for a level of detail.
-pub fn layout(b: &Bounds, on: [bool; 3], floor: f64, els: usize, d: Detail) -> (Planes, Vec<P>) {
-    let n = els.max(1);
+pub(super) fn layout(
+    b: &Bounds,
+    on: [bool; 3],
+    floor: f64,
+    els: usize,
+    d: Detail,
+) -> (Planes, Vec<P>) {
     let total = match d {
-        Detail::Moving => (320_000 / n).clamp(3500, 9000),
-        Detail::Live => (850_000 / n).clamp(7500, 21_000),
-        Detail::Still => (6_000_000 / n).clamp(27_000, 90_000),
+        Detail::Moving => (320_000 / els).clamp(3500, 9000),
+        Detail::Live => (850_000 / els).clamp(7500, 21_000),
+        Detail::Still => (6_000_000 / els).clamp(27_000, 90_000),
     } as f32;
     let mut set = planes(b, on, floor);
     // envelopes vary slowest along z
@@ -138,15 +139,15 @@ struct Shown {
 }
 
 /// Looks that change the colours.
-#[derive(Clone, Copy, Debug)]
-pub struct Tone {
+#[derive(Clone, Copy)]
+pub(super) struct Tone {
     pub quantity: Quantity,
     pub opacity: f32,
     pub range_db: f32,
 }
 
 #[derive(Default)]
-pub struct Slices {
+pub(super) struct Slices {
     pub data: Adaptive<Planes>,
     sheen: [Sheen; 3],
     /// Levels below peak, dB, per point.
@@ -154,7 +155,7 @@ pub struct Slices {
     lut: Vec<Color32>,
     look: u64,
     version: u64,
-    geo: Option<(u64, bool, u32)>,
+    geo: Option<(u64, u32)>,
     painted: Option<Shown>,
     /// Peak that means full scale.
     peak: f32,
@@ -186,8 +187,8 @@ impl Slices {
     /// Pixel grids and carriers for a geometry.
     ///
     /// `detail`: pixels per usual pixel.
-    fn fit(&mut self, geo: u64, wave: f32, quick: bool, detail: f32) {
-        let key = Some((geo, quick, detail.to_bits()));
+    fn fit(&mut self, geo: u64, wave: f32, detail: f32) {
+        let key = Some((geo, detail.to_bits()));
         if self.geo == key {
             return;
         }
@@ -196,7 +197,6 @@ impl Slices {
         let Some((set, _)) = self.data.shown() else {
             return;
         };
-        // same verdict for quick and fine maps
         let most_px = 352.0 * detail;
         self.px_per_wave = f32::INFINITY;
         for (p, s) in set.iter().zip(&mut self.sheen) {
@@ -206,11 +206,7 @@ impl Slices {
             let size = p.size();
             let long = size[0].max(size[1]);
             self.px_per_wave = self.px_per_wave.min(most_px / long * wave);
-            let most = if quick {
-                (FINE * long / wave).clamp(224.0, most_px)
-            } else {
-                most_px
-            };
+            let most = (FINE * long / wave).clamp(224.0, most_px);
             let per_m = (10.0 * detail / wave).clamp(192.0 / long, most / long);
             s.size = size.map(|x| ((x * per_m) as usize).max(24));
             let [w, h] = s.size;
@@ -254,7 +250,7 @@ impl Slices {
         self.rested = false;
     }
 
-    /// Once nothing changes: finer maps, computed aside. True while they are on their way.
+    /// Once nothing changes: finer maps, computed aside.
     ///
     /// `key`: number of the array and its drive; `cam`: the view, viewport set.
     #[allow(clippy::too_many_arguments)]
@@ -267,9 +263,9 @@ impl Slices {
         wave: f64,
         cam: &Camera,
         tone: &Tone,
-    ) -> bool {
+    ) {
         let Some((set, _)) = self.data.shown().filter(|_| self.data.at_rest()) else {
-            return true;
+            return;
         };
         self.resting = true;
         let q = self.shown_quantity(tone);
@@ -324,10 +320,9 @@ impl Slices {
             busy |= c.busy || c.old || c.tiles == 0;
         }
         self.rested |= !busy;
-        busy
     }
 
-    /// Samples taken for what is on show, and whether finer ones are to come.
+    /// Samples taken for what is on show, and whether they are the finest.
     pub fn samples(&self) -> Option<(usize, bool)> {
         if self.rested {
             return Some((self.still.iter().map(|t| t.counts().points).sum(), true));
@@ -337,18 +332,8 @@ impl Slices {
     }
 
     /// Bring the textures up to date.
-    #[allow(clippy::too_many_arguments)]
-    pub fn paint(
-        &mut self,
-        ui: &Ui,
-        geo: u64,
-        wave: f32,
-        quick: bool,
-        tone: &Tone,
-        turns: f64,
-        pal: &Palette,
-    ) {
-        self.fit(geo, wave, quick, pal.look.detail);
+    pub fn paint(&mut self, ui: &Ui, geo: u64, wave: f32, tone: &Tone, turns: f64, pal: &Palette) {
+        self.fit(geo, wave, pal.look.detail);
         self.colours(tone, pal);
         let q = self.shown_quantity(tone);
         if self.rested {
@@ -369,7 +354,7 @@ impl Slices {
             return;
         }
         let phase = if q == Quantity::Wave {
-            (turns.rem_euclid(1.0)) as f32 * TAU
+            turns.rem_euclid(1.0) as f32 * TAU
         } else {
             tone.range_db
         };
@@ -387,10 +372,12 @@ impl Slices {
         if q == Quantity::Level {
             let k = 1.0 / (self.peak * self.peak);
             self.db.clear();
-            self.db.extend(field.val.iter().map(|v| {
-                let m = (v[0] * v[0] + v[1] * v[1]) * k;
-                10.0 * m.max(1e-12).log10()
-            }));
+            self.db.extend(
+                field
+                    .val
+                    .iter()
+                    .map(|v| 10.0 * (power(*v) * k).max(1e-12).log10()),
+            );
         }
         let (sin, cos) = phase.sin_cos();
         let spin = [cos / self.peak, sin / self.peak];
@@ -418,10 +405,7 @@ impl Slices {
 
     /// Meshes for the stage, by normal.
     pub fn sheets(&self, stage: &Stage, b: &Bounds) -> [Sheet; 3] {
-        let empty = || Sheet {
-            parts: [None, None, None, None],
-        };
-        let mut out = [empty(), empty(), empty()];
+        let mut out: [Sheet; 3] = Default::default();
         let Some((set, _)) = self.data.shown() else {
             return out;
         };
@@ -437,7 +421,7 @@ impl Slices {
             let (a, c) = spans(p.normal);
             let split = [a, c].map(|i| b.cut[i] as f32);
             let size = p.size();
-            for (part, slot) in out[p.normal].parts.iter_mut().enumerate() {
+            for (part, slot) in out[p.normal].iter_mut().enumerate() {
                 // each side of the crossing line
                 let range = |i: usize| {
                     let mid = split[i].clamp(p.lo[i], p.hi[i]);
@@ -458,14 +442,14 @@ impl Slices {
                     let u = (ru.0 + (ru.1 - ru.0) * u - p.lo[0]) / size[0];
                     let v = (rv.0 + (rv.1 - rv.0) * v - p.lo[1]) / size[1];
                     let uv = still.map_or([u, v], |t| t.texture_place(u, v));
-                    (b.world(p.point(u, v).map(|x| x as f64)), uv)
+                    (b.place(p.point(u, v)), uv)
                 });
             }
         }
         out
     }
 
-    /// Thin borders and crossing lines.
+    /// Thin borders of the planes.
     pub fn outline(&self, stage: &mut Stage, b: &Bounds, pal: &Palette) {
         let Some((set, _)) = self.data.shown() else {
             return;
@@ -473,7 +457,7 @@ impl Slices {
         let c = Palette::fade(pal.weak, if pal.dark { 0.35 } else { 0.5 });
         for p in set.iter().flatten() {
             let w = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
-                .map(|(u, v)| b.world(p.point(u, v).map(|x| x as f64)));
+                .map(|(u, v)| b.place(p.point(u, v)));
             for i in 0..4 {
                 stage.line(w[i], w[(i + 1) % 4], 1.0, c);
             }
@@ -519,13 +503,13 @@ impl Slices {
 
     /// Side lengths of the pixel maps.
     pub fn pixels(&self) -> Option<[usize; 2]> {
-        let still = self.still.iter().map(Tiles::texture_size);
-        let quick = self.sheen.iter().map(|s| s.size);
-        still
-            .filter(|_| self.rested)
-            .chain(quick.filter(|_| !self.rested))
-            .max_by_key(|s| s[0] * s[1])
-            .filter(|s| s[0] > 0)
+        let sizes = if self.rested {
+            self.still.each_ref().map(Tiles::texture_size)
+        } else {
+            self.sheen.each_ref().map(|s| s.size)
+        };
+        let largest = sizes.into_iter().max_by_key(|s| s[0] * s[1]);
+        largest.filter(|s| s[0] > 0)
     }
 }
 
@@ -550,7 +534,7 @@ fn level(t: f32, opacity: f32, pal: &Palette) -> Color32 {
 }
 
 /// Premultiplied; glows a little when dark.
-pub fn ink(c: Color32, a: f32, dark: bool) -> Color32 {
+pub(super) fn ink(c: Color32, a: f32, dark: bool) -> Color32 {
     let a = a.clamp(0.0, 1.0);
     let f = |x: u8| (x as f32 * a).round() as u8;
     let cover = if dark { 0.8 * a } else { a };
@@ -616,7 +600,6 @@ fn level_image(p: &Plane, db: &[f32], s: &Sheen, range: f32, lut: &[Color32]) ->
 
 #[cfg(test)]
 mod tests {
-    use super::super::sum::Kernel;
     use super::*;
     use crate::setup::Config;
     use sonic_core::{Beam, Law};
@@ -645,7 +628,7 @@ mod tests {
         }
         let peak = beam.pressure([0.018, 0.005, 0.1]).norm();
         s.touch(peak as f32);
-        s.fit(1, wave as f32, false, 1.0);
+        s.fit(1, wave as f32, 1.0);
         // identity map: value is the index
         let ramp: Vec<Color32> = (0..LUT)
             .map(|i| Color32::from_rgba_premultiplied((i >> 8) as u8, i as u8, 0, 0))
@@ -716,7 +699,7 @@ mod tests {
             };
             let out = ctx.run_ui(input, |ui| {
                 s.rest(ui, key, k, &b, wave, &cam, &tone);
-                s.paint(ui, 1, wave as f32, true, &tone, 0.0, &pal);
+                s.paint(ui, 1, wave as f32, &tone, 0.0, &pal);
             });
             out.drop_without_applying_deltas();
         };

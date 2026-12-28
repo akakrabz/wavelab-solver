@@ -3,13 +3,14 @@
 use egui::{pos2, vec2, Align2, FontId, Rect, Sense, Stroke, StrokeKind, Ui};
 use lab_ui::plot::{tick_label, Legend};
 use lab_ui::{fmt, Palette, Plot};
-use mic_array::{figure, Knows, Plan, Run as Done, Spread, Spreading, Steps, Table, Vary};
+use mic_array::{figure, Knows, Plan, Run as Done, Spread, Steps, Table, Vary};
 use sound_solver::{Options, Stop};
 use std::sync::{Arc, Mutex, Weak};
 
 use crate::array_view::Way;
 use crate::lab::seconds;
 use crate::pattern_view::aged;
+use crate::settings::{FREQUENCY, PLACE, SCALE, TEMPERATURE};
 use crate::setup::{Fineness, Inputs, Setup, Whence};
 use crate::work::{Job, Run, LIBS};
 
@@ -135,12 +136,12 @@ pub fn unit(name: &str) -> (&'static str, &'static str, f64) {
 /// Range of such a size.
 pub fn span(name: &str) -> std::ops::RangeInclusive<f64> {
     match unit(name).0 {
-        "Hz" => 100.0..=250e3,
-        "°C" => -40.0..=85.0,
+        "Hz" => FREQUENCY,
+        "°C" => TEMPERATURE,
         "dB" => -40.0..=40.0,
         "degrees" => -180.0..=180.0,
-        "" => 1e-6..=1e3,
-        _ => -0.5..=0.5,
+        "" => SCALE,
+        _ => PLACE,
     }
 }
 
@@ -204,9 +205,7 @@ impl Study {
             let (what, k) = known(&c.name);
             Spread {
                 what,
-                kind: Spreading::Normal,
                 size: c.spread * k,
-                together: false,
             }
         };
         if self.random {
@@ -278,7 +277,7 @@ impl Run for Going {
 
 /// What came out, in a few lines.
 fn summary(t: &Table, of: Figure, from: Whence) -> String {
-    let Some(s) = t.summary(of.column(), None) else {
+    let Some(s) = t.summary(of.column()) else {
         let why = t.runs.iter().find_map(|r| r.figures.as_ref().err());
         let why = why.map_or("nothing ran".into(), Clone::clone);
         return format!("No run gave a result: {why}");
@@ -302,11 +301,15 @@ fn summary(t: &Table, of: Figure, from: Whence) -> String {
         .first()
         .filter(|d| d.strength() > s.chance && t.inputs.len() > 1);
     let mover = mover.map(|d| format!(" Strongest cause: {}.", t.inputs[d.input].name));
-    let mut range = range;
-    if let Some(c) = range.get_mut(0..1) {
+    format!("{head} {}{}", capital(range), mover.unwrap_or_default())
+}
+
+/// With a capital at the start.
+fn capital(mut text: String) -> String {
+    if let Some(c) = text.get_mut(0..1) {
         c.make_ascii_uppercase();
     }
-    format!("{head} {range}{}", mover.unwrap_or_default())
+    text
 }
 
 /// The last study, for a picture of the tab that is made elsewhere in this program.
@@ -441,18 +444,14 @@ impl StudyView {
             return out;
         };
         for (f, _) in Figure::WORDS {
-            if let Some(s) = t.summary(f.column(), None) {
-                let mut name = f.title().to_owned();
-                if let Some(c) = name.get_mut(0..1) {
-                    c.make_ascii_uppercase();
-                }
+            if let Some(s) = t.summary(f.column()) {
                 let text = format!(
                     "{} ({} to {})",
                     f.say(s.middle),
                     f.say(s.least),
                     f.say(s.most)
                 );
-                out.push((name, text));
+                out.push((capital(f.title().to_owned()), text));
             }
         }
         out
@@ -805,7 +804,7 @@ fn causes(ui: &Ui, of: Figure, g: &Going, rect: Rect, fresh: bool) {
         p.text(at + vec2(0.0, 24.0), Align2::LEFT_TOP, text, font, pal.weak);
         return;
     };
-    let Some(s) = t.summary(of.column(), None) else {
+    let Some(s) = t.summary(of.column()) else {
         return;
     };
     let names = 110.0f32.min(0.4 * rect.width());

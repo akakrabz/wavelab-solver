@@ -1,16 +1,10 @@
 //! Ready-made antennas and arrays.
 
+use lab_ui::Preset;
 use rf_core::{ArrayAxis, Taper};
 
 use crate::jpole::JSize;
 use crate::state::{AntennaState, ElementKind, View};
-
-/// A scenario to load in one click.
-pub struct Preset {
-    pub title: &'static str,
-    pub about: &'static str,
-    pub apply: fn(&mut AntennaState),
-}
 
 /// The same antenna and layers whatever was open.
 ///
@@ -31,96 +25,81 @@ fn start(st: &mut AntennaState) {
 }
 
 /// One element at the origin.
-fn single(st: &mut AntennaState, kind: ElementKind, len_wl: f64) {
+fn single(st: &mut AntennaState, kind: ElementKind) {
     start(st);
     st.kind = kind;
-    if kind == ElementKind::Dipole {
-        st.len_wl = len_wl;
-    }
-    aim(st);
 }
 
-/// Steer read-out: the lobe nearest broadside.
-fn aim(st: &mut AntennaState) {
-    st.steer_deg = 90.0;
-    st.sync_steer();
-}
-
-/// A J-pole for `freq_hz`, tuned with this tap.
-fn j_pole(st: &mut AntennaState, freq_hz: f64, size: JSize) {
-    single(st, ElementKind::JPole, 0.0);
-    st.freq_hz = freq_hz;
+/// A J-pole for 146 MHz.
+fn j_pole(st: &mut AntennaState, size: JSize) {
+    single(st, ElementKind::JPole);
+    st.freq_hz = 146e6;
     st.j = size;
     st.view = View::Match;
 }
 
+/// 3/8 inch rods, tuned with this tap.
+const RODS: JSize = JSize {
+    diameter: 9.5e-3,
+    spacing: 30e-3,
+    velocity_factor: 1.0,
+    radiator_wl: 0.4739,
+    section_wl: 0.2516,
+    tap_wl: 0.0189,
+    feeder: 50.0,
+};
+
 /// Elements side by side along x.
 fn row(st: &mut AntennaState, kind: ElementKind, n: usize, spacing_wl: f64, phase_deg: f64) {
-    single(st, kind, 0.5);
+    single(st, kind);
     st.n = n;
     st.spacing_wl = spacing_wl;
     st.phase_deg = phase_deg;
-    aim(st);
+    // the lobe nearest broadside
+    st.sync_steer();
 }
 
-pub const PRESETS: &[Preset] = &[
+pub const PRESETS: &[Preset<AntennaState>] = &[
     Preset {
         title: "Hertzian dipole",
         about: "Short dipole: sin θ doughnut, D = 1.5 (1.76 dBi), HPBW 90°.",
-        apply: |s| single(s, ElementKind::Hertzian, 0.0),
+        apply: |s| single(s, ElementKind::Hertzian),
     },
     Preset {
         title: "Half-wave dipole",
         about: "D = 1.64 (2.15 dBi), HPBW 78°, R ≈ 73 Ω: barely sharper than the short dipole.",
-        apply: |s| single(s, ElementKind::Dipole, 0.5),
+        apply: |s| single(s, ElementKind::Dipole),
     },
     Preset {
         title: "Full-wave dipole",
         about: "D = 2.41, HPBW 48°; the feed sits at a current null, so R at the feed blows up.",
-        apply: |s| single(s, ElementKind::Dipole, 1.0),
+        apply: |s| {
+            single(s, ElementKind::Dipole);
+            s.len_wl = 1.0;
+        },
     },
     Preset {
         title: "1.5 λ dipole (multi-lobe)",
         about:
             "Opposing current sections: the main lobes tilt to 42.6° and a lobe appears broadside.",
-        apply: |s| single(s, ElementKind::Dipole, 1.5),
+        apply: |s| {
+            single(s, ElementKind::Dipole);
+            s.len_wl = 1.5;
+        },
     },
     Preset {
         title: "J-pole for 2 m (146 MHz)",
         about: "3/8 inch rods: the 2.8 kΩ at the end of the half-wave wire come down to 50 Ω \
                 at a tap 3.9 cm over the short.",
-        apply: |s| {
-            j_pole(
-                s,
-                146e6,
-                JSize {
-                    diameter: 9.5e-3,
-                    spacing: 30e-3,
-                    radiator_wl: 0.4739,
-                    section_wl: 0.2516,
-                    tap_wl: 0.0189,
-                    ..JSize::default()
-                },
-            )
-        },
+        apply: |s| j_pole(s, RODS),
     },
     Preset {
         title: "J-pole, tap too high",
         about: "The same rods with the tap at 8 cm: R grows as sin² of the height, so the feeder \
                 sees 150 Ω. Drag the tap down.",
         apply: |s| {
-            j_pole(
-                s,
-                146e6,
-                JSize {
-                    diameter: 9.5e-3,
-                    spacing: 30e-3,
-                    radiator_wl: 0.4739,
-                    section_wl: 0.2516,
-                    tap_wl: 0.039,
-                    ..JSize::default()
-                },
-            )
+            let tap_wl = 0.039;
+            j_pole(s, JSize { tap_wl, ..RODS });
         },
     },
     Preset {
@@ -128,18 +107,15 @@ pub const PRESETS: &[Preset] = &[
         about: "Thick copper tube: a lower end impedance, a shorter radiator and a wider band \
                 than with rods.",
         apply: |s| {
-            j_pole(
-                s,
-                146e6,
-                JSize {
-                    diameter: 28e-3,
-                    spacing: 60e-3,
-                    radiator_wl: 0.4648,
-                    section_wl: 0.2475,
-                    tap_wl: 0.0194,
-                    ..JSize::default()
-                },
-            )
+            let tube = JSize {
+                diameter: 28e-3,
+                spacing: 60e-3,
+                radiator_wl: 0.4648,
+                section_wl: 0.2475,
+                tap_wl: 0.0194,
+                ..RODS
+            };
+            j_pole(s, tube);
         },
     },
     Preset {
@@ -213,7 +189,6 @@ mod tests {
             let s = st.solved();
             assert!(s.rad.peak > 0.0, "{}", p.title);
             assert!(s.rad.directivity() >= 1.0 - 1e-9, "{}", p.title);
-            assert!(!p.about.is_empty());
         }
     }
 

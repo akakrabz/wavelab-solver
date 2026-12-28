@@ -1,5 +1,6 @@
 # Big against the wave, narrow in beam
-# See: one 10 mm transducer at 150 kHz, 4.4 λ wide. The first silent direction is at sin θ = 1.22 λ/D, 16°, and the ring beside it is 17.6 dB down: the same rings as round a star in a telescope.
+# See: One 10 mm transducer at 150 kHz. In the pattern, bottom left, the beam is 19° wide. The first silent direction is at 16°, and the ring beside it, at 22°, is 17.6 dB down.
+# Why: To the side, the sound from the near edge of the disc has a shorter path than the sound from the far edge. For a disc of width D all parts cancel first at sin θ = 1.22 · λ / D. Here λ is 2.3 mm, so sin θ = 0.28 and θ = 16°. The more wavelengths a source is wide, here 4.4, the narrower is its beam. The same formula gives the beam of a dish antenna and the dark ring round a star in a telescope.
 # Try: `set ultrasound.array.frequency 40kHz`: only 1.2 λ wide, it has no silent direction and is 75° wide.
 # Picture: 1200x800 dark 1.2
 new

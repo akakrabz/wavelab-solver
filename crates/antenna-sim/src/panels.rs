@@ -2,9 +2,9 @@
 
 use std::ops::RangeInclusive;
 
-use egui::{RichText, SliderClamping, Ui};
+use egui::{RichText, Ui};
 use lab_ui::knobs::Slider;
-use lab_ui::widgets::{joined, si_slider, table};
+use lab_ui::widgets::{joined, line, si_slider, table};
 use lab_ui::{fmt, NumberBox, Palette, Reads};
 use rf_core::{
     hertzian_resistance, spacing_limit, ArrayAxis, CutReport, Direction, Element, Symmetry, Taper,
@@ -12,7 +12,7 @@ use rf_core::{
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use crate::cuts::{angle_text, deg, direction_text, flat};
-use crate::jpole::{DIAMETER, FEEDER, RADIATOR_WL, SECTION_WL, SPACING, TAP_WL, VELOCITY};
+use crate::jpole::{self, DIAMETER, FEEDER, RADIATOR_WL, SECTION_WL, SPACING, TAP_WL, VELOCITY};
 use crate::state::{db_text, AntennaState, ElementKind, Plane, Scale, Solved, View, Which};
 
 /// Dipole length, wavelengths.
@@ -26,14 +26,6 @@ pub(crate) const PHASE_DEG: RangeInclusive<f64> = -180.0..=180.0;
 pub(crate) const STEER_DEG: RangeInclusive<f64> = 0.0..=180.0;
 pub(crate) const FLOOR_DB: RangeInclusive<f64> = -60.0..=-10.0;
 pub(crate) const CUT_DEG: RangeInclusive<f64> = 0.0..=180.0;
-
-/// Slider that leaves its value alone.
-///
-/// egui's default rounds it on every draw,
-/// which would move a steered beam.
-fn slider<T: egui::emath::Numeric>(v: &mut T, range: RangeInclusive<T>) -> Slider<'_> {
-    Slider::new(v, range).clamping(SliderClamping::Edits)
-}
 
 /// View buttons for the top bar.
 pub fn mode(ui: &mut Ui, st: &mut AntennaState) {
@@ -65,21 +57,16 @@ pub fn element(ui: &mut Ui, st: &mut AntennaState) {
     let wl = st.wavelength();
     match st.kind {
         ElementKind::Dipole => {
-            ui.horizontal(|ui| {
-                ui.label("L");
-                ui.add(
-                    slider(&mut st.len_wl, LENGTH_WL)
-                        .suffix(" λ")
-                        .reads(Reads::new("λ", LENGTH_WL).fixed(2)),
-                );
-            });
+            line(ui, "L", &mut st.len_wl, LENGTH_WL, "λ", 2)
+                .response
+                .on_hover_text("Length of the dipole from end to end");
             ui.label(RichText::new(format!("= {}", fmt::metres(st.len_wl * wl))).weak());
         }
         ElementKind::Hertzian => {
             ui.horizontal(|ui| {
                 ui.label("ℓ");
                 ui.add(
-                    slider(&mut st.short_wl, SHORT_WL)
+                    Slider::new(&mut st.short_wl, SHORT_WL)
                         .logarithmic(true)
                         .suffix(" λ")
                         .reads(Reads::new("λ", SHORT_WL).fixed(3)),
@@ -99,9 +86,9 @@ pub fn element(ui: &mut Ui, st: &mut AntennaState) {
     })
     .response
     .on_hover_text(if st.kind == ElementKind::JPole {
-        "The lengths keep their part of λ; the wires keep their thickness"
+        "Frequency: the lengths keep their part of λ, the wires keep their thickness"
     } else {
-        "Only sets λ and the sizes in metres"
+        "Frequency: only sets λ and the sizes in metres"
     });
     ui.label(RichText::new(format!("λ = {}", fmt::metres(wl))).weak());
 }
@@ -111,37 +98,16 @@ fn j_pole(ui: &mut Ui, st: &mut AntennaState) {
     let f = st.freq_hz;
     let j = &mut st.j;
     let before = *j;
-    let part = |ui: &mut Ui, name: &str, v: &mut f64, range: RangeInclusive<f64>, tip: &str| {
-        ui.horizontal(|ui| {
-            ui.label(name);
-            let how = Reads::new("λ", range.clone()).fixed(4);
-            ui.add(slider(v, range).suffix(" λ").reads(how));
-        })
+    line(ui, "radiator", &mut j.radiator_wl, RADIATOR_WL, "λ", 4)
         .response
-        .on_hover_text(tip);
-    };
-    part(
-        ui,
-        "radiator",
-        &mut j.radiator_wl,
-        RADIATOR_WL,
-        "Wire above the section; resonant a little under λ/2",
-    );
-    part(
-        ui,
-        "section",
-        &mut j.section_wl,
-        SECTION_WL,
-        "Two wires side by side, shorted at the bottom",
-    );
-    let section = j.section_wl;
-    part(
-        ui,
-        "tap",
-        &mut j.tap_wl,
-        *TAP_WL.start()..=section,
-        "Height of the feed point over the short",
-    );
+        .on_hover_text("Wire above the section; resonant a little under λ/2");
+    line(ui, "section", &mut j.section_wl, SECTION_WL, "λ", 4)
+        .response
+        .on_hover_text("Two wires side by side, shorted at the bottom");
+    let on_section = *TAP_WL.start()..=j.section_wl;
+    line(ui, "tap", &mut j.tap_wl, on_section, "λ", 4)
+        .response
+        .on_hover_text("Height of the feed point over the short");
     ui.horizontal_wrapped(|ui| {
         if ui
             .button("Tap for a match")
@@ -173,28 +139,14 @@ fn j_pole(ui: &mut Ui, st: &mut AntennaState) {
         .response
         .on_hover_text(tip);
     };
-    size(
-        "wire",
-        &mut j.diameter,
-        DIAMETER,
-        "m",
-        "Diameter of both wires",
-    );
-    size(
-        "spacing",
-        &mut j.spacing,
-        SPACING,
-        "m",
-        "Between the centres of the section's wires",
-    );
+    let tip = "Diameter of both wires";
+    size("wire", &mut j.diameter, DIAMETER, "m", tip);
+    let tip = "Between the centres of the section's wires";
+    size("spacing", &mut j.spacing, SPACING, "m", tip);
     size("feeder", &mut j.feeder, FEEDER, "Ω", "Z₀ of the coax");
-    ui.horizontal(|ui| {
-        ui.label("v / c");
-        let how = Reads::new("", VELOCITY).fixed(2);
-        ui.add(slider(&mut j.velocity_factor, VELOCITY).reads(how));
-    })
-    .response
-    .on_hover_text("Velocity factor of the section: under 1 with insulation between its wires");
+    line(ui, "v / c", &mut j.velocity_factor, VELOCITY, "", 2)
+        .response
+        .on_hover_text("Velocity factor of the section: under 1 with insulation between its wires");
     j.agree(j.spacing != before.spacing, j.tap_wl != before.tap_wl);
     if j.rough(f) {
         let note = "Thick or far apart against λ: the numbers are only a guide.";
@@ -204,7 +156,7 @@ fn j_pole(ui: &mut Ui, st: &mut AntennaState) {
 
 /// How the J-pole is matched, in numbers.
 pub fn match_readout(ui: &mut Ui, st: &AntennaState) {
-    table(ui, "antenna_match", &crate::jpole::rows(st));
+    table(ui, "antenna_match", &jpole::rows(st));
     let notes = [
         "The section is an exact lossless line. The end impedance is an approximation, \
          good to about 20 %.",
@@ -219,59 +171,36 @@ pub fn match_readout(ui: &mut Ui, st: &AntennaState) {
 pub fn array(ui: &mut Ui, st: &mut AntennaState) {
     ui.horizontal(|ui| {
         ui.label("N");
-        ui.add(slider(&mut st.n, ELEMENTS).unit("", ELEMENTS));
+        ui.add(Slider::new(&mut st.n, ELEMENTS).unit("", ELEMENTS));
     })
     .response
     .on_hover_text("Number of elements");
-    if st.n <= 1 {
+    if st.n == 1 {
         ui.label(RichText::new("One element: raise N to build an array.").weak());
         return;
     }
     let before = (st.phase_deg, st.spacing_wl);
-    ui.horizontal(|ui| {
-        ui.label("d");
-        ui.add(
-            slider(&mut st.spacing_wl, SPACING_WL)
-                .suffix(" λ")
-                .reads(Reads::new("λ", SPACING_WL).fixed(2)),
-        );
-    })
-    .response
-    .on_hover_text("Spacing between neighbours");
-    ui.horizontal(|ui| {
-        ui.label("α");
-        ui.add(
-            slider(&mut st.phase_deg, PHASE_DEG)
-                .suffix("°")
-                .reads(Reads::new("°", PHASE_DEG).fixed(0)),
-        );
-    })
-    .response
-    .on_hover_text("Phase step from one element to the next");
+    line(ui, "d", &mut st.spacing_wl, SPACING_WL, "λ", 2)
+        .response
+        .on_hover_text("Spacing between neighbours");
+    line(ui, "α", &mut st.phase_deg, PHASE_DEG, "°", 0)
+        .response
+        .on_hover_text("Phase step from one element to the next");
     if (st.phase_deg, st.spacing_wl) != before {
         st.sync_steer();
     }
+    let steer = line(ui, "steer γ₀", &mut st.steer_deg, STEER_DEG, "°", 0);
+    if steer.inner.changed() {
+        st.apply_steer();
+    }
+    let tip = "Beam angle from the array axis: sets α = −kd·cos γ₀, wrapped to ±180°";
+    steer.response.on_hover_text(tip);
     ui.horizontal(|ui| {
-        ui.label("steer γ₀");
-        let r = ui.add(
-            slider(&mut st.steer_deg, STEER_DEG)
-                .suffix("°")
-                .reads(Reads::new("°", STEER_DEG).fixed(0)),
-        );
-        if r.changed() {
-            st.apply_steer();
-        }
-    })
-    .response
-    .on_hover_text("Beam angle from the array axis: sets α = −kd·cos γ₀, wrapped to ±180°");
-    ui.horizontal(|ui| {
-        if ui.button("Broadside").clicked() {
-            st.steer_deg = 90.0;
-            st.apply_steer();
-        }
-        if ui.button("End-fire").clicked() {
-            st.steer_deg = 0.0;
-            st.apply_steer();
+        for (name, deg) in [("Broadside", 90.0), ("End-fire", 0.0)] {
+            if ui.button(name).clicked() {
+                st.steer_deg = deg;
+                st.apply_steer();
+            }
         }
     });
     ui.horizontal_wrapped(|ui| {
@@ -301,18 +230,18 @@ pub fn display(ui: &mut Ui, st: &mut AntennaState) {
         ui.horizontal(|ui| {
             ui.label("floor");
             ui.add(
-                slider(&mut st.floor_db, FLOOR_DB)
+                Slider::new(&mut st.floor_db, FLOOR_DB)
                     .suffix(" dB")
                     .reads(Reads::new("dB", FLOOR_DB).step(5.0).fixed(0)),
             );
         });
     }
-    let lone = st.n <= 1;
+    let lone = st.n == 1;
     if !lone && st.axis == ArrayAxis::X {
         ui.horizontal(|ui| {
             ui.label("cut φ");
             ui.add(
-                slider(&mut st.cut_phi_deg, CUT_DEG)
+                Slider::new(&mut st.cut_phi_deg, CUT_DEG)
                     .suffix("°")
                     .reads(Reads::new("°", CUT_DEG).step(5.0).fixed(0)),
             );
@@ -348,7 +277,8 @@ pub fn display(ui: &mut Ui, st: &mut AntennaState) {
 }
 
 /// Up to four angles, then an ellipsis.
-fn list(mut degs: Vec<f64>) -> String {
+fn list(degs: impl IntoIterator<Item = f64>) -> String {
+    let mut degs: Vec<f64> = degs.into_iter().collect();
     degs.sort_by(f64::total_cmp);
     degs.dedup_by(|a, b| (*a - *b).abs() < 0.05);
     let mut parts: Vec<String> = degs
@@ -363,7 +293,7 @@ fn list(mut degs: Vec<f64>) -> String {
 }
 
 /// Where the main beam points, in words.
-pub fn beam_text(sol: &Solved) -> String {
+fn beam_text(sol: &Solved) -> String {
     let ant = &sol.ant;
     let beam = sol.rad.beam;
     let top = sol.rad.peak * (1.0 - 1e-6);
@@ -379,18 +309,18 @@ pub fn beam_text(sol: &Solved) -> String {
             let mut all = vec![beam.theta, PI - beam.theta];
             all.extend(lobes.iter().map(|c| c.acos()));
             all.retain(|t| same(&Direction::new(*t, 0.0)));
-            format!(
-                "θ = {},  all φ",
-                list(all.iter().map(|t| t.to_degrees()).collect())
-            )
+            format!("θ = {},  all φ", list(all.iter().map(|t| t.to_degrees())))
         }
         Symmetry::AboutX => {
             let mut all = vec![ant.cos_gamma(beam).clamp(-1.0, 1.0).acos()];
             all.extend(lobes.iter().map(|c| c.acos()));
             all.retain(|g| same(&Direction::new(FRAC_PI_2, *g)));
+            // along the row there is one direction, not a cone round it
+            let cone = all.iter().any(|g| g.sin() > 1e-3);
             format!(
-                "γ = {} from x,  a cone",
-                list(all.iter().map(|g| g.to_degrees()).collect())
+                "γ = {} from x{}",
+                list(all.iter().map(|g| g.to_degrees())),
+                if cone { ",  a cone" } else { "" }
             )
         }
         Symmetry::None => {
@@ -407,7 +337,7 @@ pub fn beam_text(sol: &Solved) -> String {
                 }
             }
             all.retain(same);
-            let thetas = list(all.iter().map(|d| d.theta.to_degrees()).collect());
+            let thetas = list(all.iter().map(|d| d.theta.to_degrees()));
             // fold φ onto 0…180°
             let fold = |p: f64| {
                 let p = p.to_degrees().rem_euclid(360.0);
@@ -489,7 +419,10 @@ pub fn cut_readout(ui: &mut Ui, st: &mut AntennaState, which: Which) {
         Which::Elevation => "antenna_elev",
         Which::Azimuth => "antenna_azim",
     };
-    table(ui, id, &rows);
+    table(ui, id, &rows).on_hover_text(
+        "HPBW, half-power beam width: the angle between the two directions \
+         beside the peak that get half of its power, −3 dB",
+    );
     let sol = st.solved();
     let (_, rep) = sol.cut(which);
     let far = rep.nulls.len() <= 4 && which == Which::Elevation;
@@ -602,7 +535,7 @@ fn array_rows(st: &AntennaState) -> Rows {
     } else {
         format!(
             "γ = {}",
-            list(lobes.iter().map(|l| l.1.acos().to_degrees()).collect())
+            list(lobes.iter().map(|l| l.1.acos().to_degrees()))
         )
     };
     let aperture = (arr.n - 1) as f64 * arr.spacing_wl;
@@ -731,7 +664,7 @@ fn cursor_rows(st: &mut AntennaState) -> Rows {
 pub fn report(st: &mut AntennaState) -> Vec<(String, String)> {
     let mut out = joined("", pattern_rows(st));
     if st.kind == ElementKind::JPole {
-        out.extend(joined("J-pole, ", crate::jpole::rows(st)));
+        out.extend(joined("J-pole, ", jpole::rows(st)));
     }
     for (which, name) in [
         (Which::Elevation, "Elevation cut"),
@@ -793,8 +726,8 @@ mod tests {
         assert_eq!(beam(0), "θ = 90.0°,  all φ");
         assert_eq!(beam(3), "θ = 42.6°, 137.4°,  all φ");
         assert_eq!(beam(7), "γ = 90.0° from x,  a cone");
-        assert_eq!(beam(8), "γ = 0.0°, 180.0° from x,  a cone");
-        assert_eq!(beam(9), "γ = 0.0° from x,  a cone");
+        assert_eq!(beam(8), "γ = 0.0°, 180.0° from x");
+        assert_eq!(beam(9), "γ = 0.0° from x");
         assert_eq!(beam(10), "θ = 90.0°,  φ = ±90.0°");
         assert_eq!(beam(11), "θ = 90.0°,  φ = ±60.0°");
         assert_eq!(beam(12), "γ = 48.2°, 90.0°, 131.8° from x,  a cone");

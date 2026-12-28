@@ -23,11 +23,11 @@ TABS = {
     "ultrasound": "Ultrasound",
     "acoustics": "Acoustics",
 }
-HEADER = ("# ", "# See: ", "# Try: ")
+HEADER = ("# ", "# See: ", "# Why: ", "# Try: ")
 
 
 def read(file):
-    """Title, what to see and what to try."""
+    """Title, what to see, why, and what to try."""
     lines = file.read_text(encoding="utf-8").splitlines()
     words = []
     for i, start in enumerate(HEADER):
@@ -40,8 +40,8 @@ def read(file):
 
 
 def cell(tab, file):
-    title, see, change = (html.escape(t, quote=False) for t in read(file))
-    see, change = (re.sub("`([^`]*)`", r"<code>\1</code>", t) for t in (see, change))
+    title, *words = (html.escape(t, quote=False) for t in read(file))
+    see, why, change = (re.sub("`([^`]*)`", r"<code>\1</code>", t) for t in words)
     picture = f"img/demos/{tab}-{file.stem}.png"
     lines = ['<td width="50%" valign="top">']
     if (ROOT / "docs" / picture).exists():
@@ -49,6 +49,7 @@ def cell(tab, file):
     lines += [
         f"<b>{title}</b><br>",
         f"{see}<br>",
+        f"<b>Why</b> {why}<br>",
         f"<b>Try</b> {change}<br>",
         f"<code>demo {file.stem}</code>",
         "</td>",
@@ -68,8 +69,8 @@ def page():
         "",
         f"{count} ready scenes, one picture each. Click a picture for its commands.",
         "",
-        "- In the window: **Demos**, beside the File menu. The lines above the scene say what to see and what to try;",
-        "  **Next** and **Back** walk through all of them, **End demos** brings back what was open before.",
+        "- In the window: **Demos**, beside the File menu. The lines above the scene say what to see, why it is so, and",
+        "  what to try; **Next** and **Back** walk through all of them, **End demos** brings back what was open before.",
         "- In the console: `demo` lists them, `demo NAME` opens one, `demo next`, `demo random`, `demo end`.",
         "- From the start: `wavelab-solver --demo NAME`.",
         "",

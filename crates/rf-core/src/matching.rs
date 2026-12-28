@@ -34,8 +34,7 @@ pub fn single_stub(gamma_load: C64, kind: StubKind) -> Vec<StubSolution> {
     if !(1e-9..1.0 - 1e-9).contains(&m) {
         return Vec::new();
     }
-    // g = 1 circle angles
-    // unit-resistance circle: Γ angle ± acos m
+    // Γ on the circle r = 1 has the angle ± acos m; on g = 1, half a turn on
     let a = m.acos();
     let targets = match kind {
         StubKind::Shunt => [PI - a, PI + a],
@@ -75,17 +74,6 @@ pub fn single_stub(gamma_load: C64, kind: StubKind) -> Vec<StubSolution> {
         .collect();
     out.sort_by(|p, q| p.d.total_cmp(&q.d));
     out
-}
-
-/// Stub input immittance, imaginary part.
-pub fn stub_immittance(kind: StubKind, shorted: bool, len: f64) -> f64 {
-    let t = (2.0 * PI * len).tan();
-    match (kind, shorted) {
-        (StubKind::Shunt, true) => -1.0 / t,
-        (StubKind::Shunt, false) => t,
-        (StubKind::Series, true) => t,
-        (StubKind::Series, false) => -1.0 / t,
-    }
 }
 
 /// A quarter-wave transformer placement.
@@ -133,6 +121,16 @@ mod tests {
     use super::*;
     use crate::z_to_gamma;
 
+    /// Stub input immittance, imaginary part: j·tan βl of one kind, −j·cot βl of the other.
+    fn stub_immittance(kind: StubKind, shorted: bool, len: f64) -> f64 {
+        let t = (2.0 * PI * len).tan();
+        if shorted == (kind == StubKind::Series) {
+            t
+        } else {
+            -1.0 / t
+        }
+    }
+
     #[test]
     fn shunt_stub_matches() {
         for &(r, x) in &[(2.0, 1.0), (0.5, -1.0), (0.2, 0.3), (4.0, 0.0)] {
@@ -177,8 +175,9 @@ mod tests {
         let q = quarter_wave(z_to_gamma(C64::new(4.0, 0.0)));
         let at_load = q.iter().find(|w| w.d.abs() < 1e-12).unwrap();
         assert!(at_load.at_vmax);
-        assert!((at_load.z0t - 2.0).abs() < 1e-12); // 100 Ω section
-                                                    // transformer input: z0t² / r = 1
+        // 100 Ω section
+        assert!((at_load.z0t - 2.0).abs() < 1e-12);
+        // transformer input: z0t² / r = 1
         for w in q {
             assert!((w.z0t * w.z0t / w.r - 1.0).abs() < 1e-12);
         }

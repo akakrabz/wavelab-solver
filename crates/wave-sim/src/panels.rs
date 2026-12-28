@@ -2,7 +2,7 @@
 
 use std::ops::RangeInclusive;
 
-use egui::{pos2, vec2, Align2, Color32, FontId, RichText, Sense, SliderClamping, Stroke, Ui};
+use egui::{pos2, vec2, Align2, Color32, FontId, RichText, Sense, Stroke, Ui};
 use lab_ui::knobs::Slider;
 use lab_ui::widgets::{joined, si_slider, table};
 use lab_ui::{fmt, NumberBox, Palette, Reads};
@@ -22,13 +22,6 @@ const TANGENT: RangeInclusive<f64> = 1e-4..=1e10;
 /// Window length, wavelengths.
 pub(crate) const WINDOW_WL: RangeInclusive<f64> = 0.25..=100.0;
 
-/// Slider that leaves its value alone.
-///
-/// egui's default rounds and clamps it on every draw.
-fn slider(v: &mut f64, range: RangeInclusive<f64>) -> Slider<'_> {
-    Slider::new(v, range).clamping(SliderClamping::Edits)
-}
-
 /// Scene and waveform pickers.
 pub fn scene(ui: &mut Ui, st: &mut MediaState) {
     ui.horizontal(|ui| {
@@ -46,7 +39,7 @@ pub fn scene(ui: &mut Ui, st: &mut MediaState) {
         });
         if st.signal == Signal::Pulse {
             ui.add(
-                slider(&mut st.cycles, CYCLES)
+                Slider::new(&mut st.cycles, CYCLES)
                     .text("cycles long")
                     .reads(Reads::new("cycles", CYCLES).fixed(1)),
             );
@@ -62,12 +55,12 @@ pub fn scene(ui: &mut Ui, st: &mut MediaState) {
 pub fn material(ui: &mut Ui, m: &mut Material, freq_hz: f64, memory: &mut f64) {
     ui.horizontal(|ui| {
         ui.label("εr");
-        let eps = slider(&mut m.eps_r, EPS_R).logarithmic(true);
+        let eps = Slider::new(&mut m.eps_r, EPS_R).logarithmic(true);
         ui.add(eps.unit("", EPS_R));
     });
     ui.horizontal(|ui| {
         ui.label("μr");
-        let mu = slider(&mut m.mu_r, MU_R).logarithmic(true);
+        let mu = Slider::new(&mut m.mu_r, MU_R).logarithmic(true);
         ui.add(mu.unit("", MU_R));
     });
     let mut lossless = m.sigma == 0.0;
@@ -92,7 +85,7 @@ pub fn material(ui: &mut Ui, m: &mut Material, freq_hz: f64, memory: &mut f64) {
         ui.horizontal(|ui| {
             ui.label("σ/ωε");
             let r = ui.add(
-                slider(&mut p, TANGENT)
+                Slider::new(&mut p, TANGENT)
                     .logarithmic(true)
                     .reads(Reads::new("", TANGENT).shown(|v| fmt::automatic(|| fmt::sig(v, 3)))),
             );
@@ -134,7 +127,7 @@ pub fn display(ui: &mut Ui, st: &mut MediaState) {
     ui.checkbox(&mut st.auto_span, "Fit window to the wave");
     if !st.auto_span {
         ui.add(
-            slider(&mut st.span_wl, WINDOW_WL)
+            Slider::new(&mut st.span_wl, WINDOW_WL)
                 .logarithmic(true)
                 .text("λ shown")
                 .unit("λ", WINDOW_WL),
@@ -337,7 +330,7 @@ fn boundary_rows(i: &Interface) -> Rows {
     rows
 }
 
-/// Where θ, τ and ∠γ sit.
+/// Where θ, ∠η and ∠γ sit.
 pub fn angles(ui: &mut Ui, w: &PlaneWave) {
     let pal = Palette::of(ui);
     let size = vec2(ui.available_width().min(260.0), 168.0);
@@ -398,8 +391,8 @@ fn angle_rows(w: &PlaneWave) -> [(&'static str, String); 3] {
     let tau = w.tau();
     [
         ("θ = atan(σ/ωε)", deg(w.loss_tangent.atan())),
-        ("arg η = τ = θ/2", deg(tau)),
-        ("arg γ = 90° − τ", deg(std::f64::consts::FRAC_PI_2 - tau)),
+        ("arg η = θ/2", deg(tau)),
+        ("arg γ = 90° − θ/2", deg(std::f64::consts::FRAC_PI_2 - tau)),
     ]
 }
 

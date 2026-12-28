@@ -1,6 +1,7 @@
 # Too high for the spacing
-# See: eight microphones 4.29 mm apart, half a wavelength at 40 kHz, on a small bare board. Above that the array takes one direction for another: at 45 kHz the worst false copy is as loud as the echo, at 60 kHz the typical one too.
-# Try: `set acoustics.study.figure width`: the right plot shows why one goes there all the same, the beam narrows from 22° at 30 kHz to 10.9° at 60 kHz.
+# See: False copies that eight microphones, 4.29 mm apart on a small bare board, show for echoes from in front. Up to 35 kHz even the worst copy (orange) is at −18 dB or lower. At 45 kHz it is as loud as the echo, at 60 kHz the typical one (blue, the median) too.
+# Why: The array knows a direction only by the phase step from one microphone to the next, 360°·d·sin θ / λ. Two directions whose sin θ differs by λ/d give steps a full turn apart, which look the same. As soon as d is more than λ/2, here above 40 kHz, both can lie in front of the array, and it takes one for the other. At 60 kHz λ = 5.7 mm and λ/d = 1.33, so an echo from 30° also shows at −56°, just as loud.
+# Try: `set acoustics.study.figure width`: the right plot shows why one goes higher all the same. The beam narrows from 22° at 30 kHz to 10.9° at 60 kHz.
 new
 theme dark
 tab acoustics

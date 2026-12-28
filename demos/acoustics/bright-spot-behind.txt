@@ -1,6 +1,7 @@
 # A bright spot behind the board
-# See: a microphone in the middle of a round board, 40 mm wide, sends at 40 kHz. Straight below, where the shadow should be deepest, runs a bright beam, far away +1.8 dB over open air as if no board were there: the whole edge is equally far from there and acts as a second source, in step all round.
-# Try: `set acoustics.m1.x 8mm`, then `solve`: off the middle the edge is no longer equally far, and the beam behind the board leans away and splits.
+# See: A microphone in the middle of a round board, 40 mm wide, sends at 40 kHz. You look at it a little from below. Straight down, where the shadow should be deepest, runs a bright beam with dark stripes on both sides. Far away it is +1.8 dB, slightly more than without any board.
+# Why: Sound takes the same way in both directions, so the microphone can be shown as a sender. Its wave reaches every point of the edge at the same moment, after 20 mm, and the edge sends it on to all sides (diffraction). Straight below the middle the whole edge is equally far, so all these waves arrive in step and add. Beside that line the paths differ, and in the dark stripes the waves cancel. Light does the same behind a round disc: Arago's spot.
+# Try: `set acoustics.m1.x 8mm`, then `solve`: the edge is no longer equally far everywhere. The strongest beam behind the board now leans 22° to the other side, and straight down only −15.3 dB are left.
 new
 theme dark
 tab acoustics

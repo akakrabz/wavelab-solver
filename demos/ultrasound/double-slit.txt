@@ -1,5 +1,6 @@
 # Young's two slits, with sound
-# See: two gaps 3 λ apart in a hard wall. Behind it the waves cancel where one path is λ/2 longer: the dark lines at 9.6° and 30° on both sides.
+# See: A flat 40 kHz wave comes from the left and meets a hard wall with two gaps, 26 mm or 3 λ apart. Behind it are dark lines at 9.6° and at 30°, on both sides.
+# Why: Each gap sends out a round wave, and the two overlap. In a direction θ the path from one gap is longer by d · sin θ, d being the distance between the gaps. If that is λ/2 or 3 · λ/2, a crest meets a trough and the waves cancel: sin θ = 1/6 gives 9.6°, sin θ = 3/6 gives 30°. If it is a whole number of λ, they add. Young showed in this way that light is a wave.
 # Try: `set ultrasound.array.frequency 80kHz`: the gaps are now 6 λ apart, and the first dark lines move in to 4.8°.
 # Picture: 870x580 dark 1.0875
 new

@@ -7,11 +7,8 @@
 use std::f64::consts::{PI, TAU};
 use std::sync::{Arc, OnceLock};
 
-use num_complex::Complex;
-
-use crate::{norm, piston, sub, ArraySpec, Layout, Medium, V3};
-
-pub type C32 = Complex<f32>;
+pub use crate::C32;
+use crate::{norm, piston, sub, ArraySpec, Layout, Medium, C64, V3};
 
 /// Full width at half height ÷ σ.
 const FWHM: f64 = 2.354_820_045;
@@ -118,7 +115,7 @@ impl Probe {
 
 /// Complex from amplitude and turns.
 fn polar(amp: f64, turns: f64) -> C32 {
-    let z = Complex::from_polar(amp, TAU * turns.fract());
+    let z = C64::from_polar(amp, TAU * turns.fract());
     C32::new(z.re as f32, z.im as f32)
 }
 
@@ -141,7 +138,7 @@ impl Burst {
     /// Echo envelope σ, seconds.
     ///
     /// Drive burst, then transducer twice.
-    pub fn sigma(&self, freq: f64) -> f64 {
+    fn sigma(&self, freq: f64) -> f64 {
         let drive = self.cycles / freq / FWHM;
         let part = FWHM / TAU / (self.band * freq);
         (drive * drive + 2.0 * part * part).sqrt()
@@ -796,18 +793,6 @@ impl Imager {
         self.stage == Stage::Idle
     }
 
-    /// Take the whole image now.
-    pub fn finish(&mut self) {
-        if self.compounds() {
-            self.iq.fill(C32::new(0.0, 0.0));
-        }
-        for i in 0..self.shots() {
-            self.begin(i);
-            let mut budget = i64::MAX;
-            while !self.run(&mut budget) {}
-        }
-    }
-
     fn size_record(&mut self) {
         let p = &self.plan;
         let far = match p.method {
@@ -1077,13 +1062,6 @@ impl Lone {
         sum.norm() as f64
     }
 
-    /// −6 dB widths: across, along, metres.
-    ///
-    /// Infinite if the level never halves.
-    pub fn widths(&mut self) -> (f64, f64) {
-        (self.lateral(), self.axial())
-    }
-
     /// −6 dB width across the beam, metres.
     pub fn lateral(&mut self) -> f64 {
         let at = self.at;
@@ -1207,6 +1185,24 @@ mod tests {
     use super::*;
 
     const DEG: f64 = PI / 180.0;
+
+    impl Imager {
+        /// Take the whole image now.
+        fn finish(&mut self) {
+            for i in 0..self.shots() {
+                self.begin(i);
+                let mut budget = i64::MAX;
+                assert!(self.run(&mut budget));
+            }
+        }
+    }
+
+    impl Lone {
+        /// −6 dB widths: across, along, metres.
+        fn widths(&mut self) -> (f64, f64) {
+            (self.lateral(), self.axial())
+        }
+    }
 
     /// 64 in line, λ/2, 3 MHz.
     fn medical() -> Probe {

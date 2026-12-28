@@ -197,14 +197,11 @@ impl Home {
                 foreign.join(", ")
             ));
         }
-        let first = match (in_place, items.first().zip(found.first())) {
-            (false, Some((_, Found::Nothing))) => {
-                format!("Installed {GREETING} as {}.", self.short(&to))
-            }
-            (false, Some((_, Found::Ours))) => {
-                format!("Updated {} to this {GREETING}.", self.short(&to))
-            }
-            _ => format!("{} is this {GREETING} already.", self.short(&to)),
+        let place = self.short(&to);
+        let first = match found.first() {
+            Some(Found::Nothing) if !in_place => format!("Installed {GREETING} as {place}."),
+            Some(Found::Ours) if !in_place => format!("Updated {place} to this {GREETING}."),
+            _ => format!("{place} is this {GREETING} already."),
         };
 
         let mut list: List = items
@@ -217,10 +214,10 @@ impl Home {
                 .into_iter()
                 .filter(|(path, _)| in_place && *path == to),
         );
-        let changed = std::iter::zip(items, found)
+        let mut changed: Vec<Item> = std::iter::zip(items, found)
             .filter(|(_, found)| *found != Found::Same)
-            .map(|(item, _)| item);
-        let mut changed: Vec<Item> = changed.collect();
+            .map(|(item, _)| item)
+            .collect();
         changed.push(Item {
             path: self.list(),
             bytes: written(&list),
@@ -247,7 +244,7 @@ impl Home {
         let command = match self.on_path {
             true => NAME.to_owned(),
             // a shell reads `~` whatever the home folder is called
-            false => self.short(&to),
+            false => place,
         };
         Ok(format!(
             "{first}\n{second}\nTo remove it: {command} --uninstall"
@@ -280,13 +277,13 @@ impl Home {
         fs::remove_file(self.list()).ok();
         // only if nothing else is in it
         fs::remove_dir(self.data.join(NAME)).ok();
-        let command = removed.contains(&&program);
+        let place = self.short(&program);
         let mut text = if removed.is_empty() {
             "--install has put nothing into this home folder.".to_owned()
         } else {
             self.refresh(tool);
-            let command = match command {
-                true => format!("{}, ", self.short(&program)),
+            let command = match removed.contains(&&program) {
+                true => format!("{place}, "),
                 false => String::new(),
             };
             format!(
@@ -297,9 +294,8 @@ impl Home {
         if !kept.is_empty() {
             let kept = kept.join(", ");
             text += &format!("\nChanged after the installation, so left alone: {kept}.");
-        } else if !command && program.symlink_metadata().is_ok() {
-            let program = self.short(&program);
-            text += &format!("\n{program} is not from --install, so it is still there.");
+        } else if program.symlink_metadata().is_ok() {
+            text += &format!("\n{place} is not from --install, so it is still there.");
         }
         Ok(text)
     }

@@ -1,5 +1,6 @@
 # A quarter wave turns short into open
-# See: A quarter wavelength is half a turn on the chart, so behind it the generator sees the short as an open circuit. On the way there it sees a coil: j20.7 Ω after λ/16, j50 Ω after λ/8, j121 Ω after 3λ/16.
+# See: Follow the yellow arc from the short, left, toward the generator: j20.7 Ω after λ/16, j50 Ω at the top after λ/8, j121 Ω after 3λ/16, and an open circuit after λ/4, right.
+# Why: Half a wavelength of line is a full turn on the chart, so a quarter is half a turn, from Z = 0 to Z = ∞. On the way a line of length ℓ shows Z = j · 50 Ω · tan(360° · ℓ / λ). That is a reactance, as from a coil: a short takes no power, so the point stays on the rim. Boards for high frequencies use pieces of line as coils, and shorted λ/4 pieces to ground a trace unnoticed by the signal.
 # Try: `set construction.distance_wl 0.375` goes past the open end, where the same short is a capacitor of −j50 Ω (z = −j1).
 # Picture: 1200x800 dark 1.8
 new

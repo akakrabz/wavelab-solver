@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
-# Build Wavelab Solver and pack it as build/Wavelab_Solver-x86_64.AppImage.
-# Usage: scripts/appimage.sh [--binary FILE]     (--binary packs that program instead of building)
+# Build Wavelab Solver and pack it as build/Wavelab_Solver-x86_64.AppImage and as a plain .tar.gz.
+# Usage: scripts/appimage.sh [--glibc 2.28 | --binary FILE]
 # Needs cargo, curl and binutils. Works without FUSE, for example in a container.
+#
+# A program needs the C library of the system that built it, or a newer one. --glibc builds for
+# an older one: 2.28 is that of RHEL 8, and what the releases use. It needs two more tools:
+#   cargo install cargo-zigbuild && pip install ziglang
+# --binary packs a program that is there already.
 #
 # The program links only the C library. egui opens the rest when it starts, and
 # every desktop has these; they must match the graphics driver and the display,
@@ -25,10 +30,12 @@ runtime_sha=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
 fail() { echo "appimage.sh: $*" >&2; exit 1; }
 
 binary=
+old=
 while [ $# -gt 0 ]; do
   case $1 in
     --binary) [ $# -ge 2 ] || fail "--binary needs a file"; binary=$(realpath -- "$2"); shift 2 ;;
-    -h|--help) sed -n '2,4s/^# //p' "$0"; exit ;;
+    --glibc) [ $# -ge 2 ] || fail "--glibc needs a version, such as 2.28"; old=$2; shift 2 ;;
+    -h|--help) sed -n '2,10s/^# \{0,1\}//p' "$0"; exit ;;
     *) fail "unknown option $1; try --help" ;;
   esac
 done
@@ -37,7 +44,12 @@ for need in curl readelf sha256sum; do
   command -v "$need" >/dev/null || fail "$need is not installed"
 done
 
-if [ -z "$binary" ]; then
+if [ -z "$binary" ] && [ -n "$old" ]; then
+  target=x86_64-unknown-linux-gnu
+  command -v cargo-zigbuild >/dev/null || fail "--glibc needs: cargo install cargo-zigbuild && pip install ziglang"
+  cargo zigbuild --release --locked -p wavelab-solver --target "$target.$old"
+  binary=${CARGO_TARGET_DIR:-target}/$target/release/wavelab-solver
+elif [ -z "$binary" ]; then
   cargo build --release --locked -p wavelab-solver
   binary=${CARGO_TARGET_DIR:-target}/release/wavelab-solver
 fi
@@ -53,6 +65,8 @@ done
 Open it at run time instead, or link it statically."
 # weak ones do not count: Rust looks for newer functions and goes on without
 glibc=$(readelf -V "$binary" | sed -n 's/.*Name: \(GLIBC_[0-9.]*\) *Flags: none.*/\1/p' | sort -V | tail -1)
+newest=$(printf '%s\n' "${glibc#GLIBC_}" "$old" | sort -V | tail -1)
+[ -z "$old" ] || [ "$newest" = "$old" ] || fail "$binary needs $glibc, newer than $old"
 
 # the folder that becomes the image
 out=build
@@ -92,5 +106,16 @@ chmod +x "$tool"
 ARCH=x86_64 "$tool" --appimage-extract-and-run --no-appstream --runtime-file "$runtime" "$app" "$image" >"$out/appimagetool.log" 2>&1 ||
   { cat "$out/appimagetool.log" >&2; fail "appimagetool failed"; }
 
+# the bare program, for places where an AppImage cannot mount itself
+plain=$out/wavelab-solver-x86_64.tar.gz
+stage=$out/plain/wavelab-solver
+rm -rf "$out/plain" "$plain"
+install -Dm755 "$binary" "$stage/wavelab-solver"
+install -Dm644 LICENSE "$stage/LICENSE"
+tar -C "$out/plain" --sort=name --owner=0 --group=0 --numeric-owner --mtime=@"$(git log -1 --format=%ct 2>/dev/null || date +%s)" \
+  -c wavelab-solver | gzip -9n >"$plain"
+rm -rf "$out/plain"
+
 echo "Made $image, $(du -h --apparent-size "$image" | cut -f1)"
+echo "Made $plain, $(du -h --apparent-size "$plain" | cut -f1)"
 echo "Oldest C library it runs on: ${glibc:-any}"

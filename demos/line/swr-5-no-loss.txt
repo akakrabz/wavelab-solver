@@ -1,5 +1,6 @@
 # SWR 5, and all the power arrives
-# See: 10 Ω on a 50 Ω line is SWR 5, and 44 % of the forward power comes back. But 3λ/4 of line turn 10 Ω into the 250 Ω of this generator, the returned wave goes out again, and 100 % arrive: a high SWR alone loses nothing.
+# See: 10 Ω at the end of a 50 Ω line, and a generator of 250 Ω. The voltage lies between 100 and 500 mV, so the SWR is 5. The readout still says that 100 % of the available power is delivered.
+# Why: The load reflects Γ = (10 − 50) / (10 + 50) = −0.67 of the voltage, so |Γ|² = 44 % of the forward power comes back. But 3λ/4 of line turn 10 Ω into 50² / 10 = 250 Ω, just what this generator needs: the returned wave goes out again, in step with the new one, until all of it is in the load. A high SWR (highest over lowest voltage) by itself costs power only where the line has loss.
 # Try: `set loss_db 1` brings the loss: 58.6 % arrive, where a matched line with 1 dB would bring 79.4 %.
 new
 theme dark

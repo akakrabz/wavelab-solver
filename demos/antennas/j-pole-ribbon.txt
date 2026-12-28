@@ -1,6 +1,7 @@
 # A J-pole made of TV ribbon
-# See: The roll-up J-pole of 300 Ω ribbon cable for the 2 m band: the plastic slows the wave to 0.82 c, so the section is 42.5 cm and not 52, while the radiator stays 99 cm. The thin wire costs bandwidth: 3.4 MHz for SWR 2.
-# Try: `set j_pole.section_wl 0.2523` is the section of someone who forgot the plastic: the SWR jumps over 50.
+# See: A roll-up J-pole of 300 Ω ribbon cable for 146 MHz. The section is 42.5 cm long, the radiator 99.3 cm. The SWR stays below 2 over 3.4 MHz, against 5.1 MHz with 6 mm rods.
+# Why: The ribbon has plastic between its wires, and there the wave runs at only 0.82 of the speed of light. Its wavelength is shorter by the same factor: a quarter wave is 0.82 · 51.3 cm = 42.1 cm. The radiator is a single wire. Its field is almost all in the air, so it keeps its length. The wire is thin, 0.75 mm, which raises the resistance at its end to 6.4 kΩ. The section has to transform more, and that makes the band narrower.
+# Try: `set j_pole.section_wl 0.2523` is a section cut as if there were no plastic, 51.8 cm long: the SWR rises above 50.
 new
 theme dark
 tab antenna

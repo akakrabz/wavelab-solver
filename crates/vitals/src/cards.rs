@@ -1,10 +1,9 @@
 //! Graphics cards: which there are, and how much of them this program uses.
 
-use crate::nvml::{Nvml, Problem};
+use crate::nvml::{Answer, Nvml};
 use crate::parse::{self, Client};
 use crate::{Gpu, Root};
 use std::collections::HashMap;
-use std::fmt::Write;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const NVIDIA: u16 = 0x10de;
@@ -19,9 +18,9 @@ const ENOUGH: u32 = 10;
 
 /// A graphics card on the PCI bus.
 #[derive(Debug, Default)]
-pub struct Card {
+struct Card {
     /// Such as `0000:01:00.0`.
-    pub slot: String,
+    slot: String,
     vendor: u16,
     device: u16,
     driver: String,
@@ -126,7 +125,7 @@ impl Card {
     }
 }
 
-pub fn list(root: &Root) -> Vec<Card> {
+fn list(root: &Root) -> Vec<Card> {
     let card = |slot: String| {
         let hex = |text: &str| u16::from_str_radix(text, 16).ok();
         let folder = format!("sys/bus/pci/devices/{slot}");
@@ -192,11 +191,11 @@ pub fn describe(root: &Root) -> Vec<Gpu> {
         let Ok(device) = nvml.device(&card.slot) else {
             return gpu;
         };
-        gpu.name = nvml.name(device).unwrap_or(gpu.name);
-        (gpu.memory, gpu.memory_used) = nvml.memory(device).unwrap_or_default();
-        gpu.busy = nvml.busy(device).ok();
-        gpu.temperature = nvml.temperature(device).ok();
-        gpu.power = nvml.power(device).ok();
+        gpu.name = device.name().unwrap_or(gpu.name);
+        (gpu.memory, gpu.memory_used) = device.memory().unwrap_or_default();
+        gpu.busy = device.busy().ok();
+        gpu.temperature = device.temperature().ok();
+        gpu.power = device.power().ok();
         gpu
     };
     cards.iter().map(tell).collect()
@@ -234,7 +233,7 @@ pub struct Watch {
     root: Root,
     cards: Vec<Card>,
     /// None until an NVIDIA card is awake; slow to start, so kept until [`Watch::rest`].
-    nvml: Option<Result<Nvml, Problem>>,
+    nvml: Option<Answer<Nvml>>,
     clients: HashMap<(String, u64), Client>,
     pids: Vec<u32>,
     asked: Option<Instant>,
@@ -307,14 +306,14 @@ impl Watch {
             let Ok(device) = nvml.device(&card.slot) else {
                 continue;
             };
-            let Ok(processes) = nvml.processes(device) else {
+            let Ok(processes) = device.processes() else {
                 continue;
             };
             let ours: Vec<_> = pids.iter().filter_map(|pid| processes.get(pid)).collect();
             used |= !ours.is_empty();
             // unknown if the driver hides the memory of one of ours
             let memory = ours.iter().copied().copied().sum();
-            let busy = nvml.busy_processes(device, lately()).ok();
+            let busy = device.busy_processes(lately()).ok();
             let busy = busy.map(|b| pids.iter().filter_map(|pid| b.get(pid)).sum());
             share.add(memory, busy);
         }
@@ -384,90 +383,6 @@ fn add_up(now: &Clients, before: &Clients, seconds: Option<f64>) -> (Option<u64>
     }
     let busy = engines.into_values().reduce(f64::max);
     (memory, busy.map(|b| b.min(100.0) as f32))
-}
-
-/// What each card was asked and how it answered.
-pub fn report(root: &Root, pids: &[u32]) -> String {
-    let mut out = String::new();
-    let cards = list(root);
-    if cards.is_empty() {
-        out += "No graphics card found.\n";
-    }
-    for card in &cards {
-        let known = |text: String, unknown: &str| match text.trim() {
-            "" => unknown.to_owned(),
-            text => text.to_owned(),
-        };
-        let state = root
-            .text(&card.file("power/runtime_status"))
-            .unwrap_or_default();
-        let _ = writeln!(
-            out,
-            "{} {:04x}:{:04x}, driver {}, {}, {}, {}",
-            card.slot,
-            card.vendor,
-            card.device,
-            known(card.driver.clone(), "none"),
-            known(state, "power state unknown"),
-            if card.may_sleep(root) {
-                "may sleep"
-            } else {
-                "always on"
-            },
-            known(card.nodes.join(" "), "not in /dev/dri"),
-        );
-    }
-    if !cards.iter().any(|card| card.vendor == NVIDIA) {
-        return out;
-    }
-    let clock = Instant::now();
-    let opened = Nvml::open(&root.nvml);
-    let mut line = |what: &str, answer: String, clock: Instant| {
-        let _ = writeln!(
-            out,
-            "  {what}: {answer} ({:.2} ms)",
-            clock.elapsed().as_secs_f64() * 1e3
-        );
-    };
-    let nvml = match opened {
-        Ok(nvml) => nvml,
-        Err(problem) => {
-            line("NVIDIA library", problem.to_string(), clock);
-            return out;
-        }
-    };
-    line("NVIDIA library", "started".into(), clock);
-    fn say<T: std::fmt::Debug>(answer: Result<T, Problem>) -> String {
-        answer.map_or_else(|problem| problem.to_string(), |value| format!("{value:?}"))
-    }
-    for card in cards.iter().filter(|card| card.has_nvml()) {
-        macro_rules! ask {
-            ($what:literal, $answer:expr) => {{
-                let clock = Instant::now();
-                let answer = say($answer);
-                line($what, answer, clock);
-            }};
-        }
-        let clock = Instant::now();
-        let device = match nvml.device(&card.slot) {
-            Ok(device) => device,
-            Err(problem) => {
-                line("card", problem.to_string(), clock);
-                continue;
-            }
-        };
-        line("card", card.slot.clone(), clock);
-        ask!("name", nvml.name(device));
-        ask!("driver", nvml.driver());
-        ask!("memory, all and not free", nvml.memory(device));
-        ask!("busy", nvml.busy(device));
-        ask!("temperature", nvml.temperature(device));
-        ask!("power", nvml.power(device));
-        ask!("processes", nvml.processes(device));
-        ask!("busy processes", nvml.busy_processes(device, lately()));
-    }
-    let _ = writeln!(out, "  this program: {pids:?}");
-    out
 }
 
 #[cfg(test)]

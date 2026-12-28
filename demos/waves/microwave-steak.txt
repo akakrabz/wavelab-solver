@@ -1,6 +1,7 @@
 # The middle of the steak stays cold
-# See: 2.45 GHz in muscle (εr = 52.7, σ = 1.74 S/m): the field falls to 37 % within 22 mm, and half of the power is gone after only 7.7 mm. What lies deeper has to wait for heat from outside.
-# Try: `set medium.eps_r 3.2` and then `set medium.conductivity 0.0004` freezes the steak: δ is now 24 m, ice hardly heats, and so defrosting takes breaks.
+# See: A 2.45 GHz wave goes into muscle. At the dashed yellow line, 22 mm deep, E is down to 37 %. The yellow curve below is the power: half of it is gone after 7.7 mm.
+# Why: What the wave loses becomes heat on the spot. Water and salt in the muscle take the energy; together they count as a conductivity σ = 1.74 S/m. E falls as e^(−z/δ) with the skin depth δ = 22 mm. Power goes as E², so it falls twice as fast, as e^(−2z/δ), and is halved after 0.35 δ = 7.7 mm. The middle of a thick steak gets almost nothing and has to wait for heat from outside.
+# Try: `set medium.eps_r 3.2` and then `set medium.conductivity 0.0004`: the steak is frozen. δ is now 24 m, so ice hardly heats, while a spot that has thawed does. That is why defrosting takes breaks.
 new
 theme dark
 tab media

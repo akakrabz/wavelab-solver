@@ -1,5 +1,6 @@
 # Loud in the middle of the shadow
-# See: a flat wave meets a strip 32 mm or 3.8 λ wide. Behind it are two dark lines and between them, on the axis, sound again: both edges are equally far from there, so their waves arrive in step.
+# See: A flat 40 kHz wave comes from the left and meets a hard strip 32 mm wide, which is 3.7 λ. Behind the strip are two dark lines. Between them, on the axis, the stripes of the wave are back.
+# Why: An edge sends sound into the shadow behind it: this bending of waves is called diffraction. The axis is equally far from both edges, so the two waves from there arrive in step and add up to sound. To the side, one path is longer. Where the difference is about half a wavelength (λ/2 = 4.3 mm), a crest meets a trough and they cancel: a dark line. Behind a round disc the whole rim adds up in this way; for light this is the Arago spot.
 # Try: `set ultrasound.time.show peak`: the loudest pressure so far, with the bright line down the middle of the shadow.
 # Picture: 840x560 dark 1.05
 new

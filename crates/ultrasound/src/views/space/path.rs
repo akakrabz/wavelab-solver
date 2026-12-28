@@ -7,7 +7,7 @@ use sonic_core::{Beam, V3 as M3};
 
 use super::bounds::{scanned, Bounds};
 use super::stage::Stage;
-use super::sum::{Kernel, P};
+use super::sum::{power, Kernel, P};
 use crate::setup::Config;
 
 /// Samples of one scan pass.
@@ -15,24 +15,19 @@ const STEPS: usize = 192;
 /// Share of a pass the trail covers.
 const TAIL: f64 = 0.3;
 
-/// Aimed drive, as `Setup` solves it.
+/// The array aimed there, as `Setup` solves it.
 fn aimed(cfg: &Config, els: &[M3], k: f64, at: M3) -> Beam {
-    let law = cfg.law.aimed_at(at);
-    let mut drive = law.drive(els, k).quantized(cfg.phase_steps);
-    for &i in &cfg.dead {
-        if let Some(a) = drive.amp.get_mut(i) {
-            *a = 0.0;
-        }
-    }
+    let drive = cfg.law.aimed_at(at).drive(els, k);
+    let drive = drive.quantized(cfg.phase_steps).without(&cfg.dead);
     Beam::new(&cfg.spec, &cfg.medium, &drive)
 }
 
 /// Focus pressure along the scan.
 #[derive(Default)]
-pub struct Track {
+pub(super) struct Track {
     made_for: Option<(Config, bool)>,
     /// Peak pressure per step, Pa.
-    pub loud: Vec<f32>,
+    loud: Vec<f32>,
 }
 
 impl Track {
@@ -58,7 +53,7 @@ impl Track {
         let mut kernel = kernel.clone();
         let k = std::f64::consts::TAU / cfg.medium.wavelength(cfg.spec.freq_hz);
         let most = if rough { 48 } else { STEPS };
-        let steps = most.min(24_000 / els.len().max(1)).max(48);
+        let steps = most.min(24_000 / els.len()).max(48);
         self.loud.extend((0..steps).map(|i| {
             let at = b.spot(cfg, i as f64 / steps as f64);
             kernel.set_weights(&aimed(cfg, els, k, at).weights);
@@ -70,8 +65,7 @@ impl Track {
                 let side = [p[0] + 0.5 * reach[0], p[1], p[2]];
                 kernel.climb(side, reach.map(|r| 0.25 * r), &lo, &hi).1
             } else {
-                let v = kernel.at(&p);
-                v[0] * v[0] + v[1] * v[1]
+                power(kernel.at(&p))
             };
             m2.sqrt()
         }));
@@ -141,7 +135,7 @@ impl Track {
 }
 
 /// Cross, stem and distance of a target.
-pub fn target(stage: &mut Stage, b: &Bounds, at: M3, name: String, pal: &Palette) {
+pub(super) fn target(stage: &mut Stage, b: &Bounds, at: M3, name: String, pal: &Palette) {
     let p = b.world(at);
     let arm = 0.03 * b.ball().1;
     let c = pal.mark;
@@ -166,7 +160,7 @@ pub fn target(stage: &mut Stage, b: &Bounds, at: M3, name: String, pal: &Palette
 }
 
 /// Shiny ball, cut by the slice planes.
-pub fn bead(stage: &mut Stage, c: V3, r: f32, color: Color32, light: &Light) {
+pub(super) fn bead(stage: &mut Stage, c: V3, r: f32, color: Color32, light: &Light) {
     let eye = stage.camera().eye();
     let (rings, around) = (10, 16);
     let dir = |i: usize, j: usize| {
@@ -211,9 +205,9 @@ mod tests {
         s.cfg = cfg.clone();
         for phase in [0.0, 0.25, 0.5] {
             s.clock.t = phase * s.scan_time;
-            let law = s.law_now();
-            let at = law.target().unwrap();
-            let want = s.solve().beam.pressure(at).norm();
+            let solved = s.solve();
+            let at = solved.law.target().unwrap();
+            let want = solved.beam.pressure(at).norm();
             let got = t.at(phase) as f64;
             assert!((got / want - 1.0).abs() < 0.01, "{phase}: {got} {want}");
         }

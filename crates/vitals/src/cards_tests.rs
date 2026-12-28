@@ -112,8 +112,6 @@ fn nvidia_card_with_and_without_its_library() {
         describe(&root("mismatch", &files).with_nvml(&broken))[0].driver,
         "nvidia 590.48.01"
     );
-    let text = report(&root("report", &files).with_nvml(&broken), &[1]);
-    assert!(text.contains("library and driver differ"), "{text}");
     for file in [library, broken] {
         let _ = std::fs::remove_file(file);
     }

@@ -2,13 +2,11 @@
 
 use std::f64::consts::{PI, TAU};
 
-use crate::{norm, sub, ArraySpec, Drive, Medium, C64, V3};
-
-/// Single-precision phasor.
-pub type C32 = num_complex::Complex<f32>;
+use crate::disc::{Disc, BLOCK, SMALL};
+use crate::{norm, sub, ArraySpec, Drive, Medium, C32, C64, V3};
 
 /// Series terms of 2J₁(x)/x in x²/4.
-const SERIES: [f64; 32] = {
+pub(crate) const SERIES: [f64; 32] = {
     let mut c = [1.0; 32];
     let mut k = 1;
     while k < 32 {
@@ -19,7 +17,7 @@ const SERIES: [f64; 32] = {
 };
 
 /// Hankel's large-x terms for J₁.
-const HANKEL: [f64; 18] = {
+pub(crate) const HANKEL: [f64; 18] = {
     let mut a = [1.0; 18];
     let mut k = 1;
     while k < 18 {
@@ -57,15 +55,6 @@ fn piston_sq(y: f64) -> f64 {
     even + y * odd
 }
 
-/// Bessel J₁, error below 1e-9.
-pub fn bessel_j1(x: f64) -> f64 {
-    if x.abs() < 12.0 {
-        0.5 * x * piston(x)
-    } else {
-        j1_large(x.abs()) * x.signum()
-    }
-}
-
 fn j1_large(x: f64) -> f64 {
     let v = 1.0 / x;
     let w = -v * v;
@@ -78,11 +67,12 @@ fn j1_large(x: f64) -> f64 {
     (2.0 / (PI * x)).sqrt() * (p * c - q * v * s)
 }
 
-/// Exact baffled piston, unit source strength.
+/// Exact baffled piston, unit source strength: what the fast formulas are tested against.
 ///
 /// Rayleigh integral reduced to the rim.
 /// `rel` is measured from its centre.
-pub fn piston_exact(k: f64, alpha: f64, radius: f64, rel: V3) -> C64 {
+#[cfg(test)]
+pub(crate) fn piston_exact(k: f64, alpha: f64, radius: f64, rel: V3) -> C64 {
     if rel[2] < 0.0 {
         return C64::new(0.0, 0.0);
     }
@@ -109,20 +99,9 @@ pub fn piston_exact(k: f64, alpha: f64, radius: f64, rel: V3) -> C64 {
     sum * (TAU / n as f64) / (g * PI * a * a)
 }
 
-/// Relative error of the simple model.
-///
-/// Spherical wave × directivity, one element.
-pub fn piston_model_error(k: f64, radius: f64, rel: V3) -> f64 {
-    let exact = piston_exact(k, 0.0, radius, rel);
-    let r = norm(rel).max(1e-9);
-    let s = rel[0].hypot(rel[1]) / r;
-    let simple = C64::from_polar(piston(k * radius * s) / r, -k * r);
-    (simple - exact).norm() / exact.norm().max(1e-30)
-}
-
 /// Ready-to-evaluate array and drive.
 ///
-/// Model: spherical wave × piston directivity.
+/// Model: spherical wave × piston directivity; near a wide element its own near field.
 #[derive(Clone, Debug)]
 pub struct Beam {
     pub elements: Vec<V3>,
@@ -137,27 +116,16 @@ pub struct Beam {
 impl Beam {
     pub fn new(spec: &ArraySpec, medium: &Medium, drive: &Drive) -> Self {
         let k = TAU / medium.wavelength(spec.freq_hz);
+        let drives = drive.amp.iter().zip(&drive.phase);
         Self {
             elements: spec.positions(),
-            weights: Self::strengths(spec, drive),
+            weights: drives
+                .map(|(a, p)| C64::from_polar(a * spec.source_pa_m, *p))
+                .collect(),
             k,
             alpha: medium.alpha_np(spec.freq_hz),
             ka: k * spec.radius,
         }
-    }
-
-    fn strengths(spec: &ArraySpec, drive: &Drive) -> Vec<C64> {
-        drive
-            .amp
-            .iter()
-            .zip(&drive.phase)
-            .map(|(a, p)| C64::from_polar(a * spec.source_pa_m, *p))
-            .collect()
-    }
-
-    /// New drive, same geometry.
-    pub fn redrive(&mut self, spec: &ArraySpec, drive: &Drive) {
-        self.weights = Self::strengths(spec, drive);
     }
 
     /// Element radius, metres.
@@ -169,6 +137,11 @@ impl Beam {
         TAU / self.k
     }
 
+    /// One of the elements, all alike.
+    pub fn disc(&self) -> Disc {
+        Disc::new(self.k, self.alpha, self.radius())
+    }
+
     /// Diameter of the enclosing circle.
     pub fn aperture(&self) -> f64 {
         let far = |p: &V3| p[0].hypot(p[1]);
@@ -176,14 +149,17 @@ impl Beam {
     }
 
     /// One element's transfer, unit source strength.
-    pub fn transfer(&self, n: usize, p: V3) -> C64 {
+    pub(crate) fn transfer(&self, n: usize, p: V3) -> C64 {
         let d = sub(p, self.elements[n]);
         if d[2] < 0.0 {
             // baffled: nothing behind
             return C64::new(0.0, 0.0);
         }
         let side = d[0] * d[0] + d[1] * d[1];
-        let rr = (side + d[2] * d[2]).max(1e-12);
+        if let Some(near) = self.disc().near(side, d[2]) {
+            return near;
+        }
+        let rr = (side + d[2] * d[2]).max(1e-18);
         let r = rr.sqrt();
         let shape = piston_sq(0.25 * self.ka * self.ka * side / rr);
         C64::from_polar(shape * (-self.alpha * r).exp() / r, -self.k * r)
@@ -197,13 +173,6 @@ impl Beam {
     /// Complex pressure amplitude, Pa.
     pub fn pressure(&self, p: V3) -> C64 {
         self.driven().map(|(n, w)| w * self.transfer(n, p)).sum()
-    }
-
-    /// Pressure if all arrived in phase.
-    pub fn coherent(&self, p: V3) -> f64 {
-        self.driven()
-            .map(|(n, w)| (w * self.transfer(n, p)).norm())
-            .sum()
     }
 
     /// Far-field strength towards `u`, Pa·m.
@@ -222,22 +191,6 @@ impl Beam {
             .sum();
         sum * piston(self.ka * u[0].hypot(u[1]))
     }
-
-    /// Pressure with exact piston near fields.
-    ///
-    /// Slow; mutual scattering still ignored.
-    pub fn pressure_exact(&self, p: V3) -> C64 {
-        let a = self.radius();
-        self.driven()
-            .map(|(n, w)| w * piston_exact(self.k, self.alpha, a, sub(p, self.elements[n])))
-            .sum()
-    }
-
-    /// Simple model's error here, relative.
-    pub fn model_error(&self, p: V3) -> f64 {
-        let exact = self.pressure_exact(p);
-        (self.pressure(p) - exact).norm() / exact.norm().max(1e-30)
-    }
 }
 
 /// Points per tile of a propagator.
@@ -246,61 +199,10 @@ const TILE: usize = 1024;
 /// Terms of the short series.
 const SHORT: usize = 12;
 
-/// Piston directivity against sin²θ.
-enum Directivity {
-    /// Small elements: series, vectorises.
-    Series([f32; SHORT]),
-    /// Value and step to the next.
-    Table { nodes: Vec<[f32; 2]>, scale: f32 },
-}
-
-impl Directivity {
-    fn new(ka: f64) -> Self {
-        if ka <= 4.0 {
-            let y = 0.25 * ka * ka;
-            return Self::Series(std::array::from_fn(|i| {
-                (SERIES[i] * y.powi(i as i32)) as f32
-            }));
-        }
-        // linear interpolation error under 1e-6
-        let n = (48.0 * ka * ka).clamp(256.0, 65_536.0) as usize;
-        let at = |i: usize| piston(ka * (i as f64 / n as f64).sqrt());
-        let mut next = at(0);
-        let nodes = (0..=n)
-            .map(|i| {
-                let here = next;
-                next = at(i + 1);
-                [here as f32, (next - here) as f32]
-            })
-            .collect();
-        Self::Table {
-            nodes,
-            scale: n as f32,
-        }
-    }
-
-    /// Multiply `gain` by the directivity.
-    fn apply(&self, sin2: &[f32; TILE], gain: &mut [f32; TILE]) {
-        match self {
-            Self::Series(c) => {
-                for i in 0..TILE {
-                    let mut v = c[SHORT - 1];
-                    for t in (0..SHORT - 1).rev() {
-                        v = v * sin2[i] + c[t];
-                    }
-                    gain[i] *= v;
-                }
-            }
-            Self::Table { nodes, scale } => {
-                for i in 0..TILE {
-                    let x = sin2[i] * scale;
-                    let n = (x as usize).min(nodes.len() - 1);
-                    let [v, d] = nodes[n];
-                    gain[i] *= v + d * (x - n as f32);
-                }
-            }
-        }
-    }
+/// Piston directivity against sin²θ, small elements.
+fn directivity(ka: f64) -> [f32; SHORT] {
+    let y = 0.25 * ka * ka;
+    std::array::from_fn(|i| (SERIES[i] * y.powi(i as i32)) as f32)
 }
 
 /// Every element's transfer to every point.
@@ -315,68 +217,26 @@ pub struct Propagator {
 }
 
 impl Propagator {
-    /// Points `origin + u·i/(nu−1) + v·j/(nv−1)`.
-    ///
-    /// Row by row: index j·nu + i.
-    pub fn plane(beam: &Beam, origin: V3, u: V3, v: V3, nu: usize, nv: usize) -> Self {
-        let mut out = Self::default();
-        out.set_plane(beam, origin, u, v, nu, nv);
-        out
-    }
-
-    pub fn points(beam: &Beam, points: &[V3]) -> Self {
-        let mut out = Self::default();
-        out.set_points(beam, points);
-        out
-    }
-
-    /// Like `plane`, keeping the memory.
-    pub fn set_plane(&mut self, beam: &Beam, origin: V3, u: V3, v: V3, nu: usize, nv: usize) {
-        let part = |i: usize, n: usize| i as f64 / (n.max(2) - 1) as f64;
-        self.build(beam, nu * nv, |i| {
-            let (s, t) = (part(i % nu, nu), part(i / nu, nv));
-            std::array::from_fn(|c| origin[c] + u[c] * s + v[c] * t)
-        });
-    }
-
-    /// Like `points`, keeping the memory.
+    /// Work out the transfers to these points, keeping the memory.
     pub fn set_points(&mut self, beam: &Beam, points: &[V3]) {
-        self.build(beam, points.len(), |i| points[i]);
-    }
-
-    /// Number of points.
-    pub fn len(&self) -> usize {
-        self.points
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.points == 0
-    }
-
-    /// Memory held, bytes.
-    pub fn bytes(&self) -> usize {
-        self.data.len() * 4
-    }
-
-    fn build(&mut self, beam: &Beam, points: usize, at: impl Fn(usize) -> V3) {
-        self.points = points;
+        self.points = points.len();
         self.elements = beam.elements.len();
-        let tiles = points.div_ceil(TILE);
+        let tiles = points.len().div_ceil(TILE);
         self.data.resize(tiles * self.elements * 2 * TILE, 0.0);
         if self.data.is_empty() {
             return;
         }
-        let shape = Directivity::new(beam.ka);
+        let shape = directivity(beam.ka);
+        let disc = beam.disc();
         let mut xyz = [[0.0; TILE]; 3];
-        for (t, tile) in self
-            .data
-            .chunks_exact_mut(self.elements * 2 * TILE)
-            .enumerate()
+        for (part, tile) in points
+            .chunks(TILE)
+            .zip(self.data.chunks_exact_mut(self.elements * 2 * TILE))
         {
             let mut far = 0.0f64;
             for i in 0..TILE {
                 // pad with the last point
-                let p = at((t * TILE + i).min(points - 1));
+                let p = part[i.min(part.len() - 1)];
                 far = far.max(norm(p));
                 for (line, c) in xyz.iter_mut().zip(p) {
                     line[i] = c;
@@ -387,7 +247,11 @@ impl Propagator {
                 let (re, im) = block.split_at_mut(TILE);
                 let re = re.try_into().expect("tile");
                 let im = im.try_into().expect("tile");
-                fill(beam, &shape, &xyz, *e, far + norm(*e), re, im);
+                if beam.ka <= SMALL {
+                    fill(beam, &shape, &xyz, *e, far + norm(*e), re, im);
+                } else {
+                    fill_wide(&disc, &xyz, *e, re, im);
+                }
             }
         }
     }
@@ -395,24 +259,6 @@ impl Propagator {
     /// Pressure at every point, Pa.
     pub fn sum(&self, weights: &[C64], out: &mut Vec<C32>) {
         out.resize(self.points, C32::default());
-        self.each_tile(weights, |start, re, im| {
-            for ((o, r), i) in out[start..].iter_mut().zip(re).zip(im) {
-                *o = C32::new(*r, *i);
-            }
-        });
-    }
-
-    /// Pressure amplitude at every point, Pa.
-    pub fn sum_abs(&self, weights: &[C64], out: &mut Vec<f32>) {
-        out.resize(self.points, 0.0);
-        self.each_tile(weights, |start, re, im| {
-            for ((o, r), i) in out[start..].iter_mut().zip(re).zip(im) {
-                *o = (r * r + i * i).sqrt();
-            }
-        });
-    }
-
-    fn each_tile(&self, weights: &[C64], mut done: impl FnMut(usize, &[f32; TILE], &[f32; TILE])) {
         if self.data.is_empty() {
             return;
         }
@@ -424,7 +270,8 @@ impl Propagator {
             .filter(|(_, w)| w.norm_sqr() > 0.0)
             .map(|(n, w)| (n * 2 * TILE, [w.re as f32, w.im as f32]))
             .collect();
-        for (t, tile) in self.data.chunks_exact(self.elements * 2 * TILE).enumerate() {
+        let tiles = self.data.chunks_exact(self.elements * 2 * TILE);
+        for (out, tile) in out.chunks_mut(TILE).zip(tiles) {
             let (mut re, mut im) = ([0.0f32; TILE], [0.0f32; TILE]);
             let (fours, rest) = on.as_chunks::<4>();
             for q in fours {
@@ -433,7 +280,9 @@ impl Propagator {
             for w in rest {
                 add(&mut re, &mut im, [part(tile, *w)]);
             }
-            done(t * TILE, &re, &im);
+            for ((o, r), i) in out.iter_mut().zip(re).zip(im) {
+                *o = C32::new(r, i);
+            }
         }
     }
 }
@@ -461,12 +310,34 @@ fn add<const N: usize>(re: &mut [f32; TILE], im: &mut [f32; TILE], parts: [Part;
     }
 }
 
-/// One element's transfer to one tile.
+/// One element's transfer to one tile, for an element of any width.
+fn fill_wide(
+    disc: &Disc,
+    xyz: &[[f64; TILE]; 3],
+    e: V3,
+    re: &mut [f32; TILE],
+    im: &mut [f32; TILE],
+) {
+    let [x, y, z] = xyz;
+    let parts = re.as_chunks_mut::<BLOCK>().0.iter_mut();
+    for (b, (re, im)) in parts.zip(im.as_chunks_mut::<BLOCK>().0).enumerate() {
+        let (mut side2, mut high) = ([0.0; BLOCK], [0.0; BLOCK]);
+        for i in 0..BLOCK {
+            let at = b * BLOCK + i;
+            let (dx, dy) = (x[at] - e[0], y[at] - e[1]);
+            side2[i] = dx * dx + dy * dy;
+            high[i] = z[at] - e[2];
+        }
+        disc.waves(&side2, &high, re, im);
+    }
+}
+
+/// One small element's transfer to one tile.
 ///
 /// Separate plain loops, so compilers vectorise.
 fn fill(
     beam: &Beam,
-    shape: &Directivity,
+    shape: &[f32; SHORT],
     xyz: &[[f64; TILE]; 3],
     e: V3,
     far: f64,
@@ -492,7 +363,7 @@ fn fill(
         let (dx, dy, dz) = (x[i] - e[0], y[i] - e[1], z[i] - e[2]);
         let side = dx * dx + dy * dy;
         let r = (side + dz * dz).sqrt();
-        let r = if r > 1e-6 { r } else { 1e-6 };
+        let r = if r > 1e-9 { r } else { 1e-9 };
         let inv = 1.0 / r;
         let front = if dz < 0.0 { 0.0 } else { inv };
         sin2[i] = (side * inv * inv) as f32;
@@ -504,13 +375,20 @@ fn fill(
     }
     for _ in 0..halvings {
         for l in &mut loss {
-            *l *= *l;
+            // processors are slow with the tiniest numbers
+            *l = if *l > 1e-30 { *l * *l } else { 0.0 };
         }
     }
     for i in 0..TILE {
         gain[i] *= loss[i] as f32;
     }
-    shape.apply(&sin2, &mut gain);
+    for i in 0..TILE {
+        let mut v = shape[SHORT - 1];
+        for t in (0..SHORT - 1).rev() {
+            v = v * sin2[i] + shape[t];
+        }
+        gain[i] *= v;
+    }
     for i in 0..TILE {
         // half angle within ±π/2
         let h = frac[i] * std::f32::consts::PI;
@@ -553,7 +431,7 @@ mod tests {
         let mut worst = 0.0f64;
         for i in -4000..=4000 {
             let x = i as f64 * 0.025;
-            worst = worst.max((bessel_j1(x) - j1_integral(x)).abs());
+            worst = worst.max((0.5 * x * piston(x) - j1_integral(x)).abs());
         }
         assert!(worst < 1e-9, "{worst:e}");
         for (x, d) in [
@@ -570,30 +448,89 @@ mod tests {
 
     #[test]
     fn fast_directivity_error_bound() {
-        for ka in [0.3, 3.3, 4.0, 4.1, 12.0, 30.0] {
-            let t = Directivity::new(ka);
+        for ka in [0.3, 3.3, SMALL] {
+            let t = directivity(ka);
             for i in 0..=5000 {
                 let s2 = i as f64 / 5000.0;
-                let (sin2, mut gain) = ([s2 as f32; TILE], [1.0; TILE]);
-                t.apply(&sin2, &mut gain);
-                let e = (gain[0] as f64 - piston(ka * s2.sqrt())).abs();
+                let v = t.iter().rev().fold(0.0, |v, c| v * s2 as f32 + c);
+                let e = (v as f64 - piston(ka * s2.sqrt())).abs();
                 assert!(e < 3e-6, "ka {ka}, {s2}: {e:e}");
             }
         }
     }
 
-    fn lone(radius: f64, medium: Medium) -> Beam {
-        let spec = ArraySpec {
-            layout: Layout::Line { n: 1 },
-            radius,
-            ..Default::default()
+    /// Largest error against the direct sum, over the largest level.
+    fn worst(b: &Beam, prop: &Propagator, pts: &[V3]) -> f64 {
+        let mut out = Vec::new();
+        prop.sum(&b.weights, &mut out);
+        assert_eq!(out.len(), pts.len());
+        let direct: Vec<C64> = pts.iter().map(|p| b.pressure(*p)).collect();
+        let peak = direct.iter().map(|p| p.norm()).fold(0.0, f64::max);
+        let err = |(d, o): (&C64, &C32)| (d - C64::new(o.re as f64, o.im as f64)).norm();
+        direct.iter().zip(&out).map(err).fold(0.0, f64::max) / peak
+    }
+
+    #[test]
+    fn propagator_equals_direct_sum() {
+        let focus = Law::Focus {
+            at: [0.02, 0.01, 0.1],
         };
-        Beam::new(&spec, &medium, &Law::Flat.drive(&spec.positions(), 1.0))
+        let twin = Law::Twin {
+            at: [0.0, 0.0, 0.1],
+        };
+        let mut beams = vec![default_beam(focus), default_beam(twin)];
+        // lossy, large ka, odd count, dead element
+        let spec = ArraySpec {
+            layout: Layout::Hex { rings: 3 },
+            pitch: 5e-3,
+            radius: 2.4e-3,
+            freq_hz: 3e6,
+            source_pa_m: 50.0,
+        };
+        let at = [0.0, 0.0, 0.05];
+        let k = TAU / Medium::Tissue.wavelength(3e6);
+        let d = Law::Focus { at }.drive(&spec.positions(), k).without(&[5]);
+        beams.push(Beam::new(&spec, &Medium::Tissue, &d));
+        // a plane that passes behind the array
+        let pts: Vec<V3> = (0..41 * 37)
+            .map(|i| {
+                let (s, t) = ((i % 41) as f64 / 40.0, (i / 41) as f64 / 36.0);
+                [0.1 * s - 0.05, 0.003 + 0.01 * t, 0.2 * t - 0.01]
+            })
+            .collect();
+        for b in &beams {
+            let mut prop = Propagator::default();
+            prop.set_points(b, &pts);
+            let e = worst(b, &prop, &pts);
+            assert!(e < 1e-5, "{e:e}");
+        }
+    }
+
+    #[test]
+    fn propagator_edge_sizes() {
+        let b = default_beam(Law::Flat);
+        let mut prop = Propagator::default();
+        let mut out = vec![C32::new(1.0, 0.0); 3];
+        prop.set_points(&b, &[]);
+        prop.sum(&b.weights, &mut out);
+        assert!(out.is_empty());
+        let pts: Vec<V3> = (0..TILE + 1)
+            .map(|i| [0.0, 0.0, 0.05 + 1e-4 * i as f64])
+            .collect();
+        for n in [TILE + 1, 7] {
+            prop.set_points(&b, &pts[..n]);
+            assert!(worst(&b, &prop, &pts[..n]) < 1e-5);
+        }
     }
 
     #[test]
     fn single_piston_far_field() {
-        let b = lone(4.5e-3, Medium::default());
+        let spec = ArraySpec {
+            layout: Layout::Line { n: 1 },
+            ..Default::default()
+        };
+        let flat = Law::Flat.drive(&spec.positions(), 1.0);
+        let b = Beam::new(&spec, &Medium::default(), &flat);
         let r = 2.0;
         let on = b.pressure([0.0, 0.0, r]).norm();
         let want = 2.7 / r * 10f64.powf(-1.3182 * r / 20.0);
@@ -651,21 +588,19 @@ mod tests {
         }
     }
 
+    /// Elements of 1 λ have no near field worth the name: 1 m away, and at the default focus.
     #[test]
-    fn simple_model_fails_only_up_close() {
-        let (k, a) = (732.27, 4.5e-3);
-        // far: both agree, all angles
+    fn small_elements_need_only_the_far_formula() {
+        let at = [0.0, 0.0, 0.1];
+        let b = default_beam(Law::Focus { at });
+        let exact = |n: usize, p: V3| piston_exact(b.k, b.alpha, b.radius(), sub(p, b.elements[n]));
         for deg in [0.0f64, 30.0, 60.0, 85.0] {
-            let u = unit(deg.to_radians(), 0.0);
-            let e = piston_model_error(k, a, [u[0], u[1], u[2]]);
+            let p = unit(deg.to_radians(), 0.0);
+            let e = (b.transfer(0, p) - exact(0, p)).norm() / exact(0, p).norm();
             assert!(e < 0.01, "{deg}: {e}");
         }
-        assert!(piston_model_error(k, a, [0.0, 0.0, 2e-3]) > 0.3);
-        // array at the default focus
-        let e = default_beam(Law::Focus {
-            at: [0.0, 0.0, 0.1],
-        })
-        .model_error([0.0, 0.0, 0.1]);
+        let all: C64 = (0..64).map(|n| b.weights[n] * exact(n, at)).sum();
+        let e = (b.pressure(at) - all).norm() / all.norm();
         assert!(e < 0.05, "{e}");
     }
 
@@ -704,6 +639,12 @@ mod tests {
         }
     }
 
+    /// Every element at 2.7 Pa·m, with the phases of the law.
+    fn drive(b: &mut Beam, law: Law) {
+        let phases = law.drive(&b.elements, b.k).phase;
+        b.weights = phases.iter().map(|p| C64::from_polar(2.7, *p)).collect();
+    }
+
     /// 24 elements on a circle.
     fn ring(law: Law) -> Beam {
         let mut b = default_beam(Law::Flat);
@@ -713,8 +654,7 @@ mod tests {
                 [0.04 * u[0], 0.04 * u[1], 0.0]
             })
             .collect();
-        let phases = law.drive(&b.elements, b.k).phase;
-        b.weights = phases.iter().map(|p| C64::from_polar(2.7, *p)).collect();
+        drive(&mut b, law);
         b
     }
 
@@ -725,23 +665,40 @@ mod tests {
         let b = ring(Law::Focus { at });
         let one = 2.7 * b.transfer(0, at).norm();
         assert!((b.pressure(at).norm() / one - 24.0).abs() < 1e-9);
-        assert!((b.coherent(at) / one - 24.0).abs() < 1e-9);
     }
 
+    /// The level at the focus and the −6 dB width across it.
     #[test]
-    fn focus_pressure_reference_sums() {
+    fn focus_reference_sums() {
         // independent NumPy sums, λ = 8.580 mm
         let mut b = default_beam(Law::Flat);
         b.k = 732.27;
         b.ka = b.k * 4.5e-3;
         b.alpha = 0.15177;
-        for (z, want) in [(0.1, 1431.7), (0.15, 1037.2), (0.2, 799.3), (0.3, 538.6)] {
+        for (z, want, width_mm) in [
+            (0.1, 1431.7, 14.33),
+            (0.2, 799.3, 26.68),
+            (0.3, 538.6, 39.43),
+        ] {
             let at = [0.0, 0.0, z];
-            let d = Law::Focus { at }.drive(&b.elements, b.k);
-            b.redrive(&ArraySpec::default(), &d);
+            drive(&mut b, Law::Focus { at });
             let p = b.pressure(at).norm();
             assert!((p / want - 1.0).abs() < 2e-4, "{z}: {p} {want}");
+            let side = b.pressure([0.5e-3 * width_mm, 0.0, z]).norm();
+            assert!((side / p - 0.5).abs() < 2e-3, "{z}: {side} of {p}");
         }
+    }
+
+    /// PTB's scan of 16 × 16 such elements, focused 0.2 m ahead, has maxima near 200 mm aside.
+    #[test]
+    fn published_grating_lobe_in_the_focal_plane() {
+        let mut b = default_beam(Law::Flat);
+        b.elements = Layout::Grid { nx: 16, ny: 16 }.positions(0.01);
+        let at = [0.0, 0.0, 0.2];
+        drive(&mut b, Law::Focus { at });
+        let level = |mm: i32| b.pressure([1e-3 * f64::from(mm), 0.0, 0.2]).norm();
+        let top = (180..230).max_by(|x, y| level(*x).total_cmp(&level(*y)));
+        assert!((203..=209).contains(&top.unwrap()), "{top:?}");
     }
 
     #[test]
@@ -807,131 +764,6 @@ mod tests {
             };
             let twist: f64 = (0..360).map(|i| (ring(i + 1) / ring(i)).arg()).sum();
             assert!((twist - TAU * charge as f64).abs() < 1e-6, "{charge}");
-        }
-    }
-
-    fn worst(b: &Beam, prop: &Propagator, pts: &[V3]) -> f64 {
-        let (mut out, mut abs) = (Vec::new(), Vec::new());
-        prop.sum(&b.weights, &mut out);
-        prop.sum_abs(&b.weights, &mut abs);
-        assert_eq!((out.len(), abs.len()), (pts.len(), pts.len()));
-        let direct: Vec<C64> = pts.iter().map(|p| b.pressure(*p)).collect();
-        let peak = direct.iter().map(|p| p.norm()).fold(0.0, f64::max);
-        let err = |(d, (o, a)): (&C64, (&C32, &f32))| {
-            let o = C64::new(o.re as f64, o.im as f64);
-            (d - o).norm().max((d.norm() - *a as f64).abs())
-        };
-        direct
-            .iter()
-            .zip(out.iter().zip(&abs))
-            .map(err)
-            .fold(0.0, f64::max)
-            / peak
-    }
-
-    #[test]
-    fn propagator_equals_direct_sum() {
-        let mut beams = vec![
-            default_beam(Law::Focus {
-                at: [0.02, 0.01, 0.1],
-            }),
-            default_beam(Law::Twin {
-                at: [0.0, 0.0, 0.1],
-            }),
-        ];
-        // lossy, large ka, odd count, dead element
-        let spec = ArraySpec {
-            layout: Layout::Hex { rings: 3 },
-            pitch: 5e-3,
-            radius: 2.4e-3,
-            freq_hz: 3e6,
-            source_pa_m: 50.0,
-        };
-        let e = spec.positions();
-        let d = Law::Focus {
-            at: [0.0, 0.0, 0.05],
-        }
-        .drive(&e, TAU / Medium::Tissue.wavelength(3e6))
-        .without(&[5]);
-        beams.push(Beam::new(&spec, &Medium::Tissue, &d));
-        for b in &beams {
-            // plane passes behind the array
-            let (o, u, v) = ([-0.05, 0.003, -0.01], [0.1, 0.0, 0.0], [0.0, 0.01, 0.2]);
-            let (nu, nv) = (41, 37);
-            let prop = Propagator::plane(b, o, u, v, nu, nv);
-            let pts: Vec<V3> = (0..nu * nv)
-                .map(|i| {
-                    let (s, t) = ((i % nu) as f64 / 40.0, (i / nu) as f64 / 36.0);
-                    std::array::from_fn(|c| o[c] + u[c] * s + v[c] * t)
-                })
-                .collect();
-            let e = worst(b, &prop, &pts);
-            assert!(e < 1e-5, "{e:e}");
-            assert!(worst(b, &Propagator::points(b, &pts), &pts) < 1e-5);
-        }
-    }
-
-    #[test]
-    fn propagator_edge_sizes() {
-        let b = default_beam(Law::Flat);
-        let mut out = vec![C32::new(1.0, 0.0); 3];
-        Propagator::points(&b, &[]).sum(&b.weights, &mut out);
-        assert!(out.is_empty());
-        let pts: Vec<V3> = (0..TILE + 1)
-            .map(|i| [0.0, 0.0, 0.05 + 1e-4 * i as f64])
-            .collect();
-        let mut prop = Propagator::points(&b, &pts);
-        assert!(worst(&b, &prop, &pts) < 1e-5);
-        prop.set_points(&b, &pts[..7]);
-        assert_eq!(prop.len(), 7);
-        assert!(worst(&b, &prop, &pts[..7]) < 1e-5);
-    }
-
-    #[test]
-    #[ignore = "timing"]
-    fn propagator_times() {
-        for n in [8, 16] {
-            let spec = ArraySpec {
-                layout: Layout::Grid { nx: n, ny: n },
-                ..Default::default()
-            };
-            let m = Medium::default();
-            let law = Law::Focus {
-                at: [0.0, 0.0, 0.1],
-            };
-            let k = TAU / m.wavelength(40e3);
-            let b = Beam::new(&spec, &m, &law.drive(&spec.positions(), k));
-            let (o, u, v) = ([-0.1, 0.0, 0.0], [0.2, 0.0, 0.0], [0.0, 0.0, 0.2]);
-            let mut prop = Propagator::default();
-            let (mut out, mut abs) = (Vec::new(), Vec::new());
-            let mut best = [f64::MAX; 4];
-            let mut time = |i: usize, f: &mut dyn FnMut()| {
-                let t = std::time::Instant::now();
-                f();
-                best[i] = best[i].min(t.elapsed().as_secs_f64() * 1e3);
-            };
-            for i in 0..80 {
-                if i < 15 {
-                    time(0, &mut || prop.set_plane(&b, o, u, v, 160, 160));
-                }
-                time(1, &mut || prop.sum(&b.weights, &mut out));
-                time(2, &mut || prop.sum_abs(&b.weights, &mut abs));
-            }
-            time(3, &mut || {
-                for i in 0..2560 {
-                    let x = -0.1 + 0.2 * (i % 160) as f64 / 159.0;
-                    std::hint::black_box(b.pressure([x, 0.0, 0.01 + 1e-3 * (i / 160) as f64]));
-                }
-            });
-            println!(
-                "{:3} elements × 160²: build {:.1} ms, sum {:.2} ms, sum_abs {:.2} ms, direct {:.0} ms, {} MB",
-                n * n,
-                best[0],
-                best[1],
-                best[2],
-                best[3] * 10.0,
-                prop.bytes() / 1_000_000
-            );
         }
     }
 }

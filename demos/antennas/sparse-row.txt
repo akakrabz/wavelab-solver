@@ -1,5 +1,6 @@
 # Five elements that pretend to be seventeen
-# See: Five dipoles 2 λ apart are as long as seventeen at λ/2, and the beam is as narrow, 5.2° against 6.0°. But eight beams leave instead of two, and the gain is 9.0 dBi instead of 15.7: length buys sharpness, only number buys gain.
+# See: Five dipoles 2 λ apart, a row 8 λ long, as long as seventeen dipoles at λ/2. Its beam at 90° is 5.2° wide, against 6.0° for the seventeen. But eight equal beams leave in the azimuth cut instead of two, and the gain is 9.0 dBi instead of 15.7.
+# Why: The length of the row sets the width of its beam. The spacing sets the number of beams: neighbours are in step wherever d · cos φ is a whole number of wavelengths. With d = 2 λ that is so for cos φ = 0, ±0.5 and ±1, which are eight directions. They share the power, so the gain goes with the number of elements and not with the length. A receiver with such a row sees fine detail, but it cannot tell through which beam a signal came.
 # Try: `set elements 17` and then `set spacing_wl 0.5` leaves two beams, the wanted one and its mirror image.
 new
 theme dark

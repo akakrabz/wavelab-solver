@@ -1,13 +1,14 @@
 # A mobile mast looks 8° down
-# See: Eight dipoles in a tall pipe, 0.8 λ apart, each fed 40° ahead of the one below: the flat disc becomes a shallow cone, 8° below the horizon all round, with 11.1 dBi. Nothing on the mast is tilted.
-# Try: `set steer_deg 90` makes the disc flat again, and half of its power flies over the town.
+# See: Eight dipoles in a tall pipe, 0.8 λ apart, at 1.8 GHz. The pattern is a flat disc bent into a shallow cone, 8° below the horizon all round, with 11.1 dBi. No part of the mast is tilted.
+# Why: Each dipole is fed 40° ahead of the one below it. On the way down the wave of the upper dipole has the longer path, by d · sin δ, where δ is the angle below the horizon. At one angle this path uses up the 40°, and all eight add there: sin δ = (40° / 360°) · λ/d = 0.139, so δ = 8.0°. The operator tilts the beam by changing the phases. A lower beam disturbs the next cell less.
+# Try: `set steer_deg 90` feeds all of them in phase: the disc is flat again, and half of its power leaves above the horizon.
 new
 theme dark
 tab antenna
 set frequency 1.8GHz
 set element dipole
-set axis collinear
 set elements 8
+set axis collinear
 set spacing_wl 0.8
 set steer_deg 98
 set view 3-d

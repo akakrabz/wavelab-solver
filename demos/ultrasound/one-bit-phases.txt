@@ -1,5 +1,6 @@
 # One-bit phases make a twin beam
-# See: 16 elements steered to 25° with only two phases, 0° and 180°, as when a driver just swaps its wires. Plus and minus know no left or right, so an equal beam goes to the other side, and 3.9 dB are lost.
+# See: 16 elements steered to 25° with only two phases, 0° and 180°: two colours in the picture of the array. The pattern has two equal beams, near 24° and −24°, and 3.9 dB are lost.
+# Why: To steer to one side, the phase must grow along the row; to steer to the other side, it must fall. A driver that can only swap its two wires makes 0° or 180°, plus or minus. Growing and falling phases are then rounded to the same signs, so the row sends equally to both sides. With N phases a beam keeps sin(π/N) / (π/N) of its pressure: 2/π = 0.64 for two, which is 3.9 dB less.
 # Try: `set ultrasound.drive.phase_steps 4`: with quarter turns the twin is gone, the loss is 0.8 dB and the worst lobe 8.6 dB down.
 # Picture: 1200x800 dark 1.2
 new

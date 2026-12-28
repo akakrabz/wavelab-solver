@@ -1,0 +1,59 @@
+# J-pole: match the end of a wire
+# About: You can match an antenna of several kilohms to a 50 Ω cable with a piece of line, and tune it to your frequency.
+new
+tab antenna
+set element j-pole
+set frequency 146MHz
+set j_pole.wire_diameter 6mm
+set j_pole.spacing 24mm
+set j_pole.radiator_wl 0.4765
+set j_pole.section_wl 0.253
+set j_pole.tap_wl 0.039
+set view match
+
+## A dipole fed at its end
+# The upper part of the long wire, the radiator, is almost λ/2 long at 146 MHz. It is a half-wave dipole with the usual 2.15 dBi, but the feed comes from below, at its end.
+# At the end the current (orange) is almost zero and the voltage (blue) is at its highest. Their ratio is the end impedance in the readout, 3353 Ω. A 50 Ω cable connected there would get 94 % of its power back.
+# Point: J-pole
+
+## A line with every resistance
+# Below the radiator is the section: two wires λ/4 long, joined at the bottom. At this short the voltage is almost zero and the current high; at the top it is the other way round. In between lies every ratio of the two, from almost 0 Ω to more than 3 kΩ.
+# The cable is connected at the tap (yellow). The section itself sends almost nothing, because its two currents are opposite (arrows).
+# Point: section
+
+## Your turn: find 50 Ω
+# The tap is too high, at 8.0 cm: the cable sees 165 − j58 Ω. The plot at the top right shows the resistance R and the reactance X, the part that stores energy, for every height.
+# Click in this plot where R crosses the dashed line of the 50 Ω feeder, then drag the yellow line to correct it. X is zero at the same height, because the section has the right length.
+# Point: tap
+# Goal: antenna.j_pole.tap_wl 0.0165..0.0205
+# Answer: set j_pole.tap_wl 0.0185
+set j_pole.tap_wl 0.039
+
+## What the SWR tells
+# The plot at the bottom right shows the standing wave ratio, SWR, over the frequency. At SWR 1 all power enters the antenna. At SWR 2, 11 % of it comes back, and this is often taken as the limit.
+# Here the SWR is below 2 from 143.4 to 148.6 MHz, a band of 3.5 %. Farther away the wire and the section no longer have the right length in wavelengths.
+set j_pole.tap_wl 0.0185
+
+## Your turn: the wire is too long
+# This radiator is exactly λ/2 long, and the lowest SWR has moved down to 142.5 MHz. The ends of a real wire have extra capacitance, so the wire acts longer than it is.
+# Shorten it with the slider radiator, under Element, until the lowest point of the SWR curve is back on the yellow line at 146 MHz.
+# Point: radiator
+# Goal: antenna.j_pole.radiator_wl 0.471..0.482
+# Answer: set j_pole.radiator_wl 0.4765
+set j_pole.radiator_wl 0.5
+
+## Your turn: another pipe
+# Now the J-pole is made of 15 mm copper pipe. Its radiator already has the right length, 0.4708 λ, but the section and the tap are those of the thin rod, and the SWR is 1.60.
+# Press Tap for a match, under Element. It works out the section and the tap together for SWR 1. Resonant radiator, the button near it, does the same for the wire above.
+# Point: Tap for a match
+# Goal: antenna.j_pole.section_wl 0.246..0.2505
+# Answer: set j_pole.section_wl 0.2483
+set j_pole.wire_diameter 15mm
+set j_pole.spacing 30mm
+set j_pole.radiator_wl 0.4708
+set j_pole.section_wl 0.253
+set j_pole.tap_wl 0.0185
+
+## What you know now
+# On a shorted section λ/4 long the resistance rises from almost zero to that of the antenna, and the tap picks the value that the cable needs. The length of the radiator decides at which frequency the match lies.
+# Go on with `demo j-pole-ribbon`, a J-pole made of TV cable, and `demo j-pole-70cm`, where a thicker wire gives a wider band.

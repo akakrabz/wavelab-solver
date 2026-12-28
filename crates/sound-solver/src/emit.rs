@@ -1,7 +1,7 @@
 //! What a surface with known pressure and flux sends to points and far away.
 
 use crate::card::Patch;
-use crate::matrix::{fused, has_wide, wave, Lanes, Shape, Slot, L, NONE};
+use crate::matrix::{fused, wave, Lanes, Shape, Slot, L, NONE};
 use crate::panel::Panel;
 use crate::rules::{sin_cos_f32, SIX};
 use crate::source::Known;
@@ -12,10 +12,13 @@ use std::f64::consts::PI;
 
 const ZERO: C64 = C64::new(0.0, 0.0);
 
-/// Pressure and flux at the corners of every triangle, and the part of the sound that comes on top.
+/// Pressure and flux at the corners of a triangle.
+pub type Corners = ([C64; 3], [C64; 3]);
+
+/// The sound on all triangles, and the parts of it that come on top in closed form, with their weights.
 pub struct Sheet {
-    pub known: Known,
-    pub corners: Vec<([C64; 3], [C64; 3])>,
+    known: Vec<(C64, Known)>,
+    corners: Vec<Corners>,
     /// The same at the points of every slot, times weight, area and 1/4π.
     lit: Vec<Vec<Lit>>,
 }
@@ -26,7 +29,7 @@ struct Lit {
 }
 
 impl Sheet {
-    pub fn new(shape: &Shape, known: Known, corners: Vec<([C64; 3], [C64; 3])>) -> Self {
+    pub fn new(shape: &Shape, known: Vec<(C64, Known)>, corners: Vec<Corners>) -> Self {
         let lit = shape
             .blocks
             .iter()
@@ -65,21 +68,26 @@ impl Sheet {
             lit,
         }
     }
+
+    /// The parts that come on top, at x.
+    pub fn known(&self, x: V3) -> C64 {
+        self.known.iter().map(|(w, s)| w * s.value(x)).sum()
+    }
 }
 
 /// Far field of several sheets of one shape in one direction: (1/4π) ∫ (jk d·n p − ∂p/∂n) e^(jk d·y).
 pub fn far(shape: &Shape, sheets: &[Sheet], k: f64, to: V3) -> Vec<C64> {
-    let wide = has_wide();
-    let mut out: Vec<C64> = sheets.iter().map(|s| s.known.far(to)).collect();
+    let known = |s: &Sheet| s.known.iter().map(|(w, s)| w * s.far(to)).sum();
+    let mut out: Vec<C64> = sheets.iter().map(known).collect();
     let d = to.map(|v| v as f32);
     for (b, block) in shape.blocks.iter().enumerate() {
         let turn = C64::from_polar(1.0, k * dot(to, block.centre));
         for (s, slot) in block.lanes.iter().enumerate() {
             let mut waves = [[NONE; 3]; 6];
-            phases(wide, slot, block.points, d, k as f32, &mut waves);
+            phases(slot, block.points, d, k as f32, &mut waves);
             for (out, sheet) in out.iter_mut().zip(sheets) {
                 let mut sum = [0.0; 2];
-                gather(wide, &waves, block.points, &sheet.lit[b][s], &mut sum);
+                gather(&waves, block.points, &sheet.lit[b][s], &mut sum);
                 *out += turn * C64::new(sum[0], sum[1]);
             }
         }
@@ -196,7 +204,6 @@ crate::matrix::wide!(near, near_wide, near_in, (slot: &Slot, points: usize, lit:
 /// The integral over the surface at x, without the known part. `None` inside a body. A point on the
 /// surface gets the value just outside.
 pub fn at(shape: &Shape, sheet: &Sheet, k: f64, x: V3) -> Option<C64> {
-    let wide = has_wide();
     let (mut sum, mut angle) = (ZERO, 0.0);
     let mut close: Vec<u32> = Vec::new();
     for (b, block) in shape.blocks.iter().enumerate() {
@@ -222,7 +229,6 @@ pub fn at(shape: &Shape, sheet: &Sheet, k: f64, x: V3) -> Option<C64> {
                 }
             }
             near(
-                wide,
                 slot,
                 block.points,
                 &sheet.lit[b][s],
@@ -255,7 +261,7 @@ fn finish(
     let mut size = f64::MAX;
     for &t in close {
         let p = &shape.panels[t as usize];
-        if norm(sub(p.nearest(x).0, x)) < 1e-6 * p.radius {
+        if norm(sub(p.nearest(x), x)) < 1e-6 * p.radius {
             out = add(out, p.normal);
             size = size.min(p.radius);
         }
@@ -278,9 +284,9 @@ fn finish(
 /// Triangles nearer than this many radii are left out by the six-point rule.
 const REACH: f64 = 4.0;
 
-/// Every triangle with six points, in the order of the mesh, for [`card::waves`].
+/// Every triangle with six points, in the order of the mesh, for [`crate::card::waves`].
 pub fn patches(shape: &Shape, sheet: &Sheet) -> Vec<Patch> {
-    let one = |(p, (w, g)): (&Panel, &([C64; 3], [C64; 3]))| {
+    let one = |(p, (w, g)): (&Panel, &Corners)| {
         let mix = |v: &[C64; 3], q: usize| {
             let (b, share) = SIX[q];
             let v =

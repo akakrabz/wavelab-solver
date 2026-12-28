@@ -1,9 +1,9 @@
 //! ∫∫ over two triangles that are close to each other or touch, in double precision.
 
-use crate::panel::Panel;
-use crate::rules::{gauss, sin_cos, Point, SIX, THREE, TWELVE};
+use crate::panel::{quarters, within, Panel, Piece, WHOLE};
+use crate::rules::{gauss, has_wide, sin_cos, Point, SIX, THREE, TWELVE};
 use crate::C64;
-use parts::{dot, norm, sub, V3};
+use parts::{dot, norm, sub};
 use std::f64::consts::PI;
 
 const ZERO: C64 = C64::new(0.0, 0.0);
@@ -53,21 +53,20 @@ pub struct Pairs {
 
 impl Pairs {
     pub fn new(k: f64) -> Self {
-        Self::with(k, 4, 4)
+        Self::with(k, 4)
     }
 
     /// Relative coordinates that cancel the singularity: Sauter and Schwab, Boundary Element Methods,
-    /// 5.2. `radial` and `around` are the points per direction.
-    pub fn with(k: f64, radial: usize, around: usize) -> Self {
-        let xi = gauss(radial);
-        let eta = gauss(around);
+    /// 5.2, with so many points per direction.
+    fn with(k: f64, points: usize) -> Self {
+        let line = gauss(points);
         let (mut same, mut edge, mut corner) = (vec![], vec![], vec![]);
         // their triangle is 0 < x₂ < x₁ < 1; both triangles together have the measure 1/4
         let hats = |s: f64, p: (f64, f64)| [1.0 - s * p.0, s * (p.0 - p.1), s * p.1];
-        for &(s, ws) in &xi {
-            for &(a, wa) in &eta {
-                for &(b, wb) in &eta {
-                    for &(c, wc) in &eta {
+        for &(s, ws) in &line {
+            for &(a, wa) in &line {
+                for &(b, wb) in &line {
+                    for &(c, wc) in &line {
                         let w = 4.0 * s.powi(3) * ws * wa * wb * wc;
                         let both = |out: &mut Vec<Double>, p, q, w| {
                             out.push((hats(s, p), hats(s, q), w));
@@ -127,31 +126,15 @@ impl Pairs {
             }
         }
         // shared corners first, in the same order on both sides
-        let turn = |n: usize, side: fn((usize, usize)) -> usize| {
-            let mut p = [0, 1, 2];
-            match n {
-                1 => {
-                    let a = side(touch[0]);
-                    p = [a, (a + 1) % 3, (a + 2) % 3];
-                }
-                2 => {
-                    let (a, b) = (side(touch[0]), side(touch[1]));
-                    p = [a, b, 3 - a - b];
-                }
-                _ => {}
-            }
-            p
-        };
-        let rule = match n {
+        let one = |a: usize| [a, (a + 1) % 3, (a + 2) % 3];
+        let two = |a: usize, b: usize| [a, b, 3 - a - b];
+        let [(a, b), (c, d), _] = touch;
+        let (rule, p, q) = match n {
             0 => return self.apart(s, t),
-            1 => &self.corner,
-            2 => &self.edge,
-            _ => &self.same,
+            1 => (&self.corner, one(a), one(b)),
+            2 => (&self.edge, two(a, c), two(b, d)),
+            _ => (&self.same, [0, 1, 2], [0, 1, 2]),
         };
-        let (p, q) = (
-            turn(n, |x| x.0),
-            if n == 3 { [0, 1, 2] } else { turn(n, |x| x.1) },
-        );
         let mut out = Local::EMPTY;
         let mut lane = Lane::new(s, t, self.k);
         for (a, b, w) in rule {
@@ -166,25 +149,30 @@ impl Pairs {
         (out, out.back())
     }
 
+    /// One rule on both triangles.
+    fn plain(&self, s: &Panel, t: &Panel, rule: &[Point]) -> Local {
+        let mut out = Local::EMPTY;
+        let mut lane = Lane::new(s, t, self.k);
+        for (a, u) in rule {
+            for (b, v) in rule {
+                lane.push(*a, *b, u * v, &mut out);
+            }
+        }
+        lane.flush(&mut out);
+        out
+    }
+
     /// Triangles that do not touch.
     fn apart(&self, s: &Panel, t: &Panel) -> (Local, Local) {
         let gap = norm(sub(s.centre, t.centre)) / (s.radius + t.radius);
-        let mut out = Local::EMPTY;
         if gap > NEAR {
-            let rule: &[Point] = if gap > 1.5 { &SIX } else { &TWELVE };
-            let mut lane = Lane::new(s, t, self.k);
-            for (a, u) in rule {
-                for (b, v) in rule {
-                    lane.push(*a, *b, u * v, &mut out);
-                }
-            }
-            lane.flush(&mut out);
+            let out = self.plain(s, t, if gap > 1.5 { &SIX } else { &TWELVE });
             return (out, out.back());
         }
-        let whole = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-        self.outer(s, whole, t, 0, &mut out);
+        let mut out = Local::EMPTY;
+        self.outer(s, WHOLE, t, 0, &mut out);
         let mut back = Local::EMPTY;
-        self.outer(t, whole, s, 0, &mut back);
+        self.outer(t, WHOLE, s, 0, &mut back);
         out.turned = turned(&back.double);
         back.turned = turned(&out.double);
         (out, back)
@@ -192,20 +180,17 @@ impl Pairs {
 
     /// The inner integral is exact at every point; the outer one is over pieces of `s` that are small
     /// against their distance from `t`.
-    fn outer(&self, s: &Panel, part: [[f64; 3]; 3], t: &Panel, depth: usize, out: &mut Local) {
-        let corners = part.map(|b| s.at(&b));
-        let middle: V3 = std::array::from_fn(|a| corners.iter().map(|c| c[a]).sum::<f64>() / 3.0);
+    fn outer(&self, s: &Panel, piece: Piece, t: &Panel, depth: i32, out: &mut Local) {
+        let corners = piece.map(|b| s.at(&b));
+        let middle = std::array::from_fn(|a| corners.iter().map(|c| c[a]).sum::<f64>() / 3.0);
         let radius = corners
             .map(|c| norm(sub(c, middle)))
             .into_iter()
             .fold(0.0, f64::max);
-        let gap = norm(sub(t.nearest(middle).0, middle));
-        let mix = |b: &[f64; 3], of: &[[f64; 3]; 3]| -> [f64; 3] {
-            std::array::from_fn(|i| (0..3).map(|j| b[j] * of[j][i]).sum())
-        };
+        let gap = norm(sub(t.nearest(middle), middle));
         if gap < 1.6 * radius && depth < 12 {
-            for q in Panel::quarters() {
-                self.outer(s, q.map(|b| mix(&b, &part)), t, depth + 1, out);
+            for q in quarters() {
+                self.outer(s, q.map(|b| within(&piece, &b)), t, depth + 1, out);
             }
             return;
         }
@@ -214,9 +199,9 @@ impl Pairs {
             g if g > 3.5 => &SIX,
             _ => &TWELVE,
         };
-        let area = s.area * 0.25f64.powi(depth as i32);
+        let area = s.area * 0.25f64.powi(depth);
         for (b, w) in rule {
-            let b = mix(b, &part);
+            let b = within(&piece, b);
             let (single, double) = t.potentials(s.at(&b), self.k);
             for i in 0..3 {
                 for j in 0..3 {
@@ -275,16 +260,13 @@ impl<'a> Lane<'a> {
 
     fn flush(&mut self, out: &mut Local) {
         self.w[self.n..].fill(0.0);
+        self.n = 0;
         #[cfg(target_arch = "x86_64")]
-        if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
-        {
-            // SAFETY: the processor has these instructions
-            unsafe { self.work_wide(out) };
-            self.n = 0;
-            return;
+        if has_wide() {
+            // SAFETY: the processor has AVX2 and FMA
+            return unsafe { self.work_wide(out) };
         }
         self.work(out);
-        self.n = 0;
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -357,10 +339,12 @@ pub fn entries(s: &Panel, t: &Panel, l: &Local, k: f64) -> [[C64; 3]; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::matrix::{FAR, SMALL};
+    use parts::{add, scale, V3};
 
     #[test]
     fn touching_rules_cover_both_triangles_once() {
-        let p = Pairs::with(1.0, 5, 5);
+        let p = Pairs::with(1.0, 5);
         let fact = |n: usize| (1..=n).product::<usize>() as f64;
         let mean = |a: usize, b: usize| 2.0 * fact(a) * fact(b) / fact(a + b + 2);
         for rule in [&p.same, &p.edge, &p.corner] {
@@ -384,28 +368,25 @@ mod tests {
     /// Outer integral by fine subdivision towards the other triangle, inner one exact.
     fn slow(s: &Panel, t: &Panel, k: f64) -> Local {
         let mut out = Local::EMPTY;
-        fn go(s: &Panel, part: [[f64; 3]; 3], t: &Panel, k: f64, depth: i32, out: &mut Local) {
-            let mix = |b: &[f64; 3]| -> [f64; 3] {
-                std::array::from_fn(|i| (0..3).map(|j| b[j] * part[j][i]).sum())
-            };
-            let c = s.at(&mix(&[1.0 / 3.0; 3]));
+        fn go(s: &Panel, piece: Piece, t: &Panel, k: f64, depth: i32, out: &mut Local) {
+            let c = s.at(&within(&piece, &[1.0 / 3.0; 3]));
             let radius = s.radius * 0.5f64.powi(depth);
             // the potential has kinks only at the rim of t
             let rim = (0..3)
                 .map(|e| {
                     let (a, b) = (t.corners[(e + 1) % 3], t.edges[e]);
                     let f = (dot(sub(c, a), b) / dot(b, b)).clamp(0.0, 1.0);
-                    norm(sub(c, parts::add(a, parts::scale(b, f))))
+                    norm(sub(c, add(a, scale(b, f))))
                 })
                 .fold(f64::MAX, f64::min);
             if (rim < 2.0 * radius && depth < 8) || depth < 1 {
-                for q in Panel::quarters() {
-                    go(s, q.map(|b| mix(&b)), t, k, depth + 1, out);
+                for q in quarters() {
+                    go(s, q.map(|b| within(&piece, &b)), t, k, depth + 1, out);
                 }
                 return;
             }
             for (b, w) in TWELVE {
-                let b = mix(&b);
+                let b = within(&piece, &b);
                 let (g, h) = t.potentials(s.at(&b), k);
                 for i in 0..3 {
                     for j in 0..3 {
@@ -416,8 +397,7 @@ mod tests {
                 }
             }
         }
-        let whole = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-        go(s, whole, t, k, 0, &mut out);
+        go(s, WHOLE, t, k, 0, &mut out);
         out
     }
 
@@ -471,18 +451,10 @@ mod tests {
             );
         }
         // ∂G/∂n_x is ∂G/∂n_y with the triangles exchanged
-        for t in [tri([4, 2, 1]), tri([8, 7, 5])] {
-            let (s, i) = (
-                tri(base),
-                if t.corners[1] == q[2] {
-                    [4, 2, 1]
-                } else {
-                    [8, 7, 5]
-                },
-            );
-            let (one, two) = (p.both(&s, &t, base, i).0, p.both(&t, &s, i, base).0);
-            let back = std::array::from_fn(|a| std::array::from_fn(|b| two.double[b][a]));
-            let e = worst(&one.turned, &back);
+        for other in [[4, 2, 1], [8, 7, 5]] {
+            let (s, t) = (tri(base), tri(other));
+            let (one, two) = (p.both(&s, &t, base, other).0, p.both(&t, &s, other, base).0);
+            let e = worst(&one.turned, &turned(&two.double));
             println!("turned: {e:.1e}");
             assert!(e < 3e-3);
         }
@@ -515,75 +487,35 @@ mod tests {
         }
     }
 
-    /// Errors by distance, for choosing the limits.
+    /// Pairs at the limits of `FAR` in `matrix.rs`, from all sides, with the rules that are used beyond.
     #[test]
-    #[ignore = "prints a table"]
-    fn errors_by_distance() {
+    fn rules_for_far_pairs_are_good_at_their_limits() {
         let q: [V3; 3] = [[0.0, 0.0, 0.0], [1.0, 0.1, 0.0], [0.4, 0.9, 0.0]];
         let s = Panel::new(q);
-        let k = 0.8;
-        let try_rule = |s: &Panel, t: &Panel, r: &[Point]| {
-            let mut out = Local::EMPTY;
-            let mut lane = Lane::new(s, t, k);
-            for (a, u) in r {
-                for (b, v) in r {
-                    lane.push(*a, *b, u * v, &mut out);
-                }
-            }
-            lane.flush(&mut out);
-            out
-        };
-        for gap in [0.8, 1.0, 1.2, 1.5, 2.0, 2.5, 3.0, 4.0, 6.0] {
-            let mut worst_of = [[0.0f64; 2]; 3];
+        for (rule, gap, k, goal) in [
+            (&SIX[..], FAR[0], 0.8, [2e-4, 3e-3]),
+            (&THREE, FAR[1], SMALL / s.radius, [3e-3, 3e-2]),
+        ] {
+            let p = Pairs::new(k);
+            let (mut single, mut double) = (0.0f64, 0.0f64);
             for i in 0..12 {
                 let a = PI / 6.0 * f64::from(i);
-                for up in [0.0, 0.7, 1.0] {
+                for up in [0.0, 0.7, 1.0f64] {
                     let d = gap * 2.0 * s.radius;
-                    let side = d * (1.0f64 - up * up).max(0.0).sqrt();
+                    let side = d * (1.0 - up * up).sqrt();
                     let go = [side * a.cos(), side * a.sin(), -d * up];
-                    let tilt = |v: V3| {
-                        [
-                            v[0] + go[0],
-                            v[1] + go[1],
-                            v[2] + go[2] + 0.2 * (v[0] - 0.5),
-                        ]
-                    };
+                    let tilt = |v: V3| add(add(v, go), [0.0, 0.0, 0.2 * (v[0] - 0.5)]);
                     let t = Panel::new([tilt(q[1]), tilt(q[0]), tilt(q[2])]);
-                    let want = slow(&s, &t, k);
-                    for (n, r) in [&THREE[..], &SIX, &TWELVE].into_iter().enumerate() {
-                        let got = try_rule(&s, &t, r);
-                        worst_of[n][0] = worst_of[n][0].max(worst(&got.single, &want.single));
-                        worst_of[n][1] = worst_of[n][1].max(worst(&got.double, &want.double));
-                    }
+                    let (got, want) = (p.plain(&s, &t, rule), slow(&s, &t, k));
+                    single = single.max(worst(&got.single, &want.single));
+                    double = double.max(worst(&got.double, &want.double));
                 }
             }
-            print!("gap {gap}:");
-            for [a, b] in worst_of {
-                print!("  {a:.1e} {b:.1e}");
-            }
-            println!();
-        }
-        let far: V3 = [1.3, 1.0, 0.0];
-        let fold: V3 = [1.1, 0.2, -1.0];
-        for (radial, around) in [(3, 3), (4, 3), (3, 4), (4, 4), (4, 5)] {
-            let p = Pairs::with(k, radial, around);
-            print!("{radial} {around}:");
-            for (t, i) in [
-                ([q[0], q[1], q[2]], [0, 1, 2]),
-                ([q[1], far, q[2]], [1, 3, 2]),
-                ([fold, q[2], q[1]], [3, 2, 1]),
-                ([q[1], far, fold], [1, 3, 4]),
-                ([q[0], [-0.9, -0.3, 0.0], [-0.2, -1.0, 0.0]], [0, 3, 4]),
-            ] {
-                let t = Panel::new(t);
-                let (got, want) = (p.both(&s, &t, [0, 1, 2], i).0, slow(&s, &t, k));
-                print!(
-                    " {:.1e} {:.1e},",
-                    worst(&got.single, &want.single),
-                    worst(&got.double, &want.double)
-                );
-            }
-            println!();
+            println!(
+                "{} points, {gap} radii: {single:.1e} {double:.1e}",
+                rule.len()
+            );
+            assert!(single < goal[0] && double < goal[1]);
         }
     }
 }

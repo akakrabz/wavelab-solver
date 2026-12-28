@@ -1,6 +1,7 @@
 # Too close to measure this antenna
-# See: twelve dipoles and a probe 7 λ in front of them. The crests look perfect, but E is 6.4 dB below what the pattern promises: the far field starts at 2D²/λ = 61 λ.
-# Try: `set field.elements 4`: the shorter row has its far field from 5 λ on, and the same probe reads 0.1 dB low.
+# See: Twelve dipoles in phase and a probe 7 λ in front of their middle. The crests there are nearly straight, but in the readout E is 6.4 dB below what the far pattern promises.
+# Why: A pattern holds only where the paths from all dipoles to the probe are nearly equal. Here the outer ones, 2.75 λ from the middle, have 0.52 λ further to go, so their waves arrive opposite to those of the middle and take away from the sum. The usual limit allows λ/16. That needs a distance of 2D²/λ, with D the length of the antenna: 61 λ here, 61 m at 300 MHz. Large antennas are therefore often measured up close, and their pattern is computed.
+# Try: `set field.elements 4`: the shorter row has its far field from 5 λ on, and the same probe reads only 0.1 dB low.
 new
 theme dark
 tab field

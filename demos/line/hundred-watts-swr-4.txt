@@ -1,5 +1,6 @@
 # 100 W at SWR 4: double voltage
-# See: 100 W into 200 Ω through a 50 Ω cable: 200 V at every voltage maximum and 4 A a quarter wave away, where a matched cable has 100 V and 2 A (peak). So 100 W at SWR 4 need a cable that can take 400 W.
+# See: 100 W go through a 50 Ω cable into 200 Ω. The dashed envelopes show the peak values: the voltage lies between 50 and 200 V, the current between 1 and 4 A, and each is highest where the other is lowest.
+# Why: The load reflects Γ = (200 − 50) / (200 + 50) = 0.6 of the voltage. Where the two waves add, the voltage is highest; λ/4 on they subtract, and the current is highest. The SWR is 200 V / 50 V = 4. A matched cable carries 100 W with 100 V and 2 A. Here both peaks are √SWR = 2 times as high, as if 400 W went through a matched cable. The voltage can break the insulation, and the current heats the cable in spots.
 # Try: `set load_r 12.5` is also SWR 4 and 100 W, but now the 4 A are at the load and the 200 V λ/4 before it.
 new
 theme dark

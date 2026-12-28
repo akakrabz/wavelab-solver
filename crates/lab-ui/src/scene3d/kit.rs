@@ -5,10 +5,12 @@ use std::f32::consts::TAU;
 
 use super::camera::Lens;
 use super::{v3, Camera, Scene, V3};
+use crate::fmt;
 use crate::render::Sun;
+use crate::Palette;
 
 /// Axis colours x, y, z.
-pub fn axis_colours(dark: bool) -> [Color32; 3] {
+fn axis_colours(dark: bool) -> [Color32; 3] {
     if dark {
         [
             Color32::from_rgb(236, 104, 84),
@@ -34,7 +36,6 @@ pub struct Light {
     /// Between light and viewer.
     half: V3,
     back: V3,
-    zenith: V3,
     sun: Sun,
     tint: [f32; 3],
 }
@@ -49,12 +50,7 @@ impl Light {
 
     /// `lamp`: right, up, back, used while following.
     pub fn with_lamp(cam: &Camera, sun: &Sun, lamp: V3) -> Self {
-        let lens = cam.lens();
-        Self::from_axes(&lens, sun, lamp)
-    }
-
-    fn from_axes(lens: &Lens, sun: &Sun, lamp: V3) -> Self {
-        Self::facing(lens.right, lens.up, -lens.forward, sun, lamp)
+        Self::facing(cam.right(), cam.up(), cam.back(), sun, lamp)
     }
 
     /// For views with their own camera axes.
@@ -64,34 +60,13 @@ impl Light {
         } else {
             sun.dir()
         };
-        Self::build(l, back, V3::Z, sun)
-    }
-
-    /// Same light in view axes: right, up, back.
-    fn in_view(lens: &Lens, sun: &Sun) -> Self {
-        let turn = |d: V3| v3(d.dot(lens.right), d.dot(lens.up), -d.dot(lens.forward));
-        let l = if sun.follow {
-            LAMP.norm()
-        } else {
-            turn(sun.dir())
-        };
-        Self::build(l, V3::Z, turn(V3::Z), sun)
-    }
-
-    fn build(l: V3, back: V3, zenith: V3, sun: &Sun) -> Self {
         Self {
             l,
             half: (l + back).norm(),
             back,
-            zenith,
             sun: *sun,
             tint: sun.tint(),
         }
-    }
-
-    /// Unit vector toward the light.
-    pub fn dir(&self) -> V3 {
-        self.l
     }
 
     /// Diffuse and specular shade for normal `n`.
@@ -125,7 +100,7 @@ impl Light {
         let mut sky = self.sun.ambient_like(ambient);
         if !self.sun.follow {
             // undersides see less sky
-            sky *= 0.86 + 0.14 * n.dot(self.zenith);
+            sky *= 0.86 + 0.14 * n.z;
         }
         let direct = self.sun.diffuse_like(ambient, diffuse);
         [direct * n.dot(self.l).max(0.0), sky]
@@ -174,23 +149,14 @@ pub struct BoxStyle {
     pub labels_on_top: bool,
 }
 
-/// Number with a true minus sign.
-fn tick_text(v: f32, step: f32) -> String {
-    let s = if step >= 0.999 {
-        format!("{:.0}", v)
-    } else {
-        format!("{:.1}", v)
-    };
-    let s = if s == "-0" || s == "-0.0" {
-        &s[1..]
-    } else {
-        &s
-    };
-    s.replace('-', "−")
+/// The numbers n for which `n * step` lies from `lo` to `hi`.
+fn ticks(lo: f32, hi: f32, step: f32) -> std::ops::RangeInclusive<i32> {
+    (lo / step).ceil() as i32..=((hi + 1e-4) / step).floor() as i32
 }
 
 /// Wire box, ticks on front edges.
 pub fn wire_box(scene: &mut Scene, min: V3, max: V3, style: &BoxStyle) {
+    // bits of a corner: max.x, max.y, max.z
     let corner = |i: usize| {
         v3(
             if i & 1 == 0 { min.x } else { max.x },
@@ -199,69 +165,50 @@ pub fn wire_box(scene: &mut Scene, min: V3, max: V3, style: &BoxStyle) {
         )
     };
     let piece = style.step.max(1e-3);
-    for i in 0..8 {
-        for bit in [1, 2, 4] {
-            if i & bit == 0 {
-                seg_line(
-                    scene,
-                    corner(i),
-                    corner(i | bit),
-                    piece,
-                    style.width,
-                    style.edge,
-                );
-            }
-        }
-    }
     let centre = (min + max) * 0.5;
     let lens = *scene.lens();
-    for axis in 0..3 {
-        // four parallel edges: pick by screen
-        let mut best: Option<(f32, V3, V3)> = None;
-        for k in 0..4 {
-            let (lo, hi) = edge_of(axis, k, min, max);
-            let mid = (lo + hi) * 0.5;
-            let v = lens.view(mid);
-            if v.z < lens.near {
-                continue;
-            }
+    for (axis, dir) in [V3::X, V3::Y, V3::Z].into_iter().enumerate() {
+        let bit = 1 << axis;
+        let edges = (0..8)
+            .filter(|i| i & bit == 0)
+            .map(|i| [corner(i), corner(i | bit)]);
+        for [lo, hi] in edges.clone() {
+            seg_line(scene, lo, hi, piece, style.width, style.edge);
+        }
+        // the lowest on the screen, or the one farthest left
+        let seen = edges.filter_map(|edge| {
+            let v = lens.view((edge[0] + edge[1]) * 0.5);
             let p = lens.screen(v);
             let score = if axis == 2 { -p.x } else { p.y } - 1e-3 * v.z;
-            if best.is_none_or(|b| score > b.0) {
-                best = Some((score, lo, hi));
-            }
-        }
-        let Some((_, lo, hi)) = best else {
+            (v.z >= lens.near).then_some((score, edge))
+        });
+        let best = seen.reduce(|a, b| if b.0 > a.0 { b } else { a });
+        let Some((_, [lo, hi])) = best else {
             continue;
         };
-        let dir = (hi - lo).norm();
         let mid = (lo + hi) * 0.5;
-        let off = mid - centre;
-        let out = (off - dir * off.dot(dir)).norm();
-        let (a, b) = (get(lo, axis), get(hi, axis));
+        let out = (mid - centre).norm();
+        let (a, b) = (lo.dot(dir), hi.dot(dir));
         // seen end-on, the numbers would lie on each other
-        let every = label_step(&lens, [lo, hi], piece, 1.2 * style.label_size);
+        let every = label_step(&lens, [lo, hi], dir * piece, 1.2 * style.label_size);
         if every as f32 * piece > 0.5 * (b - a) {
             continue;
         }
-        let mut t = (a / piece).ceil() * piece;
-        while t <= b + 1e-4 {
+        for n in ticks(a, b, piece) {
+            let t = n as f32 * piece;
             let p = lo + dir * (t - a);
             scene.line(p, p + out * (0.14 * piece), style.width, style.edge);
-            if (t / piece).round() as i32 % every != 0 {
-                t += piece;
-                continue;
+            if n % every == 0 {
+                scene.label_ex(
+                    p + out * (0.42 * piece),
+                    fmt::fixed(t.into(), usize::from(piece < 0.999)),
+                    style.label_size,
+                    style.ink,
+                    Align2::CENTER_CENTER,
+                    None,
+                    style.labels_on_top,
+                );
             }
-            scene.label_ex(
-                p + out * (0.42 * piece),
-                tick_text(t, piece),
-                style.label_size,
-                style.ink,
-                Align2::CENTER_CENTER,
-                None,
-                style.labels_on_top,
-            );
-            t += piece;
         }
         scene.label_ex(
             mid + out * (0.95 * piece) + dir * (0.5 * piece),
@@ -275,45 +222,18 @@ pub fn wire_box(scene: &mut Scene, min: V3, max: V3, style: &BoxStyle) {
     }
 }
 
-/// Of how many ticks along an edge one gets its number, so that they stay `room` points apart.
-fn label_step(lens: &Lens, [lo, hi]: [V3; 2], piece: f32, room: f32) -> i32 {
-    let dir = (hi - lo).norm() * piece;
+/// Of how many ticks `step` apart along an edge one gets its number, so that they stay `room`
+/// points apart.
+fn label_step(lens: &Lens, [lo, hi]: [V3; 2], step: V3, room: f32) -> i32 {
     let gap = |p: V3, d: V3| {
         let (a, b) = (lens.view(p), lens.view(p + d));
         // behind the camera: no number is drawn there
         let seen = a.z >= lens.near && b.z >= lens.near;
         seen.then(|| (lens.screen(b) - lens.screen(a)).length())
     };
-    let gaps = [gap(lo, dir), gap(hi, dir * -1.0)];
+    let gaps = [gap(lo, step), gap(hi, -step)];
     let least = gaps.into_iter().flatten().fold(f32::INFINITY, f32::min);
     (room / least.max(1e-3)).ceil().clamp(1.0, 1e6) as i32
-}
-
-fn get(p: V3, axis: usize) -> f32 {
-    match axis {
-        0 => p.x,
-        1 => p.y,
-        _ => p.z,
-    }
-}
-
-/// The k-th of four edges along `axis`.
-fn edge_of(axis: usize, k: usize, min: V3, max: V3) -> (V3, V3) {
-    let pick = |bit: usize, lo: f32, hi: f32| if k & bit == 0 { lo } else { hi };
-    match axis {
-        0 => {
-            let (y, z) = (pick(1, min.y, max.y), pick(2, min.z, max.z));
-            (v3(min.x, y, z), v3(max.x, y, z))
-        }
-        1 => {
-            let (x, z) = (pick(1, min.x, max.x), pick(2, min.z, max.z));
-            (v3(x, min.y, z), v3(x, max.y, z))
-        }
-        _ => {
-            let (x, y) = (pick(1, min.x, max.x), pick(2, min.y, max.y));
-            (v3(x, y, min.z), v3(x, y, max.z))
-        }
-    }
 }
 
 /// Line in short pieces, for depth sorting.
@@ -335,38 +255,19 @@ pub fn ground_grid(
     color: Color32,
 ) {
     let step = step.max(1e-3);
-    let mut x = (min[0] / step).ceil() * step;
-    while x <= max[0] + 1e-4 {
+    for n in ticks(min[0], max[0], step) {
+        let x = n as f32 * step;
         seg_line(scene, v3(x, min[1], z), v3(x, max[1], z), step, 1.0, color);
-        x += step;
     }
-    let mut y = (min[1] / step).ceil() * step;
-    while y <= max[1] + 1e-4 {
+    for n in ticks(min[1], max[1], step) {
+        let y = n as f32 * step;
         seg_line(scene, v3(min[0], y, z), v3(max[0], y, z), step, 1.0, color);
-        y += step;
-    }
-}
-
-/// Three labelled axis arrows.
-pub fn axis_triad(scene: &mut Scene, origin: V3, len: f32, colours: [Color32; 3]) {
-    for (i, (e, name)) in [(V3::X, "x"), (V3::Y, "y"), (V3::Z, "z")]
-        .into_iter()
-        .enumerate()
-    {
-        arrow(scene, origin, origin + e * len, 0.02 * len, colours[i]);
-        scene.label(
-            origin + e * (len * 1.12),
-            name,
-            13.0,
-            colours[i],
-            Align2::CENTER_CENTER,
-        );
     }
 }
 
 /// Lit capped tube from `a` to `b`.
 pub fn rod(scene: &mut Scene, a: V3, b: V3, radius: f32, color: Color32) {
-    tube(scene, a, b, radius, radius, color, true);
+    tube(scene, [a, b], [radius, radius], color);
 }
 
 /// Shaft and cone head.
@@ -378,17 +279,17 @@ pub fn arrow(scene: &mut Scene, from: V3, to: V3, radius: f32, color: Color32) {
     let dir = (to - from) * (1.0 / len);
     let head = (7.0 * radius).min(0.4 * len);
     let neck = to - dir * head;
-    tube(scene, from, neck, radius, radius, color, true);
-    tube(scene, neck, to, 2.4 * radius, 0.0, color, true);
+    tube(scene, [from, neck], [radius, radius], color);
+    tube(scene, [neck, to], [2.4 * radius, 0.0], color);
 }
 
 /// Sides of a tube.
 const SIDES: usize = 14;
 
-/// Frustum from radius `ra` to `rb`.
+/// Capped frustum from `a` with radius `ra` to `b` with `rb`.
 ///
 /// Visible side only, one item.
-fn tube(scene: &mut Scene, a: V3, b: V3, ra: f32, rb: f32, color: Color32, caps: bool) {
+fn tube(scene: &mut Scene, [a, b]: [V3; 2], [ra, rb]: [f32; 2], color: Color32) {
     let axis = b - a;
     let len = axis.len();
     if len < 1e-6 || color == Color32::TRANSPARENT {
@@ -398,7 +299,7 @@ fn tube(scene: &mut Scene, a: V3, b: V3, ra: f32, rb: f32, color: Color32, caps:
     let u = w.any_perp();
     let v = w.cross(u);
     let lens = *scene.lens();
-    let light = Light::from_axes(&lens, &scene.sun, LAMP);
+    let light = Light::new(scene.camera(), &scene.sun);
     // slope term tilts cone normals
     let slope = (ra - rb) / len;
     // unit circle by repeated rotation
@@ -413,7 +314,7 @@ fn tube(scene: &mut Scene, a: V3, b: V3, ra: f32, rb: f32, color: Color32, caps:
     let seen: [bool; SIDES] = std::array::from_fn(|i| {
         let r = (ring[i] + ring[(i + 1) % SIDES]).norm();
         let mid = centre + r * (0.5 * (ra + rb));
-        (r + w * slope).dot(lens.to_eye(mid)) > 0.0
+        (r + w * slope).dot(lens.toward_eye(mid)) > 0.0
     });
     let mut pts: Vec<(V3, Color32)> = Vec::with_capacity(48);
     let mut tris: Vec<[u16; 3]> = Vec::with_capacity(48);
@@ -434,16 +335,14 @@ fn tube(scene: &mut Scene, a: V3, b: V3, ra: f32, rb: f32, color: Color32, caps:
             tris.push([p, q + 1, p + 1]);
         }
     }
-    if caps {
-        for (c, r, n) in [(a, ra, -w), (b, rb, w)] {
-            if r <= 0.0 || n.dot(lens.to_eye(c)) <= 0.0 {
-                continue;
-            }
-            let col = light.shade(color, n, 0.3);
-            let first = pts.len() as u16;
-            pts.extend(ring.iter().map(|e| (c + *e * r, col)));
-            tris.extend((1..SIDES as u16 - 1).map(|k| [first, first + k, first + k + 1]));
+    for (c, r, n) in [(a, ra, -w), (b, rb, w)] {
+        if r <= 0.0 || n.dot(lens.toward_eye(c)) <= 0.0 {
+            continue;
         }
+        let col = light.shade(color, n, 0.3);
+        let first = pts.len() as u16;
+        pts.extend(ring.iter().map(|e| (c + *e * r, col)));
+        tris.extend((1..SIDES as u16 - 1).map(|k| [first, first + k, first + k + 1]));
     }
     if pts.is_empty() {
         return;
@@ -505,39 +404,33 @@ pub fn sphere(scene: &mut Scene, c: V3, r: f32, color: Color32) {
         return;
     }
     let (at, px) = (lens.screen(v), r * lens.scale(v.z));
-    let light = Light::in_view(&lens, &scene.sun);
-    let k = (6.0 + 1.6 * px).clamp(8.0, 40.0) as usize;
+    let light = Light::new(scene.camera(), &scene.sun);
+    let n = (6.0 + 1.6 * px).clamp(8.0, 40.0) as u16;
+    // rings inside the edge, by the sine of the angle between normal and viewer
     let rings: &[f32] = if px < 5.0 {
-        &[0.6, 1.0]
+        &[0.6]
     } else {
-        &[0.35, 0.65, 0.88, 1.0]
+        &[0.35, 0.65, 0.88]
     };
-    let mut pts = Vec::with_capacity(1 + (rings.len() + 1) * k);
-    let mut tris: Vec<[u16; 3]> = Vec::with_capacity(2 * (rings.len() + 1) * k);
-    pts.push((at, light.shade(color, V3::Z, 0.6)));
-    let (ds, dc) = (TAU / k as f32).sin_cos();
-    let n = k as u16;
-    for (m, &x) in rings.iter().chain([&1.0]).enumerate() {
-        let rim = m == rings.len();
-        let m = m as u16;
-        let z = (1.0 - x * x).sqrt();
-        // half a point either side
-        let dist = match m as usize + 1 {
-            i if i == rings.len() => (px - 0.5).max(0.0),
-            _ if rim => px + 0.5,
-            _ => x * px,
-        };
+    let all = (rings.len() + 2) * usize::from(n);
+    let mut pts = Vec::with_capacity(1 + all);
+    let mut tris: Vec<[u16; 3]> = Vec::with_capacity(2 * all);
+    pts.push((at, light.shade(color, -lens.forward, 0.6)));
+    let (ds, dc) = (TAU / f32::from(n)).sin_cos();
+    // the edge fades over one point: half inside, half outside
+    let edge = [((px - 0.5).max(0.0), Some(1.0)), (px + 0.5, None)];
+    let inner = rings.iter().map(|x| (x * px, Some(*x)));
+    for (m, (dist, tilt)) in (0..).zip(inner.chain(edge)) {
         let (mut s, mut c) = (0.0f32, 1.0f32);
         for j in 0..n {
-            let col = if rim {
-                Color32::TRANSPARENT
-            } else {
-                light.shade(color, v3(x * c, x * s, z), 0.6)
+            let shade = |x: f32| {
+                let out = (lens.right * c + lens.up * s) * x;
+                light.shade(color, out - lens.forward * (1.0 - x * x).sqrt(), 0.6)
             };
+            let col = tilt.map_or(Color32::TRANSPARENT, shade);
             pts.push((at + vec2(c, -s) * dist, col));
             (s, c) = (s * dc + c * ds, c * dc - s * ds);
-            let next = (j + 1) % n;
-            let (p, q) = (1 + m * n + j, 1 + m * n + next);
+            let (p, q) = (1 + m * n + j, 1 + m * n + (j + 1) % n);
             if m == 0 {
                 tris.push([0, p, q]);
             } else {
@@ -631,23 +524,43 @@ pub fn colour_bar_on(painter: &Painter, rect: Rect, bar: &ColourBar, colours: [C
     }
 }
 
+/// What the mouse does in a view that only turns, in its lower left corner.
+pub fn mouse_help(painter: &Painter, rect: Rect, pal: &Palette) {
+    let text = if rect.width() > 560.0 {
+        "drag: rotate  ·  right-drag or shift-drag: pan  ·  scroll: zoom  ·  double-click: reset"
+    } else {
+        "drag rotate · right-drag pan · scroll zoom"
+    };
+    corner_help(painter, rect, pal, text);
+}
+
+/// A line of help in the lower left corner of a view.
+pub fn corner_help(painter: &Painter, rect: Rect, pal: &Palette, text: &str) {
+    let galley = painter.layout_no_wrap(text.into(), FontId::proportional(11.0), pal.weak);
+    let at = rect.left_bottom() + vec2(10.0, -8.0 - galley.size().y);
+    let back = Rect::from_min_size(at, galley.size()).expand2(vec2(6.0, 3.0));
+    painter.rect_filled(back, 4.0, Palette::fade(pal.bg, 0.8));
+    painter.galley(at, galley, pal.weak);
+}
+
 /// Corner axis gizmo following the camera.
 pub fn gizmo(painter: &Painter, cam: &Camera, centre: Pos2, size: f32, dark: bool, bg: Color32) {
     let cols = axis_colours(dark);
     painter.circle_filled(centre, size * 1.25, bg.gamma_multiply(0.75));
-    let mut axes: Vec<(f32, usize, f32)> = Vec::with_capacity(6);
-    for (i, e) in [V3::X, V3::Y, V3::Z].into_iter().enumerate() {
-        for sign in [1.0, -1.0] {
-            axes.push((cam.rotate(e * sign).z, i, sign));
-        }
-    }
+    let [x, y, z] = [V3::X, V3::Y, V3::Z].map(|e| cam.rotate(e));
+    let mut tips = [
+        (x, 0, true),
+        (-x, 0, false),
+        (y, 1, true),
+        (-y, 1, false),
+        (z, 2, true),
+        (-z, 2, false),
+    ];
     // far first
-    axes.sort_by(|a, b| b.0.total_cmp(&a.0));
-    for (_, i, sign) in axes {
-        let e = [V3::X, V3::Y, V3::Z][i] * sign;
-        let r = cam.rotate(e);
+    tips.sort_by(|a, b| b.0.z.total_cmp(&a.0.z));
+    for (r, i, positive) in tips {
         let tip = centre + vec2(r.x, -r.y) * size;
-        if sign > 0.0 {
+        if positive {
             painter.line_segment([centre, tip], Stroke::new(2.0, cols[i]));
             painter.circle_filled(tip, 7.0, cols[i]);
             painter.text(
@@ -668,58 +581,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ticks_read_well() {
-        assert_eq!(tick_text(-2.0, 1.0), "−2");
-        assert_eq!(tick_text(-0.0, 1.0), "0");
-        assert_eq!(tick_text(0.5, 0.5), "0.5");
+    fn ticks_reach_both_ends() {
+        assert_eq!(ticks(-2.0, 2.0, 1.0), -2..=2);
+        assert_eq!(ticks(-0.9, 0.7, 0.5), -1..=1);
+        assert_eq!(ticks(-3.0, 3.0, 0.1), -30..=30);
     }
 
     #[test]
-    fn helpers_fill_the_scene() {
+    fn a_ball_is_one_piece_and_an_arrow_two() {
         let mut cam = Camera::new(V3::ZERO, 0.3, 0.4, 12.0);
         cam.set_viewport(Rect::from_min_size(Pos2::ZERO, vec2(640.0, 480.0)));
         let mut s = Scene::new(cam);
-        let style = BoxStyle {
-            edge: Color32::GRAY,
-            width: 1.0,
-            ink: Color32::WHITE,
-            halo: None,
-            step: 1.0,
-            names: ["x".into(), "y".into(), "z".into()],
-            label_size: 11.0,
-            labels_on_top: false,
-        };
-        wire_box(&mut s, v3(-2.0, -2.0, -2.0), v3(2.0, 2.0, 2.0), &style);
-        let n = s.len();
-        // 12 edges of 4 pieces, plus ticks
-        assert!(n > 48 + 3 * 5, "{n}");
-        rod(&mut s, V3::ZERO, V3::Z, 0.1, Color32::GOLD);
         sphere(&mut s, V3::X, 0.3, Color32::RED);
+        assert_eq!(s.len(), 1);
         arrow(&mut s, V3::ZERO, V3::Y * 2.0, 0.05, Color32::WHITE);
-        assert!(s.triangles() > 100);
+        assert_eq!(s.len(), 3);
     }
 
     /// From the front, y runs into the picture: its numbers would all lie on one spot.
     #[test]
     fn an_axis_seen_end_on_has_no_numbers() {
-        let style = BoxStyle {
-            edge: Color32::WHITE,
-            width: 1.0,
-            ink: Color32::WHITE,
-            halo: None,
-            step: 1.0,
-            names: ["x".into(), "y".into(), "z".into()],
-            label_size: 11.0,
-            labels_on_top: false,
-        };
         let count = |yaw: f32, pitch: f32, step: f32| {
             let mut cam = Camera::new(V3::ZERO, yaw.to_radians(), pitch.to_radians(), 20.0);
             cam.projection = crate::scene3d::Projection::Orthographic;
             cam.set_viewport(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)));
             let mut s = Scene::new(cam);
             let style = BoxStyle {
+                edge: Color32::WHITE,
+                width: 1.0,
+                ink: Color32::WHITE,
+                halo: None,
                 step,
-                ..style.clone()
+                names: ["x".into(), "y".into(), "z".into()],
+                label_size: 11.0,
+                labels_on_top: false,
             };
             wire_box(&mut s, v3(-3.0, -3.0, -3.0), v3(3.0, 3.0, 3.0), &style);
             s.labels()
@@ -743,20 +638,13 @@ mod tests {
             ..Sun::default()
         };
         let grey = Color32::from_gray(120);
-        let mut seen = Vec::new();
-        for yaw in [0.3, 2.0, -2.5] {
+        let seen = [0.3, 2.0, -2.5].map(|yaw| {
             cam.yaw = yaw;
             let l = Light::new(&cam, &sun);
             let (day, night) = (l.shade(grey, V3::X, 0.0), l.shade(grey, -V3::X, 0.0));
             assert!(day.r() > 2 * night.r(), "{yaw}");
-            seen.push(day);
-            // a ball agrees with a flat face
-            let lens = cam.lens();
-            let d = V3::X;
-            let n = v3(d.dot(lens.right), d.dot(lens.up), -d.dot(lens.forward));
-            let ball = Light::in_view(&lens, &sun).shade(grey, n, 0.0);
-            assert!(ball.r().abs_diff(day.r()) <= 1);
-        }
+            day
+        });
         assert!(seen.iter().all(|c| *c == seen[0]), "camera does not matter");
     }
 
@@ -773,8 +661,8 @@ mod tests {
         let mut cam = Camera::new(V3::ZERO, 0.0, 0.0, 10.0);
         cam.set_viewport(Rect::from_min_size(Pos2::ZERO, vec2(640.0, 480.0)));
         let mut s = Scene::new(cam);
-        tube(&mut s, -V3::Z, V3::Z, 0.1, 0.1, Color32::WHITE, false);
-        // about half of 14 sides, two rims
+        rod(&mut s, -V3::Z, V3::Z, 0.1, Color32::WHITE);
+        // about half of 14 sides, two rims; both ends are turned away
         assert_eq!(s.len(), 1);
         let sides = s.triangles() / 2 - 2;
         assert!((6..=8).contains(&sides), "{sides}");

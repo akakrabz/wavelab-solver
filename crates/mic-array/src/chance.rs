@@ -5,7 +5,7 @@ use std::f64::consts::PI;
 /// xoshiro256++ of Blackman and Vigna, filled by splitmix64: the same seed gives the same numbers
 /// on every machine.
 #[derive(Clone, Debug)]
-pub struct Random([u64; 4]);
+pub(crate) struct Random([u64; 4]);
 
 impl Random {
     pub fn new(seed: u64) -> Self {
@@ -33,7 +33,7 @@ impl Random {
     }
 
     /// Even over 0 to 1, 1 left out.
-    pub fn even(&mut self) -> f64 {
+    fn even(&mut self) -> f64 {
         (self.bits() >> 11) as f64 / (1u64 << 53) as f64
     }
 
@@ -79,7 +79,7 @@ fn ranks(v: &[f64]) -> Vec<f64> {
 
 /// Spearman's rank correlation, −1 to 1: how surely one grows with the other. 0 if one of them
 /// does not change.
-pub fn rank_correlation(a: &[f64], b: &[f64]) -> f64 {
+pub(crate) fn rank_correlation(a: &[f64], b: &[f64]) -> f64 {
     let (a, b) = (ranks(a), ranks(b));
     let middle = (a.len() as f64 - 1.0) / 2.0;
     let sum = |x: &[f64], y: &[f64]| -> f64 {
@@ -94,22 +94,6 @@ pub fn rank_correlation(a: &[f64], b: &[f64]) -> f64 {
     } else {
         0.0
     }
-}
-
-/// Wilson's 95 % interval for a share seen `good` times out of `all`.
-pub(crate) fn sure_share(good: usize, all: usize) -> (f64, f64) {
-    if all == 0 {
-        return (0.0, 1.0);
-    }
-    let (n, z) = (all as f64, 1.959_964);
-    let p = good as f64 / n;
-    let middle = p + z * z / (2.0 * n);
-    let half = z * (p * (1.0 - p) / n + z * z / (4.0 * n * n)).sqrt();
-    let whole = 1.0 + z * z / n;
-    (
-        ((middle - half) / whole).max(0.0),
-        ((middle + half) / whole).min(1.0),
-    )
 }
 
 #[cfg(test)]
@@ -140,11 +124,5 @@ mod tests {
         // d² = 1 + 1 + 0 + 0: 1 − 6·2/(4·15)
         let r = rank_correlation(&[1.0, 2.0, 3.0, 4.0], &[20.0, 10.0, 30.0, 900.0]);
         assert!((r - 0.8).abs() < 1e-12);
-        // Wilson for 90 of 100, by hand
-        let (low, high) = sure_share(90, 100);
-        assert!(
-            (low - 0.8256).abs() < 1e-3 && (high - 0.9448).abs() < 1e-3,
-            "{low} {high}"
-        );
     }
 }

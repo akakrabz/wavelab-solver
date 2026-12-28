@@ -85,7 +85,7 @@ pub enum Tell {
     Bye,
 }
 
-/// Longest line a terminal may send.
+/// Longest line a terminal may send, or a script may hold.
 pub(crate) const ASK_LIMIT: usize = 1 << 20;
 /// Longest line the app may send.
 pub(crate) const TELL_LIMIT: usize = 1 << 28;

@@ -6,13 +6,13 @@
 mod array_view;
 mod bodies;
 mod face;
-pub mod lab;
+mod lab;
 pub mod panels;
 mod pattern_view;
-pub mod presets;
+mod presets;
 mod scene_view;
 mod settings;
-pub mod setup;
+mod setup;
 mod solid;
 mod sound;
 mod stage;
@@ -20,7 +20,7 @@ mod study_view;
 pub mod work;
 
 pub use lab::{Lab, New};
-pub use presets::{Preset, PRESETS};
+pub use presets::PRESETS;
 pub use setup::{Setup, View};
 pub use work::Run;
 
@@ -31,7 +31,7 @@ pub const STOPPED: &str = sound_solver::Stop::WORDS;
 pub const ENDINGS: &[&str] = &["kicad_pcb", "stl", "step", "stp", "obj", "ply"];
 
 /// Names of the tab's own settings: no part can have them.
-pub const OWN: &[&str] = &[
+const OWN: &[&str] = &[
     "array",
     "camera",
     "clock",

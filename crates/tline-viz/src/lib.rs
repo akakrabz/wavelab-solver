@@ -4,14 +4,14 @@
 //! [`show`] draws; [`panels`] holds the controls.
 
 pub mod panels;
-pub mod presets;
-pub mod schematic;
+mod presets;
+mod schematic;
 mod settings;
-pub mod state;
-pub mod steady;
-pub mod transient;
+mod state;
+mod steady;
+mod transient;
 
-pub use presets::{Preset, PRESETS};
+pub use presets::PRESETS;
 pub use state::{LineState, LoadKind, Mode, Show};
 
 /// Draw the active mode.

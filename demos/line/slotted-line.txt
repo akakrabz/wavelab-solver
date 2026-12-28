@@ -1,5 +1,6 @@
 # Measure a load without touching it
-# See: The old slotted line: move a probe along and note V max = 750 mV and V min = 250 mV, so SWR 3, with the first minimum 0.150 λ from the load, where Z is a pure 50 / 3 = 16.7 Ω. That is enough to know the load, 39.9 − j50.5 Ω; the Smith chart demo slotted-line-load shows how.
+# See: The dashed envelope of the voltage lies between V min = 250 mV and V max = 750 mV. The first minimum is 0.150 λ from the load. The probe stands there, and Z is 16.7 Ω without reactance.
+# Why: A slotted line has a slit for a small probe that slides along. SWR = V max / V min = 3 gives the size of the reflection, |Γ| = (3 − 1) / (3 + 1) = 0.5. The place d of the first minimum gives its angle, 720° · d / λ − 180° = −72°. Together they give the load, Z₀ · (1 + Γ) / (1 − Γ) = 39.9 − j50.5 Ω, without touching it. `demo slotted-line-load` does the same on the Smith chart.
 # Try: `set load_x 50.54` keeps the SWR and moves the first minimum to 0.350 λ: SWR alone does not know the sign of X.
 new
 theme dark

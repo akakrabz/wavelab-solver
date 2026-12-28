@@ -1,6 +1,7 @@
 # Two λ long: nothing goes broadside
-# See: The four half waves of current on a 2 λ dipole point up, down, down, up, so straight ahead they cancel. The power leaves in two cones at 57° from the wire, with 4.03 dBi.
-# Try: `set length_wl 1` gives a single ring at 90° with 3.82 dBi, and is as hard to feed: both lengths have no current at the feed point.
+# See: The pattern of a dipole 2 λ long: two cones, 57° from the wire above and below, with 4.03 dBi. At right angles to the wire there is nothing, and the azimuth cut is empty. The sketch shows four half waves of current: up, down, down, up.
+# Why: Each half wave of current radiates like a small dipole. At right angles to the wire all four paths are equally long, so the waves add with the signs of their currents: 1 − 1 − 1 + 1 = 0. At an angle θ from the wire the path changes by λ/2 · cos θ from one half wave to the next. At 57° that is 0.27 λ, enough to bring most of the four back into step.
+# Try: `set length_wl 1` gives a single ring at 90° with 3.82 dBi. Both lengths have a current null at the feed point, so the readout gives no finite resistance there.
 new
 theme dark
 tab antenna

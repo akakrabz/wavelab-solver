@@ -1,6 +1,6 @@
 //! Visual layers drawn inside the box.
 //!
-//! One file per layer; register in [`Layers::new`].
+//! One file per layer; register in [`Layers::default`].
 
 pub mod flow;
 pub mod glyphs;
@@ -10,48 +10,50 @@ pub mod slices;
 
 use egui::Ui;
 use lab_ui::scene3d::{Camera, ColourBar, Scene};
-use lab_ui::settings::{save, Fields};
+use lab_ui::settings::{save, Fields, Flag};
 use lab_ui::Palette;
+use std::any::Any;
 use std::cell::Cell;
 use std::ops::RangeInclusive;
+use std::rc::Rc;
 
-use crate::model::FieldSource;
+use crate::source::FieldSource;
+use crate::vec3::P3;
 
 /// Offset of a plane or probe, in the largest box.
 const OFFSET_WL: RangeInclusive<f64> = -24.0..=24.0;
 
 /// Everything a layer may read.
-pub struct LayerCtx<'a> {
-    pub source: &'a dyn FieldSource,
-    /// Box half size, wavelengths.
+pub struct LayerCtx {
+    pub source: Rc<FieldSource>,
+    /// Changes whenever the field may.
+    pub generation: u64,
+    /// Box half size, wavelengths; its centre is the origin.
     pub half: f64,
-    /// Box corners, wavelengths.
-    pub min: [f64; 3],
-    pub max: [f64; 3],
     /// Free-space wavelength, metres.
     pub wavelength_m: f64,
     pub pal: Palette,
-    /// Changes whenever the field may.
-    pub generation: u64,
-    pub camera: &'a Camera,
+    pub camera: Camera,
     /// Emitter centre, wavelengths.
-    pub emitter: [f64; 3],
+    pub emitter: P3,
+    /// Largest emitter dimension D, wavelengths.
+    pub size_wl: f64,
+    /// Main beam direction.
+    pub beam: P3,
     /// A pointer is down: prefer speed.
     pub interacting: bool,
-    /// Main beam direction, if already known.
-    pub beam: Option<[f64; 3]>,
     /// Element sums left this frame.
     pub budget: Cell<usize>,
 }
 
-impl LayerCtx<'_> {
+impl LayerCtx {
     /// Element sums per frame, all layers.
     ///
     /// One point costs one per element.
     pub const BUDGET: usize = 200_000;
 
     fn cost(&self) -> usize {
-        self.source.elements().len().max(1)
+        self.source.elements.len().max(1)
     }
 
     /// Field points a whole frame affords.
@@ -73,10 +75,13 @@ impl LayerCtx<'_> {
     }
 }
 
-/// One switchable visual of the field.
+/// Names and values of a readout.
+pub(crate) type Rows = Vec<(&'static str, String)>;
+
+/// One visual of the field.
 ///
 /// Time `t` in periods: ωt = 2πt.
-pub trait Layer {
+trait Layer: Any {
     fn name(&self) -> &'static str;
 
     /// One word for its settings.
@@ -84,9 +89,6 @@ pub trait Layer {
 
     /// List its settings; returns a layer as read.
     fn settings(&self, s: &mut Fields) -> Box<dyn Layer>;
-
-    fn enabled(&self) -> bool;
-    fn set_enabled(&mut self, on: bool);
 
     /// Own controls; true means rebuild.
     fn controls(&mut self, ui: &mut Ui, ctx: &LayerCtx) -> bool;
@@ -107,26 +109,38 @@ pub trait Layer {
     }
 
     /// Extra readout rows.
-    fn readout(&self, _ctx: &LayerCtx) -> Vec<(String, String)> {
-        Vec::new()
-    }
+    fn readout(&self, ctx: &LayerCtx) -> Rows;
 
     /// Short caption for the view title.
-    fn caption(&self) -> Option<String> {
-        None
-    }
-
-    /// For presets that tune one layer.
-    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
-        None
-    }
+    fn caption(&self) -> Option<String>;
 }
 
-struct Slot {
+/// A layer and its switch.
+pub struct Slot {
     layer: Box<dyn Layer>,
-    /// Generation of the last rebuild.
+    on: bool,
+    /// Generation of the last rebuild; `None` if stale.
     built: Option<u64>,
-    dirty: bool,
+}
+
+impl Slot {
+    fn new(layer: Box<dyn Layer>, on: bool) -> Self {
+        let built = None;
+        Self { layer, on, built }
+    }
+
+    pub fn name(&self) -> &'static str {
+        self.layer.name()
+    }
+
+    pub fn set_enabled(&mut self, on: bool) {
+        self.on = on;
+    }
+
+    fn settings(&self, s: &mut Fields) -> Self {
+        let on = s.get("on", self.on, Flag);
+        Self::new(self.layer.settings(s), on)
+    }
 }
 
 /// All layers, in drawing order.
@@ -136,47 +150,31 @@ pub struct Layers {
 
 impl Default for Layers {
     fn default() -> Self {
-        Self::new()
+        Self {
+            slots: vec![
+                Slot::new(Box::new(slices::Slices::default()), true),
+                Slot::new(Box::new(glyphs::Glyphs::default()), false),
+                Slot::new(Box::new(flow::Flow::default()), false),
+                Slot::new(Box::new(shells::Shells::default()), false),
+                Slot::new(Box::new(probe::Probe::default()), false),
+            ],
+        }
     }
 }
 
 impl Layers {
-    pub fn new() -> Self {
-        let list: Vec<Box<dyn Layer>> = vec![
-            Box::new(slices::Slices::default()),
-            Box::new(glyphs::Glyphs::default()),
-            Box::new(flow::Flow::default()),
-            Box::new(shells::Shells::default()),
-            Box::new(probe::Probe::default()),
-        ];
-        Self {
-            slots: list
-                .into_iter()
-                .map(|layer| Slot {
-                    layer,
-                    built: None,
-                    dirty: true,
-                })
-                .collect(),
-        }
-    }
-
     /// A group of settings per layer.
     pub(crate) fn settings(&self, s: &mut Fields) -> Self {
-        let slots = self.slots.iter().map(|slot| Slot {
-            layer: s.group(slot.layer.key(), |s| slot.layer.settings(s)),
-            built: None,
-            dirty: true,
-        });
+        let read = |slot: &Slot| s.group(slot.layer.key(), |s| slot.settings(s));
         Self {
-            slots: slots.collect(),
+            slots: self.slots.iter().map(read).collect(),
         }
     }
 
     /// Take the layers whose settings differ, keep the rest.
     pub(crate) fn take(&mut self, new: Self) {
         for (old, new) in self.slots.iter_mut().zip(new.slots) {
-            let table = |slot: &Slot| save("", |s| slot.layer.settings(s));
+            let table = |slot: &Slot| save("", |s| slot.settings(s));
             if table(old) != table(&new) {
                 *old = new;
             }
@@ -191,57 +189,52 @@ impl Layers {
         self.slots.is_empty()
     }
 
-    pub fn get(&self, i: usize) -> &dyn Layer {
-        self.slots[i].layer.as_ref()
+    pub fn get(&self, i: usize) -> &Slot {
+        &self.slots[i]
     }
 
-    pub fn get_mut(&mut self, i: usize) -> &mut (dyn Layer + 'static) {
-        self.slots[i].layer.as_mut()
-    }
-
-    /// Find by name.
-    pub fn named_mut(&mut self, name: &str) -> Option<&mut (dyn Layer + 'static)> {
-        self.slots
-            .iter_mut()
-            .find(|s| s.layer.name() == name)
-            .map(|s| s.layer.as_mut())
+    pub fn get_mut(&mut self, i: usize) -> &mut Slot {
+        &mut self.slots[i]
     }
 
     /// Layer of type `T`, marked stale.
-    pub fn find_mut<T: 'static>(&mut self) -> Option<&mut T> {
+    pub(crate) fn find_mut<T: 'static>(&mut self) -> Option<&mut T> {
         self.slots.iter_mut().find_map(|s| {
-            let found = s.layer.as_any_mut()?.downcast_mut::<T>()?;
-            s.dirty = true;
+            let layer: &mut dyn Any = s.layer.as_mut();
+            let found = layer.downcast_mut()?;
+            s.built = None;
             Some(found)
         })
     }
 
-    /// One layer's checkbox and controls.
-    pub fn ui(&mut self, i: usize, ui: &mut Ui, ctx: &LayerCtx) {
-        let slot = &mut self.slots[i];
-        let mut on = slot.layer.enabled();
-        if ui.checkbox(&mut on, slot.layer.name()).changed() {
-            slot.layer.set_enabled(on);
-        }
-        if on {
-            ui.indent(("field3d_layer", i), |ui| {
-                if slot.layer.controls(ui, ctx) {
-                    slot.dirty = true;
-                }
-            });
+    /// The probe, if it is on.
+    pub(crate) fn probe(&self) -> Option<&probe::Probe> {
+        self.enabled().find_map(|l| {
+            let layer: &dyn Any = l;
+            layer.downcast_ref()
+        })
+    }
+
+    /// Every layer's checkbox and controls.
+    pub(crate) fn ui(&mut self, ui: &mut Ui, ctx: &LayerCtx) {
+        for (i, slot) in self.slots.iter_mut().enumerate() {
+            ui.checkbox(&mut slot.on, slot.layer.name());
+            if slot.on {
+                ui.indent(("field3d_layer", i), |ui| {
+                    if slot.layer.controls(ui, ctx) {
+                        slot.built = None;
+                    }
+                });
+            }
         }
     }
 
     /// Rebuild stale layers, run frame hooks.
-    pub fn update(&mut self, ui: &Ui, ctx: &LayerCtx, t: f64) {
-        for s in &mut self.slots {
-            if !s.layer.enabled() {
-                continue;
-            }
-            if s.dirty || s.built != Some(ctx.generation) {
+    pub(crate) fn update(&mut self, ui: &Ui, ctx: &LayerCtx, t: f64) {
+        for s in self.slots.iter_mut().filter(|s| s.on) {
+            if s.built != Some(ctx.generation) {
                 s.layer.rebuild(ctx);
                 s.built = Some(ctx.generation);
-                s.dirty = false;
             }
             s.layer.frame(ui, ctx, t);
         }
@@ -249,43 +242,52 @@ impl Layers {
 
     /// Rebuild for the readout alone; the next frame does it again.
     pub(crate) fn work_out(&mut self, ctx: &LayerCtx) {
-        for s in self.slots.iter_mut().filter(|s| s.layer.enabled()) {
-            if s.dirty || s.built != Some(ctx.generation) {
+        for s in self.slots.iter_mut().filter(|s| s.on) {
+            if s.built != Some(ctx.generation) {
                 s.layer.rebuild(ctx);
-                s.dirty = true;
+                s.built = None;
             }
         }
     }
 
-    pub fn draw(&self, scene: &mut Scene, ctx: &LayerCtx, t: f64) {
-        for s in self.slots.iter().filter(|s| s.layer.enabled()) {
-            s.layer.draw(scene, ctx, t);
+    pub(crate) fn draw(&self, scene: &mut Scene, ctx: &LayerCtx, t: f64) {
+        for l in self.enabled() {
+            l.draw(scene, ctx, t);
         }
     }
 
-    pub fn overlay(&self, painter: &egui::Painter, ctx: &LayerCtx) {
+    pub(crate) fn overlay(&self, painter: &egui::Painter, ctx: &LayerCtx) {
         for l in self.enabled() {
             l.overlay(painter, ctx);
         }
     }
 
     /// Colour bars of the enabled layers.
-    pub fn colour_bars(&self) -> Vec<ColourBar> {
+    pub(crate) fn colour_bars(&self) -> Vec<ColourBar> {
         self.enabled().filter_map(|l| l.colour_bar()).collect()
     }
 
-    pub fn captions(&self) -> Vec<String> {
+    pub(crate) fn captions(&self) -> Vec<String> {
         self.enabled().filter_map(|l| l.caption()).collect()
     }
 
-    pub fn readout(&self, ctx: &LayerCtx) -> Vec<(String, String)> {
+    pub(crate) fn readout(&self, ctx: &LayerCtx) -> Rows {
         self.enabled().flat_map(|l| l.readout(ctx)).collect()
     }
 
-    fn enabled(&self) -> impl Iterator<Item = &dyn Layer> {
-        self.slots
-            .iter()
-            .filter(|s| s.layer.enabled())
-            .map(|s| s.layer.as_ref())
+    fn enabled(&self) -> impl Iterator<Item = &(dyn Layer + 'static)> {
+        let on = self.slots.iter().filter(|s| s.on);
+        on.map(|s| s.layer.as_ref())
     }
+}
+
+/// What the layers see of this antenna, upright in the middle of a box.
+#[cfg(test)]
+fn ctx_for(antenna: rf_core::Antenna, half: f64) -> LayerCtx {
+    let mut st = crate::FieldState {
+        antenna,
+        half,
+        ..Default::default()
+    };
+    st.ctx(Palette::new(true), false)
 }

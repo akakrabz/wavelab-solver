@@ -1,12 +1,13 @@
 # Asked for 30°, got 35.6°
-# See: Eight dipoles end to end, steered to 30° from the wire. A dipole sends little that way and pulls the sum toward 90°, so the beam lands at 35.6°, although the array factor below has its peak at 30° (yellow).
-# Try: `set element isotropic` takes the pattern of the element away, and the beam stands at 30.0°.
+# See: Eight dipoles end to end along z, steered to 30° from the wire (yellow line). In the elevation cut the beam stands at 35.6°, although the array factor in the plot below has its peak at 30°.
+# Why: The pattern of an array is the pattern of one element times the array factor, which is the pattern of the same row made of point sources. A half-wave dipole sends nothing along its wire. At 30° from the wire it has 42 % of its full field, and the value grows toward 90°. The product therefore peaks a little closer to 90° than the array factor. A row steered far to one side points wrong for this reason, and it also loses strength.
+# Try: `set element isotropic` replaces the dipoles by point sources, and the beam stands at 30.0°.
 new
 theme dark
 tab antenna
 set element dipole
-set axis collinear
 set elements 8
+set axis collinear
 set spacing_wl 0.5
 set steer_deg 30
 set view cuts

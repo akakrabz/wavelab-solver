@@ -377,7 +377,7 @@ impl Looks {
                 .as_bool()
                 .ok_or_else(|| format!("{LOOK_KEY}.{key} must be on or off; got {v}"))?;
         }
-        let known = Self::of(&Context::default()).table();
+        let known = out.table();
         let odd = t.keys().filter(|k| !known.contains_key(*k));
         Ok((out, odd.cloned().collect()))
     }

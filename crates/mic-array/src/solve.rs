@@ -1,11 +1,8 @@
 //! From a scene to what its microphones hear.
 
 use crate::{Listed, C64};
-use parts::{Detail, Mesh, Part, Scene, V3};
-use sound_solver::{
-    adapt_scene, memory, Air, Ended, Goal, Options, Progress, Round, Source, Step, Stop, Surface,
-    System,
-};
+use parts::{Detail, Part, Scene, V3};
+use sound_solver::{memory, Air, Options, Source, Stop, System};
 use std::f64::consts::PI;
 use std::sync::{Arc, Mutex};
 
@@ -29,33 +26,25 @@ pub fn fine(scene: &Scene, c: f64, highest: f64, per_wave: f64) -> Detail {
     Detail::even(size).at_ports(scene, small)
 }
 
-/// Each port as a source of volume velocity `flow`.
-pub(crate) fn pistons(scene: &Scene, flow: C64) -> Vec<Source> {
-    let one = |p: &parts::Port| {
+/// Volume velocity of the sending microphones, m³/s; it cancels.
+const FLOW: C64 = C64::new(1e-6, 0.0);
+
+/// What each microphone hears towards `to`, `[microphone][direction]`. It sends instead: by reciprocity a
+/// source of volume velocity Q at the microphone with far field F gives the response F·4π/(jωρQ).
+fn heard(system: &System, scene: &Scene, to: &[V3], stop: &Stop) -> Result<Vec<Vec<C64>>, String> {
+    let piston = |p: &parts::Port| {
         let (at, facing) = scene.place(p);
         Source::Piston {
             at,
             facing,
             radius: p.radius,
-            velocity: flow / (PI * p.radius * p.radius),
+            velocity: FLOW / (PI * p.radius * p.radius),
         }
     };
-    scene.ports.iter().map(one).collect()
-}
-
-/// Volume velocity of the sending microphones, m³/s; it cancels.
-const FLOW: C64 = C64::new(1e-6, 0.0);
-
-/// `[microphone][direction]` from the solved sound of [`pistons`]: by reciprocity a source of volume
-/// velocity Q at the microphone with far field F gives the response F·4π/(jωρQ).
-fn far_to_heard(
-    system: &System,
-    sent: &[Surface],
-    to: &[V3],
-    stop: &Stop,
-) -> Result<Vec<Vec<C64>>, String> {
-    let unit = 4.0 * PI / (C64::new(0.0, 2.0 * PI * system.frequency * system.air.rho) * FLOW);
+    let sources: Vec<Source> = scene.ports.iter().map(piston).collect();
+    let sent = system.solve(&sources, stop)?;
     let sent: Vec<_> = sent.iter().collect();
+    let unit = 4.0 * PI / (C64::new(0.0, 2.0 * PI * system.frequency * system.air.rho) * FLOW);
     let mut out = vec![Vec::with_capacity(to.len()); sent.len()];
     for some in to.chunks(512) {
         stop.check()?;
@@ -66,50 +55,10 @@ fn far_to_heard(
     Ok(out)
 }
 
-pub(crate) fn hear_with(
-    system: &System,
-    scene: &Scene,
-    to: &[V3],
-    stop: &Stop,
-) -> Result<Vec<Vec<C64>>, String> {
-    let sent = system.solve(&pistons(scene, FLOW), stop)?;
-    far_to_heard(system, &sent, to, stop)
-}
-
-/// Solve one frequency on a mesh that is refined where it counts for these directions. The answer,
-/// the mesh, and how it went.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub(crate) fn hear_refined(
-    scene: &Scene,
-    detail: &Detail,
-    air: Air,
-    frequency: f64,
-    to: &[V3],
-    goal: &Goal,
-    options: &Options,
-    progress: &(dyn Fn(Progress) + Sync),
-    each: &mut dyn FnMut(&Round),
-    stop: &Stop,
-) -> Result<(Vec<Vec<C64>>, Arc<Mesh>, Vec<Round>, Ended), String> {
-    let mut goal = goal.clone();
-    if goal.to.is_empty() {
-        // some hundred of the wanted directions show a change as well as all of them
-        let step = to.len().div_ceil(400).max(1);
-        goal.to = to.iter().step_by(step).copied().collect();
-    }
-    let sources = pistons(scene, FLOW);
-    let a = adapt_scene(
-        scene, detail, air, frequency, &sources, &goal, options, progress, each, stop,
-    )?;
-    let heard = far_to_heard(&a.system, &a.on, to, stop)?;
-    Ok((heard, a.system.mesh.clone(), a.rounds, a.ended))
-}
-
 /// Solves scenes one after another and keeps the last factorised matrices: when only microphones
 /// move, the next scene needs no new ones.
-#[derive(Default)]
-pub struct Solver {
-    pub options: Options,
+pub(crate) struct Solver {
+    options: Options,
     kept: Mutex<Option<Kept>>,
 }
 
@@ -131,11 +80,7 @@ impl Solver {
 
     /// Towards a list of directions only: far cheaper than a whole dome when a beamformer needs a
     /// few hundred of them. One mesh serves all frequencies.
-    pub fn listen(
-        &self,
-        what: &Ask,
-        progress: &(dyn Fn(Progress) + Sync),
-    ) -> Result<Listed, String> {
+    pub fn listen(&self, what: &Ask) -> Result<Listed, String> {
         let Ask {
             scene,
             detail,
@@ -146,7 +91,7 @@ impl Solver {
         } = *what;
         let mut response = Vec::with_capacity(frequencies.len() * to.len() * scene.ports.len());
         let mut add = |system: &System| -> Result<(), String> {
-            let by_mic = hear_with(system, scene, to, stop)?;
+            let by_mic = heard(system, scene, to, stop)?;
             response.extend((0..to.len()).flat_map(|d| by_mic.iter().map(move |m| m[d])));
             Ok(())
         };
@@ -166,16 +111,12 @@ impl Solver {
         if let Some(systems) = found {
             systems.iter().try_for_each(add)?;
         } else {
-            progress(Progress {
-                step: Step::Mesh,
-                done: 0.0,
-            });
             let mesh = Arc::new(parts::mesh(scene, detail)?);
             let whole = memory(mesh.nodes.len()) as f64 * frequencies.len() as f64;
             let keep = whole < 0.3 * free_memory();
             let mut systems = Vec::new();
             for &f in frequencies {
-                let system = System::build(mesh.clone(), air, f, &self.options, progress, stop)?;
+                let system = System::build(mesh.clone(), air, f, &self.options, &|_| {}, stop)?;
                 add(&system)?;
                 if keep {
                     systems.push(system);
@@ -198,7 +139,7 @@ impl Solver {
 
 /// What to solve for.
 #[derive(Clone, Copy)]
-pub struct Ask<'a> {
+pub(crate) struct Ask<'a> {
     pub scene: &'a Scene,
     pub detail: &'a Detail,
     pub air: Air,
@@ -209,10 +150,7 @@ pub struct Ask<'a> {
 
 /// What the machine can still give, bytes; 2 GB where it does not say.
 pub(crate) fn free_memory() -> f64 {
-    let text = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
-    let line = text.lines().find_map(|l| l.strip_prefix("MemAvailable:"));
-    let kilobytes = line.and_then(|l| l.split_whitespace().next()?.parse::<f64>().ok());
-    1024.0 * kilobytes.unwrap_or(2e6)
+    sound_solver::free_memory().map_or(2e9, |b| b as f64)
 }
 
 #[cfg(test)]
@@ -220,6 +158,12 @@ pub(crate) mod tests {
     use super::*;
     use crate::Hears;
     use parts::{Port, Shape};
+
+    /// Largest difference.
+    fn far(a: &[C64], b: &[C64]) -> f64 {
+        let one = |(a, b): (&C64, &C64)| (a - b).norm();
+        a.iter().zip(b).map(one).fold(0.0, f64::max)
+    }
 
     /// 30 × 22 mm with one can and two microphones: small enough to solve in a moment.
     pub fn small() -> Scene {
@@ -258,12 +202,6 @@ pub(crate) mod tests {
         let mut moved = drawn.clone();
         moved.ports[0].x += 0.4e-3;
         let to = [[0.0, 0.0, 1.0], [0.6, 0.0, 0.8]];
-        let builds = std::sync::atomic::AtomicUsize::new(0);
-        let count = |p: Progress| {
-            if p.step == Step::Mesh {
-                builds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
-        };
         let hear = |solver: &Solver, scene: &Scene| {
             let ask = Ask {
                 scene,
@@ -273,19 +211,53 @@ pub(crate) mod tests {
                 to: &to,
                 stop: &stop,
             };
-            solver.listen(&ask, &count).unwrap().hear(0, &to).unwrap()
+            let heard = solver.listen(&ask).unwrap().hear(0, &to).unwrap();
+            let kept = solver.kept.lock().unwrap();
+            (heard, kept.as_ref().unwrap().systems.clone())
         };
-        let one = Solver::default();
-        let before = hear(&one, &drawn);
-        let after = hear(&one, &moved);
-        assert_eq!(builds.load(std::sync::atomic::Ordering::Relaxed), 1);
-        let fresh = hear(&Solver::default(), &moved);
-        assert_eq!(builds.load(std::sync::atomic::Ordering::Relaxed), 2);
-        let far = |a: &[C64], b: &[C64]| {
-            let one = |(a, b): (&C64, &C64)| (a - b).norm();
-            a.iter().zip(b).map(one).fold(0.0, f64::max)
-        };
+        let one = Solver::new(Options::default());
+        let (before, first) = hear(&one, &drawn);
+        let (after, second) = hear(&one, &moved);
+        assert!(Arc::ptr_eq(&first, &second));
+        let fresh = hear(&Solver::new(Options::default()), &moved).0;
         assert!(far(&after, &fresh) < 1e-5 && far(&before, &after) > 1e-2);
+    }
+
+    /// The other way round: a plane wave arrives and the pressure is read at the port. Nothing of
+    /// the reciprocity formula is in it.
+    #[test]
+    fn sending_and_hearing_agree() {
+        let (scene, stop) = (small(), Stop::default());
+        let to = [
+            [0.0, 0.0, 1.0],
+            [0.6, 0.0, 0.8],
+            [0.3, -0.9, 0.3],
+            [-0.8, 0.6, 0.0],
+        ];
+        let to = to.map(|d| parts::scale(d, 1.0 / parts::norm(d)));
+        let waves = to.map(|from| Source::Plane {
+            from,
+            pressure: C64::new(1.0, 0.0),
+        });
+        // largest difference over the pressure of the wave
+        let differ = |size: f64| {
+            let mesh = Arc::new(parts::mesh(&scene, &Detail::even(size)).unwrap());
+            let options = Options::default();
+            let system =
+                System::build(mesh, Air::default(), 25e3, &options, &|_| {}, &stop).unwrap();
+            let sent = heard(&system, &scene, &to, &stop).unwrap();
+            let on = system.solve(&waves, &stop).unwrap();
+            // just above the port: the pressure has no slope there
+            let worst = |(p, sent): (&Port, &Vec<C64>)| {
+                let at = [[p.x, p.y, 5e-5]];
+                let read: Vec<C64> = on.iter().map(|s| system.field(s, &at)[0]).collect();
+                far(&read, sent)
+            };
+            let worst = scene.ports.iter().zip(&sent).map(worst);
+            worst.fold(0.0, f64::max)
+        };
+        let (coarse, fine) = (differ(3e-3), differ(1.7e-3));
+        assert!(fine < 0.02 && fine < 0.5 * coarse, "{coarse} {fine}");
     }
 
     #[test]

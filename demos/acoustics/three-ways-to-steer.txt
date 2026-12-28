@@ -1,6 +1,7 @@
 # One can, three ways to listen
-# See: eight microphones, a can 14 mm behind them, an echo from 20° almost in the plane of the board. Steered by places alone, the array shows false copies, the strongest at −11.2 dB; calibrated with the solved patterns −18.5 dB; the sharp method −27.3 dB.
-# Try: `set acoustics.array.echoes in-front`: for echoes from in front the typical copy of the plain way falls from −10.4 to −14.9 dB.
+# See: Eight microphones, a can 14 mm behind them, and an echo from 20°, almost in the plane of the board. In the upper plot all three ways find it. Beside it they show false copies, the strongest −11.2 dB for plain (blue), −18.5 dB for calibrated (orange) and −27.3 dB for sharp (green).
+# Why: To look towards θ, plain steering turns the phase of a microphone at place x by 360°·x·sin θ / λ, as for a wave in open air. The can changes the true phases and levels, and what does not fit appears as false copies. Calibrated steering takes the solved patterns of this board and undoes the work of the can. The sharp way, Capon's method, also chooses new weights for every direction, so that sound from all others is held down. Both are only as good as the drawing.
+# Try: `set acoustics.array.echoes in-front`: for echoes from in front the typical copy (the median) of the plain way falls from −10.4 to −14.9 dB.
 new
 theme dark
 tab acoustics

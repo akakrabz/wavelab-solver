@@ -7,8 +7,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      # Not `stable`: each new clippy has new rules, which would fail a release that was fine.
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.100.1
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
@@ -19,15 +21,27 @@ jobs:
       - run: appstreamcli validate --no-net packaging/wavelab-solver.metainfo.xml
       - run: xmllint --noout packaging/*.xml packaging/*.svg
   appimage:
-    # The oldest runner, so that the program runs on systems from 2022 on.
-    # GitHub removes it on 17 April 2027. Then use ubuntu-latest with
-    # `container: ubuntu:22.04` and install build-essential, curl and git.
-    runs-on: ubuntu-22.04
+    # Built for the C library of RHEL 8 (2.28), so that it runs on systems from 2018 on.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # The three below let GitHub sign the file, on tags only.
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: scripts/appimage.sh
+      - name: the tag is the version in Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: test "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" = "$GITHUB_REF_NAME"
+      - name: the linker for older systems
+        run: |
+          python3 -m venv ~/zig
+          ~/zig/bin/pip install cargo-zigbuild==0.25.1 ziglang==0.17.1
+          echo ~/zig/bin >> "$GITHUB_PATH"
+      - run: scripts/appimage.sh --glibc 2.28
       - run: sudo apt-get update && sudo apt-get install -y desktop-file-utils shared-mime-info
       - name: install into an empty home folder and out of it again
         run: |
@@ -39,25 +53,65 @@ jobs:
           "$HOME/.local/bin/wavelab-solver" --version
           "$HOME/.local/bin/wavelab-solver" --uninstall
           test ! -e "$HOME/.local/bin/wavelab-solver"
+      # A signed note that this file was built here, from this commit.
+      - uses: actions/attest@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          subject-path: |
+            build/Wavelab_Solver-x86_64.AppImage
+            build/wavelab-solver-x86_64.tar.gz
       - uses: actions/upload-artifact@v7
         with:
-          name: Wavelab_Solver-x86_64.AppImage
-          path: build/Wavelab_Solver-x86_64.AppImage
+          name: programs
+          path: |
+            build/Wavelab_Solver-x86_64.AppImage
+            build/wavelab-solver-x86_64.tar.gz
           if-no-files-found: error
+  red-hat:
+    # Rocky Linux is built from the sources of RHEL: the same C library, compiler and packages.
+    needs: appimage
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [8, 9, 10]
+    runs-on: ubuntu-latest
+    container: rockylinux/rockylinux:${{ matrix.version }}
+    steps:
+      - run: dnf -y install gcc git tar gzip
+      - uses: actions/download-artifact@v8
+        with:
+          name: programs
+      - name: the released program runs
+        run: |
+          tar -xzf wavelab-solver-x86_64.tar.gz
+          printf 'tab ultrasound\npicture beam.png 900x600\n' > steps.txt
+          wavelab-solver/wavelab-solver --run steps.txt
+          test -s beam.png
+      - uses: actions/checkout@v7
+        with:
+          path: source
+      - uses: dtolnay/rust-toolchain@stable
+      - name: it compiles here
+        working-directory: source
+        run: cargo build --release --locked -p wavelab-solver
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [check, appimage]
+    needs: [check, appimage, red-hat]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: Wavelab_Solver-x86_64.AppImage
+          name: programs
+      # A draft first: with immutable releases on, nothing can be added once it is published.
       - run: |
-          sha256sum Wavelab_Solver-x86_64.AppImage > Wavelab_Solver-x86_64.AppImage.sha256
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --verify-tag --generate-notes
-          gh release upload "$TAG" --clobber Wavelab_Solver-x86_64.AppImage Wavelab_Solver-x86_64.AppImage.sha256
+          sha256sum Wavelab_Solver-x86_64.AppImage wavelab-solver-x86_64.tar.gz > SHA256SUMS
+          pre=; case "$TAG" in *-*) pre=--prerelease ;; esac
+          gh release create "$TAG" --draft --verify-tag $pre --title "Wavelab Solver ${TAG#v}" --notes-file CHANGELOG.md \
+            Wavelab_Solver-x86_64.AppImage wavelab-solver-x86_64.tar.gz SHA256SUMS
+          gh release edit "$TAG" --draft=false
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

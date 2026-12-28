@@ -1,0 +1,48 @@
+# The window and the console
+# About: You can change a value with the mouse, by typing and from the console, and get back when something went wrong.
+new
+
+## What is where
+# The top row has the menu File, the buttons Demos and Guide, and seven tabs, each a tool for one kind of problem. Click Transmission line: it shows a generator, a line and a load.
+# In every tab the left panel sets the values and the right one shows the results. Controls and Readout in the second row hide and show them. The text at the bottom says what is on the screen.
+# Point: Transmission line
+# Goal: open line
+# Answer: tab line
+
+## Drag a number
+tab line
+set line.load_r 20
+set line.load_x 0
+# Under Load, the box beside R says 20.0 Ω. Press on it and move the mouse to the right. A slow or short drag changes the number a little, a fast or long one a lot. Shift gives the finest steps, Ctrl coarse ones. Bring R to 50 Ω, where it holds for a moment. On the right SWR falls from 2.500 to 1.000: the load equals Z₀, and nothing is reflected.
+# Point: R
+# Goal: line.load_r 49.5..50.5
+# Answer: set line.load_r 50
+
+## Type a number
+set line.load_r 50
+# Click the box beside X without moving the mouse. Now you can type: 50, then Enter. A unit with a prefix is fine too, so 0.05k means the same. SWR is 2.618 now, and the dashed envelope of the voltage goes up and down along the line.
+# Point: X
+# Goal: line.load_x 49.9..50.1
+# Answer: set line.load_x 50
+
+## The same in the console
+set line.load_x 50
+# The console is the second window, in your terminal. What you just did stands there as commands, such as `set line.load_x 50`. It also works the other way round. Type `set line.load short` there, or click it here: the load becomes a short, and the voltage at the right end of the line is zero.
+# Without a console window, press F12 or the button Console at the top right.
+# Point: Console
+# Goal: line.load short
+# Answer: set line.load short
+
+## Names and the Tab key
+set line.load short
+# Every setting has a name: the tab, a dot, the setting. `get` lists those of the open tab, `report` prints the numbers of the right panel, `help` lists all commands.
+# You need not type names in full. Type “set line.le” in the console and press the Tab key: it becomes “set line.length_wl”. Tab also completes commands, tabs, demos and file names. The arrow up brings back earlier lines.
+
+## The way back
+# There is no undo, but there are three ways back. `reset line` gives this tab its first values again. The command “restore” brings back what was open before the last New or Open, or before the app closed. And the button Examples, at the left of the second row, loads a ready set-up. Open it and choose the first one, 100 + j50 Ω on a 50 Ω line.
+# Point: Examples
+# Goal: line.load custom
+# Answer: example line 1
+
+## What you know now
+# You can set a value by hand, by typing and by name, and you know the ways back. The button Demos in the top row opens ready scenes; each says what to see, why it is so, and what to try. Go on with `demo end-resistor` or `demo short-that-is-not-there`. End demos brings back what you had open.

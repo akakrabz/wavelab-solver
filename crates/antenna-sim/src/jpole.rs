@@ -28,11 +28,11 @@ pub(crate) const FEEDER: RangeInclusive<f64> = 10.0..=1000.0;
 const APART: f64 = 1.1;
 
 /// SWR that counts as usable.
-pub(crate) const LIMIT: f64 = 2.0;
+const LIMIT: f64 = 2.0;
 
 /// Sizes as they are set: thickness in metres, lengths in wavelengths.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct JSize {
+pub(crate) struct JSize {
     pub diameter: f64,
     /// Between the centres of the section's wires.
     pub spacing: f64,
@@ -141,7 +141,7 @@ impl JSize {
         self.set_tap(tap);
     }
 
-    pub fn set_tap(&mut self, tap_wl: f64) {
+    fn set_tap(&mut self, tap_wl: f64) {
         self.tap_wl = inside(tap_wl, TAP_WL).min(self.section_wl);
     }
 
@@ -383,8 +383,11 @@ fn antenna(ui: &mut Ui, st: &mut AntennaState, rect: Rect) {
 
     guides(&p, &frame, &j, rect, &pal);
     if frame.amp > 0.0 {
-        curve(&p, &frame, &waves, waves.i, |a| a.2, pal.h);
-        curve(&p, &frame, &waves, waves.v, |a| a.1, pal.e);
+        let out = |z: f64, part: f64| pos2(frame.long + frame.amp * part as f32, frame.y(z));
+        let i = waves.at.iter().map(|a| out(a.0, a.2 / waves.i));
+        beside_wire(&p, frame.long, i.collect(), pal.h, 0.13, 1.9);
+        let v = waves.at.iter().map(|a| out(a.0, a.1 / waves.v));
+        beside_wire(&p, frame.long, v.collect(), pal.e, 0.13, 1.9);
     }
     if words {
         dimensions(&p, &frame, &j, wl, rect, &pal);
@@ -417,34 +420,6 @@ fn guides(p: &Painter, frame: &Frame, j: &JPole, rect: Rect, pal: &Palette) {
         let path = [pos2(frame.long + 6.0, y), pos2(right, y)];
         p.extend(dashes(&path, line, 3.0, 4.0));
     }
-}
-
-/// One envelope beside the long wire, filled.
-fn curve(
-    p: &Painter,
-    frame: &Frame,
-    waves: &Along,
-    top: f64,
-    pick: fn(&(f64, f64, f64)) -> f64,
-    color: Color32,
-) {
-    let tint = Palette::fade(color, 0.13);
-    let mut mesh = Mesh::default();
-    let mut path = Vec::with_capacity(waves.at.len());
-    for a in &waves.at {
-        let y = frame.y(a.0);
-        let q = pos2(frame.long + frame.amp * (pick(a) / top) as f32, y);
-        mesh.colored_vertex(pos2(frame.long, y), tint);
-        mesh.colored_vertex(q, tint);
-        path.push(q);
-    }
-    for i in 0..(waves.at.len() as u32).saturating_sub(1) {
-        let k = 2 * i;
-        mesh.add_triangle(k, k + 1, k + 2);
-        mesh.add_triangle(k + 1, k + 3, k + 2);
-    }
-    p.add(Shape::mesh(mesh));
-    p.line(path, Stroke::new(1.9, color));
 }
 
 /// The bent wire, the coax and the tap.
@@ -692,52 +667,52 @@ fn against_height(ui: &mut Ui, st: &mut AntennaState, outer: Rect) {
     plot.dot(x, now.im, 3.5, pal.bwd);
     plot.dot(x, now.re, 4.0, pal.fwd);
 
+    height_labels(&plot, &zs, (x, now), feeder);
+    plot.border();
+}
+
+/// Feeder, reading at the tap and the names of R and X, where they cover no curve.
+fn height_labels(plot: &Plot, zs: &[(f64, C64)], (x, now): (f64, C64), feeder: f64) {
+    let (pal, frame) = (&plot.pal, plot.frame);
     let mut labels = Labels::default();
-    let line = |im: bool| {
-        let value = |z: &rf_core::C64| if im { z.im } else { z.re };
-        zs.iter()
-            .map(|z| plot.pos(z.0, value(&z.1)))
-            .collect::<Vec<_>>()
-    };
-    labels.avoid(line(false));
-    labels.avoid(line(true));
-    let right = plot.frame.right() - 6.0;
-    let y = plot.y_px(feeder);
-    plot.placed_text(
-        &mut labels,
-        [
-            (pos2(right, y - 3.0), Align2::RIGHT_BOTTOM),
-            (pos2(right, y + 3.0), Align2::RIGHT_TOP),
-            (pos2(plot.frame.left() + 6.0, y - 3.0), Align2::LEFT_BOTTOM),
-        ],
-        &format!("feeder {} Ω", plain(feeder)),
-    );
-    let here = plot.pos(x, now.re.min(hi));
+    labels.avoid(zs.iter().map(|z| plot.pos(z.0, z.1.re)).collect());
+    labels.avoid(zs.iter().map(|z| plot.pos(z.0, z.1.im)).collect());
+    let (right, y) = (frame.right() - 6.0, plot.y_px(feeder));
+    let tries = [
+        (pos2(right, y - 3.0), Align2::RIGHT_BOTTOM),
+        (pos2(right, y + 3.0), Align2::RIGHT_TOP),
+        (pos2(frame.left() + 6.0, y - 3.0), Align2::LEFT_BOTTOM),
+    ];
+    let name = format!("feeder {} Ω", plain(feeder));
+    plot.placed_text(&mut labels, tries, &name);
+    let here = plot.pos(x, now.re);
+    let here = pos2(here.x, here.y.max(frame.top()));
     let tries = [
         (here + vec2(8.0, 14.0), Align2::LEFT_TOP),
         (here + vec2(-8.0, -14.0), Align2::RIGHT_BOTTOM),
         (here + vec2(-8.0, 14.0), Align2::RIGHT_TOP),
         (here + vec2(8.0, -14.0), Align2::LEFT_BOTTOM),
         (
-            pos2(here.x + 8.0, plot.frame.bottom() - 6.0),
+            pos2(here.x + 8.0, frame.bottom() - 6.0),
             Align2::LEFT_BOTTOM,
         ),
     ];
     plot.placed_text(&mut labels, tries, &short(now));
-    // names at the right end of each curve
-    let (end, z) = zs[N - 6];
+    // near the right end of each curve
+    let Some(&(end, z)) = zs.iter().rev().nth(6) else {
+        return;
+    };
     for (name, y, other, color) in [("R", z.re, z.im, pal.fwd), ("X", z.im, z.re, pal.bwd)] {
-        let q = plot.pos(end, y.clamp(lo, hi));
+        let q = plot.pos(end, y);
+        let q = pos2(q.x, q.y.clamp(frame.top(), frame.bottom()));
         let up = if y > other { -1.0 } else { 1.0 };
         let steps = [16.0, 26.0, -20.0, -30.0, -44.0, 40.0];
         let tries = steps.map(|d| (q + vec2(-4.0, d * up), Align2::RIGHT_CENTER));
-        let r = labels.place(plot.frame.shrink(2.0), vec2(10.0, 14.0), tries);
-        if let Some(r) = r {
-            let c = r.center();
-            text(plot.clipped(), c, Align2::CENTER_CENTER, name, 13.0, color);
+        if let Some(r) = labels.place(frame.shrink(2.0), vec2(10.0, 14.0), tries) {
+            let (p, c) = (plot.clipped(), r.center());
+            text(p, c, Align2::CENTER_CENTER, name, 13.0, color);
         }
     }
-    plot.border();
 }
 
 /// SWR on the feeder around the tab's frequency.
@@ -786,6 +761,29 @@ fn against_frequency(ui: &Ui, st: &AntennaState, outer: Rect) {
     plot.vline(f / unit, Stroke::new(1.3, pal.mark));
     plot.dot(f / unit, j.swr(f, feeder).min(1e4), 4.0, pal.mark);
     plot.border();
+}
+
+/// A curve beside the upright wire at `x`, with `tint` of its colour between them.
+pub(crate) fn beside_wire(
+    p: &Painter,
+    x: f32,
+    curve: Vec<Pos2>,
+    color: Color32,
+    tint: f32,
+    width: f32,
+) {
+    let tint = Palette::fade(color, tint);
+    let mut mesh = Mesh::default();
+    for (k, q) in (0u32..).zip(&curve) {
+        mesh.colored_vertex(pos2(x, q.y), tint);
+        mesh.colored_vertex(*q, tint);
+        if k > 0 {
+            mesh.add_triangle(2 * k - 2, 2 * k - 1, 2 * k);
+            mesh.add_triangle(2 * k - 1, 2 * k + 1, 2 * k);
+        }
+    }
+    p.add(Shape::mesh(mesh));
+    p.line(curve, Stroke::new(width, color));
 }
 
 /// The J in a small drawing: a wire of `half` above and below `c`, and the

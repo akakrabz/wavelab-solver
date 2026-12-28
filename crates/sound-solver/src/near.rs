@@ -1,7 +1,7 @@
 //! Pairs of triangles that are close to each other or touch: found once, integrated once in double
 //! precision, used for the matrix and for given fluxes.
 
-use crate::matrix::{Shape, L};
+use crate::matrix::{Block, Shape, L};
 use crate::pair::{entries, mass, Local, Pairs};
 use crate::{Stop, C64};
 use num_complex::Complex32;
@@ -9,7 +9,7 @@ use rayon::prelude::*;
 use std::sync::Mutex;
 
 /// What two triangles do to each other, for one direction.
-pub type Entries = [[Complex32; 3]; 3];
+type Entries = [[Complex32; 3]; 3];
 
 /// −V + (j/k)(½ + K′) of all near pairs, tested with every hat function.
 #[derive(Default)]
@@ -24,7 +24,7 @@ const TOGETHER: usize = 32;
 
 /// Both directions count, but every pair is in the list once.
 pub fn list(shape: &Shape) -> Vec<[u32; 2]> {
-    let one = |to: &crate::matrix::Block| {
+    let one = |to: &Block| {
         let mut found = Vec::new();
         for from in shape.blocks.iter().filter(|b| !to.apart(b)) {
             for &t in &from.triangles {

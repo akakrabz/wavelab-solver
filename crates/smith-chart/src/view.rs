@@ -3,8 +3,14 @@
 use egui::{pos2, Pos2, Rect, Vec2};
 use rf_core::C64;
 
+use crate::state::SmithState;
+
 pub const MIN_ZOOM: f32 = 0.4;
 pub const MAX_ZOOM: f32 = 400.0;
+
+/// Room around the unit circle, with scales on the rim and without.
+const RIM_MARGIN: f32 = 92.0;
+const PLAIN_MARGIN: f32 = 18.0;
 
 /// Which part of the Γ plane shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,11 +55,16 @@ pub struct Transform {
     /// Pixels per unit of Γ.
     pub scale: f32,
     pub rect: Rect,
+    /// The rim scales are on, and there is room for them.
+    pub rim: bool,
 }
 
 impl Transform {
-    pub fn new(rect: Rect, view: &View, margin: f32) -> Self {
-        let base = (rect.width().min(rect.height()) * 0.5 - margin).max(24.0);
+    pub fn new(rect: Rect, st: &SmithState) -> Self {
+        let (view, side) = (&st.view, rect.width().min(rect.height()));
+        let rim = st.opts.rim && side >= 430.0;
+        let margin = if rim { RIM_MARGIN } else { PLAIN_MARGIN };
+        let base = (side * 0.5 - margin).max(24.0);
         let scale = base * view.zoom;
         let c = rect.center();
         let origin = pos2(
@@ -64,17 +75,18 @@ impl Transform {
             origin,
             scale,
             rect,
+            rim,
         }
     }
 
-    pub fn to_screen(&self, g: C64) -> Pos2 {
+    pub fn to_screen(self, g: C64) -> Pos2 {
         pos2(
             self.origin.x + (g.re * self.scale as f64) as f32,
             self.origin.y - (g.im * self.scale as f64) as f32,
         )
     }
 
-    pub fn to_gamma(&self, p: Pos2) -> C64 {
+    pub fn to_gamma(self, p: Pos2) -> C64 {
         C64::new(
             ((p.x - self.origin.x) / self.scale) as f64,
             (-(p.y - self.origin.y) / self.scale) as f64,
@@ -82,9 +94,8 @@ impl Transform {
     }
 
     /// Visible Γ rectangle as (min, max).
-    pub fn window(&self) -> (C64, C64) {
-        let a = self.to_gamma(self.rect.left_bottom());
-        let b = self.to_gamma(self.rect.right_top());
-        (a, b)
+    pub fn window(self) -> (C64, C64) {
+        let corners = [self.rect.left_bottom(), self.rect.right_top()];
+        corners.map(|p| self.to_gamma(p)).into()
     }
 }

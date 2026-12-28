@@ -1,5 +1,6 @@
 # One volt in, fifty volts out
-# See: An open λ/4 line looks like a short to this 1 Ω generator, so 1 A flows in, and at the open end it has become 1 A × 50 Ω = 50 V. This is resonance, the way a Tesla coil gets its sparks, with a gain of Z₀ / Rg.
+# See: A generator of 1 V and 1 Ω feeds an open line, λ/4 long. The voltage rises from 0 at the generator, left, to 50 V at the open end. The current falls from 1 A to 0.
+# Why: The open end sends the whole wave back. After λ/4 out and λ/4 back it is opposite to the wave that starts, so the input voltage is zero: the line looks like a short, and only the 1 Ω limits the current to 1 A. At the open end the same waves add up to 1 A · Z₀ = 50 V, a gain of Z₀ / Rg = 50. This is resonance: the line stores the energy of many periods. In practice its loss limits the voltage.
 # Try: `set length_wl 0.24` is 4 % off resonance, and only 15.2 V are left.
 new
 theme dark

@@ -1,0 +1,49 @@
+# A board, a can and a microphone
+# About: You can place parts on a board, solve the sound round it, and read what a microphone hears from every direction.
+new
+tab acoustics
+example acoustics 3
+set acoustics.detail coarse
+set acoustics.frequency 20kHz
+
+## The board and the panel
+# The board is 60 × 50 mm. On it are one microphone, m1, and one can, c1, such as a large capacitor. Drag beside the parts to turn the view; a double click brings it back.
+# The panel on the left goes from top to bottom: Solve, Parts, Sound on show, Slice, Camera. The four views, Scene, Pattern, Array and Study, are in the second row at the top.
+# Point: Scene
+
+## Move the can
+# Drag the can in the picture; its place in millimetres goes with it, and its sizes open below c1 under Parts. A click on c1 opens and closes them. For an exact place, drag in the box beside x or click it and type. Bring the can closer to the microphone, to x = 6 mm. The microphone is at x = −6 mm, so 12 mm lie between their middles.
+# Point: c1
+# Goal: acoustics.c1.x 0.0055..0.0065
+# Answer: set acoustics.c1.x 6mm
+
+## Solve
+set acoustics.c1.x 6mm
+set acoustics.c1.y 0
+solve
+# In the group Solve there is a button of the same name, and this step has pressed it for you. The grey line above the button says beforehand what a solve costs: unknowns, memory and time. Start with detail coarse and a low frequency, as finer triangles and higher frequencies take much longer. When you change a part, a size or the frequency later, the results are old, and you press Solve again.
+# Point: Solve
+
+## Read the colours
+# The label in the corner says m1 sends. Sound takes the same way in both directions, so where the microphone is loud as a sender, it hears well. The colour bar at the top right goes from loud, 0 dB, down to −40 dB. The side of the can towards the microphone is loud. Behind the can the board lies in its shadow, which is not sharp, because the can is narrower than the wavelength, λ = 17 mm.
+
+## Lay the slice flat
+# The upright sheet is a slice through the air. Its settings are under Slice, further down in the left panel; scroll there if you do not see them. x–z, y–z and x–y choose the plane, and the slider below moves it. Choose x–y. The slice then lies flat, and you see the sound round the board and the shadow behind the can from above.
+# Point: x–y
+# Goal: acoustics.slice.plane x-y
+# Answer: set acoustics.slice.plane x-y
+
+## All directions at once
+set acoustics.slice.plane x-y
+set acoustics.slice.at 10mm
+# The scene shows the sound near the board. What the microphone hears from far away is in the view Pattern: click it in the second row. The balloon reaches far out where sound from that direction is heard loudly. The same numbers are in the plots beside and below it. 0 dB is the same microphone in open air.
+# Point: Pattern
+# Goal: acoustics.view pattern
+# Answer: set acoustics.view pattern
+
+## Why there is a dip
+set acoustics.view pattern
+# The plot below the balloon (a small window leaves it out) falls to −3.4 dB near −56°, on the side away from the can. Sound from there passes the microphone, meets the can 5.75 mm further on, and comes back. That path is about 2 · 5.75 mm · sin 56° = 9.5 mm longer, a little over half a wavelength (8.6 mm). So this echo arrives nearly out of step and cancels part of the direct sound.
+
+## What you know now
+# You can place a part, solve, see the sound near the board, and read what a microphone hears from far away. A part near a microphone makes some directions louder and others weaker. Go on with `demo can-shadow`, the same scene at a higher frequency, and `demo slot-resonance`, a microphone between two walls.

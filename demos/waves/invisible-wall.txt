@@ -1,6 +1,7 @@
 # A wall that no wave can see
-# See: The wall has εr = 4 and also μr = 4: the wave inside is four times slower and shorter, yet the reflected wave (pink) is zero. η = √(μ/ε) is still 377 Ω, and only η decides about reflection.
-# Try: `set medium.mu_r 1` makes it plain glass: η halves, 11 % of the power bounces and the SWR in front is 2.
+# See: A wave in air (left) meets a wall with εr = 4 and μr = 4 (right). Inside the wall it is four times shorter, yet the reflected wave, the pink dashed line, stays at zero.
+# Why: A wave is reflected where the impedance η = √(μ/ε), the ratio of E to H, changes: Γ = (η₂ − η₁) / (η₂ + η₁). In this wall μ and ε are both four times larger, so η₂ is still 377 Ω and Γ = 0. The speed c / √(μr εr) falls to c/4, and the wavelength with it, but that alone reflects nothing. Ordinary walls have μr = 1, so for them a slower wave always means a reflection too.
+# Try: `set medium.mu_r 1`: now it is plain glass. η₂ halves to 188 Ω, 11 % of the power comes back, and the SWR in front of the wall, the highest |E| over the lowest, is 2.
 new
 theme dark
 tab media

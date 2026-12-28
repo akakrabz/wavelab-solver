@@ -2,18 +2,18 @@
 
 use lab_ui::scene3d::{Camera, CameraPreset, Scene, V3};
 use lab_ui::{Clock, Palette};
-use rf_core::{Antenna, Element, Radiation, C0};
+use rf_core::{Antenna, ArrayAxis, Element, Radiation, C0};
 use std::cell::Cell;
+use std::ops::RangeInclusive;
 use std::rc::Rc;
 
-use crate::layers::probe::Probe;
 use crate::layers::{LayerCtx, Layers};
-use crate::model::{describe, FieldSource, Pose};
-use crate::source::make_source;
+use crate::model::Pose;
+use crate::source::FieldSource;
 
 /// Scene furniture to show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Show {
+pub(crate) struct Show {
     pub frame: bool,
     pub floor: bool,
     pub emitter: bool,
@@ -35,25 +35,25 @@ impl Default for Show {
 }
 
 /// Box half size limits, wavelengths.
-pub const HALF_RANGE: std::ops::RangeInclusive<f64> = 1.0..=12.0;
+pub const HALF_RANGE: RangeInclusive<f64> = 1.0..=12.0;
 
 pub struct FieldState {
     /// Emitter being simulated.
     pub antenna: Antenna,
     pub freq_hz: f64,
     /// Follow the Antennas tab.
-    pub linked: bool,
+    pub(crate) linked: bool,
     /// Last configuration the Antennas tab sent.
-    pub from_antennas: Option<(Antenna, f64)>,
-    pub pose: Pose,
+    pub(crate) from_antennas: Option<(Antenna, f64)>,
+    pub(crate) pose: Pose,
     /// Box half size, wavelengths.
-    pub half: f64,
+    pub(crate) half: f64,
     pub camera: Camera,
     /// Time in periods.
     pub clock: Clock,
     pub layers: Layers,
-    pub show: Show,
-    pub(crate) source: Option<(Antenna, Pose, Rc<dyn FieldSource>)>,
+    pub(crate) show: Show,
+    pub(crate) source: Option<(Antenna, Pose, Rc<FieldSource>)>,
     pub(crate) generation: u64,
     pub(crate) radiation: Option<(Antenna, Radiation)>,
     pub(crate) scene: Option<Scene>,
@@ -71,7 +71,7 @@ impl Default for FieldState {
             half,
             camera: default_camera(half),
             clock: Clock::new(0.4),
-            layers: Layers::new(),
+            layers: Layers::default(),
             show: Show::default(),
             source: None,
             generation: 0,
@@ -101,7 +101,7 @@ impl FieldState {
     }
 
     /// Turn the link on or off.
-    pub fn set_linked(&mut self, on: bool) {
+    pub(crate) fn set_linked(&mut self, on: bool) {
         self.linked = on;
         if let (true, Some((a, f))) = (on, self.from_antennas) {
             self.antenna = a;
@@ -110,44 +110,33 @@ impl FieldState {
     }
 
     /// Free-space wavelength, metres.
-    pub fn wavelength(&self) -> f64 {
+    pub(crate) fn wavelength(&self) -> f64 {
         C0 / self.freq_hz
     }
 
     /// Resize the box, keeping the framing.
-    pub fn set_half(&mut self, half: f64) {
+    pub(crate) fn set_half(&mut self, half: f64) {
         let half = half.clamp(*HALF_RANGE.start(), *HALF_RANGE.end());
         let k = (half / self.half) as f32;
-        self.camera.distance *= k;
-        self.camera.target = self.camera.target * k;
+        let old = std::mem::replace(&mut self.camera, default_camera(half));
+        self.camera.target = old.target * k;
+        self.camera.distance = old.distance * k;
+        (self.camera.yaw, self.camera.pitch) = (old.yaw, old.pitch);
+        self.camera.projection = old.projection;
         self.half = half;
-        let home = default_camera(half);
-        let cur = self.camera;
-        self.camera = home;
-        self.camera.set_home();
-        self.camera.target = cur.target;
-        self.camera.yaw = cur.yaw;
-        self.camera.pitch = cur.pitch;
-        self.camera.distance = cur.distance;
-        self.camera.projection = cur.projection;
-        self.clamp_position();
+        self.generation += 1;
+        // the emitter stays inside
+        self.pose.position = self.pose.position.map(|x| x.clamp(-half, half));
     }
 
-    /// Keep the emitter inside the box.
-    pub fn clamp_position(&mut self) {
-        for p in &mut self.pose.position {
-            *p = p.clamp(-self.half, self.half);
-        }
-    }
-
-    /// Field source, rebuilt on change.
-    pub fn source(&mut self) -> (Rc<dyn FieldSource>, u64) {
+    /// Field source and its generation, rebuilt on change.
+    pub(crate) fn source(&mut self) -> (Rc<FieldSource>, u64) {
         match &self.source {
             Some((a, p, s)) if *a == self.antenna && *p == self.pose => {
                 (s.clone(), self.generation)
             }
             _ => {
-                let s = make_source(&self.antenna, &self.pose);
+                let s = Rc::new(FieldSource::new(&self.antenna, &self.pose));
                 self.source = Some((self.antenna, self.pose, s.clone()));
                 self.generation += 1;
                 (s, self.generation)
@@ -155,13 +144,8 @@ impl FieldState {
         }
     }
 
-    /// Bump the change counter, e.g. box size.
-    pub fn touch(&mut self) {
-        self.generation += 1;
-    }
-
     /// Pattern numbers, cached.
-    pub fn radiation(&mut self) -> Radiation {
+    pub(crate) fn radiation(&mut self) -> Radiation {
         match &self.radiation {
             Some((a, r)) if *a == self.antenna => *r,
             _ => {
@@ -173,53 +157,37 @@ impl FieldState {
     }
 
     /// Largest emitter dimension D, wavelengths.
-    pub fn size_wl(&self) -> f64 {
+    pub(crate) fn size_wl(&self) -> f64 {
         let arr = &self.antenna.array;
-        let span = (arr.n.max(1) - 1) as f64 * arr.spacing_wl;
+        let span = (arr.n - 1) as f64 * arr.spacing_wl;
         let len = self.antenna.element.wire_wl().unwrap_or(0.0);
         match arr.axis {
-            rf_core::ArrayAxis::Z => span + len,
-            rf_core::ArrayAxis::X => span.hypot(len),
+            ArrayAxis::Z => span + len,
+            ArrayAxis::X => span.hypot(len),
         }
     }
 
-    /// What the status line names.
-    pub fn summary(&self) -> String {
-        describe(&self.antenna)
-    }
-
-    /// Context for the layers this frame.
     /// What to say if the probe cannot be where it was put.
-    pub fn probe_trouble(&mut self) -> Option<String> {
-        let (at, half) = (self.pose.position, self.half);
-        self.layers.find_mut::<Probe>()?.trouble(at, half)
+    pub fn probe_trouble(&self) -> Option<String> {
+        let probe = self.layers.probe()?;
+        probe.trouble(self.pose.position, self.half)
     }
 
-    pub fn ctx<'a>(
-        &self,
-        source: &'a dyn FieldSource,
-        generation: u64,
-        pal: Palette,
-        camera: &'a Camera,
-        interacting: bool,
-    ) -> LayerCtx<'a> {
-        let h = self.half;
+    /// What the layers need to know.
+    pub(crate) fn ctx(&mut self, pal: Palette, interacting: bool) -> LayerCtx {
+        let (source, generation) = self.source();
+        let beam = self.radiation().beam.unit();
         LayerCtx {
             source,
-            half: h,
-            min: [-h; 3],
-            max: [h; 3],
+            generation,
+            half: self.half,
             wavelength_m: self.wavelength(),
             pal,
-            generation,
-            camera,
+            camera: self.camera,
             emitter: self.pose.position,
+            size_wl: self.size_wl(),
+            beam: self.pose.dir(beam),
             interacting,
-            beam: self
-                .radiation
-                .as_ref()
-                .filter(|(a, _)| *a == self.antenna)
-                .map(|(_, r)| self.pose.dir(r.beam.unit())),
             budget: Cell::new(LayerCtx::BUDGET),
         }
     }
@@ -235,38 +203,22 @@ impl FieldState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rf_core::{ArrayAxis, LinearArray, Taper};
-
-    fn array() -> Antenna {
-        Antenna {
-            element: Element::Dipole { len_wl: 0.5 },
-            array: LinearArray {
-                n: 8,
-                spacing_wl: 0.5,
-                phase: -std::f64::consts::FRAC_PI_2,
-                axis: ArrayAxis::X,
-                taper: Taper::Uniform,
-            },
-        }
-    }
+    use crate::presets::{row, PRESETS};
 
     #[test]
     fn link_follows_and_unlinks() {
+        let array = row(8, 0.5, -90.0);
         let mut st = FieldState::default();
-        st.receive(array(), 1e9);
-        assert_eq!(st.antenna, array());
-        assert_eq!(st.freq_hz, 1e9);
+        st.receive(array, 1e9);
+        assert_eq!((st.antenna, st.freq_hz), (array, 1e9));
         st.set_linked(false);
         st.antenna = Antenna::single(Element::Isotropic);
         st.receive(Antenna::single(Element::Hertzian), 2e9);
-        assert_eq!(
-            st.antenna,
-            Antenna::single(Element::Isotropic),
-            "local copy kept"
-        );
+        let kept = Antenna::single(Element::Isotropic);
+        assert_eq!(st.antenna, kept, "local copy kept");
         st.set_linked(true);
-        assert_eq!(st.antenna, Antenna::single(Element::Hertzian));
-        assert_eq!(st.freq_hz, 2e9);
+        let sent = Antenna::single(Element::Hertzian);
+        assert_eq!((st.antenna, st.freq_hz), (sent, 2e9));
     }
 
     #[test]
@@ -279,6 +231,8 @@ mod tests {
         st.pose.tilt_deg = 45.0;
         let (_, g3) = st.source();
         assert!(g3 > g2);
+        st.set_half(3.0);
+        assert!(st.source().1 > g3);
     }
 
     #[test]
@@ -297,8 +251,34 @@ mod tests {
     fn sizes() {
         let mut st = FieldState::default();
         assert!((st.size_wl() - 0.5).abs() < 1e-12);
-        st.antenna = array();
+        st.antenna = row(8, 0.5, 0.0);
         assert!((st.size_wl() - 3.5f64.hypot(0.5)).abs() < 1e-12);
-        assert_eq!(st.summary(), "8 half-wave dipoles, d = 0.5 λ, α = −90°");
+        st.antenna.array.axis = ArrayAxis::Z;
+        assert!((st.size_wl() - 4.0).abs() < 1e-12);
+    }
+
+    /// The pattern solver against a scan of the scalar wave far out.
+    #[test]
+    fn known_beam_is_the_field_maximum() {
+        for (i, p) in PRESETS.iter().enumerate() {
+            let mut st = FieldState::default();
+            (p.apply)(&mut st);
+            st.pose.tilt_deg += 20.0;
+            st.pose.azimuth_deg = 35.0;
+            let ctx = st.ctx(Palette::new(true), false);
+            let far = |u: [f64; 3]| {
+                let at = crate::vec3::step(ctx.emitter, u, 1e4);
+                ctx.source.scalar(at).norm() * 1e4
+            };
+            let mut best = 0.0f64;
+            for a in 0..180 {
+                for b in 0..360 {
+                    let (th, ph) = ((a as f64).to_radians(), (b as f64).to_radians());
+                    best = best.max(far([th.sin() * ph.cos(), th.sin() * ph.sin(), th.cos()]));
+                }
+            }
+            let beam = far(ctx.beam);
+            assert!(beam > 0.995 * best, "preset {i}: {beam} < {best}");
+        }
     }
 }

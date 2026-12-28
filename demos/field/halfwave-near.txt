@@ -1,6 +1,7 @@
 # Beside a half-wave dipole, H rules
-# See: the probe sits 0.07 λ from the middle of the wire. |E|/|H| is only 102 Ω, and still E and H are exactly in phase: in this plane no power sloshes to and fro, however close you go.
-# Try: `set field.element hertzian`: a very short dipole at the same place has 720 Ω and 85° between E and H, almost a capacitor.
+# See: A probe 0.07 λ from the middle of a half-wave dipole shows E (blue), H (orange) and the mean power (green). The readout gives |E|/|H| = 102 Ω and 0° between E and H.
+# Why: In a plane wave |E|/|H| is 377 Ω. At the middle of this wire the current is largest, and so is H, while E comes from the two ends, where the charge gathers. At a distance ρ from the middle |E|/|H| = 377 Ω · ρ / √(ρ² + (λ/4)²), which is 102 Ω at 0.07 λ. The waves of both ends have equal paths to this plane, so E and H stay in phase, and all power flows outward, however close the probe is.
+# Try: `set field.element hertzian`: a very short dipole at the same place gives 720 Ω and 85° between E and H. Its field mostly stores energy, as in a capacitor.
 # Picture: 1200x800 dark 1.8
 new
 theme dark

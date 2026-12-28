@@ -1,5 +1,6 @@
 # The standing wave that holds beads
-# See: a 40 kHz board and a hard wall 43 mm in front of it, ten half waves. Out and back add to a standing wave: in the dark lines, 4.3 mm apart, there is almost no pressure. A levitator parks its beads there.
+# See: A 40 kHz row and a hard wall 43 mm in front of it. The colour is the loudest pressure so far: bright bands, and between them dark lines 4.3 mm apart with almost no pressure.
+# Why: The wave to the wall and its reflection run through each other. At places half a wavelength apart they are always opposite and cancel: the nodes. Between them they always add. The pattern stands still, so it is called a standing wave. With λ = 8.6 mm the dark lines are 4.3 mm apart, and ten such steps fit between row and wall. Loud sound pushes a small, light bead towards the nearest node. A levitator holds its beads there against their weight.
 # Try: `set ultrasound.array.frequency 25kHz`: the lines move apart to 6.9 mm, half of the new wavelength.
 new
 theme dark

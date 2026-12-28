@@ -5,14 +5,14 @@
 //! some blocks of triangles that send; nodes on their rim are in two slices, and the parts add up. So the
 //! card needs little memory, whatever the size of the matrix.
 
-use crate::card::{compile, Dev, Driver, Mark, Module, OnCard, Ptr, SIZE, SPARE};
+use crate::card::{compile, Dev, Driver, Mark, Module, OnCard, Ptr, PIECE, SIZE, SPARE};
 use crate::matrix::{Shape, L};
 use crate::system::Options;
 use crate::{Stop, C64};
 use num_complex::Complex32;
 use std::ffi::{c_int, c_void, CStr};
-use std::sync::{Mutex, MutexGuard, TryLockError};
-use std::time::{Duration, Instant};
+use std::sync::Mutex;
+use std::time::Instant;
 
 const SOURCE: &CStr =
     match CStr::from_bytes_with_nul(concat!(include_str!("far.cu"), "\0").as_bytes()) {
@@ -20,20 +20,8 @@ const SOURCE: &CStr =
         Err(_) => panic!("a zero in far.cu"),
     };
 
-#[cfg(not(test))]
-fn source() -> &'static CStr {
-    SOURCE
-}
-/// Tests can try other kernels without a new build.
-#[cfg(test)]
-fn source() -> &'static CStr {
-    static OTHER: std::sync::OnceLock<Option<std::ffi::CString>> = std::sync::OnceLock::new();
-    let read = || {
-        let text = std::fs::read(std::env::var_os("KERNELS")?).ok()?;
-        std::ffi::CString::new(text).ok()
-    };
-    OTHER.get_or_init(read).as_deref().unwrap_or(SOURCE)
-}
+/// One user of the card at a time.
+static BUSY: Mutex<()> = Mutex::new(());
 
 /// Sending triangles that the card takes together, and all other sizes as in `far.cu`.
 const CLUSTER: usize = 2 * L;
@@ -44,25 +32,13 @@ const SEND: usize = size(CLUSTER) + 2;
 /// Fluxes at a time.
 const SOURCES: usize = 16;
 
-/// Longest single piece of work on the card, seconds, so that the desktop stays smooth.
-const PIECE: f64 = 0.02;
-/// Bytes of matrix in a slice.
-const SLICE: usize = 128 << 20;
-
-/// Tests can ask for small slices, and for the card where it is not worth it.
-#[cfg(test)]
-fn wish(name: &str) -> Option<usize> {
-    std::env::var(name).ok()?.parse().ok()
-}
-#[cfg(not(test))]
-fn wish(_: &str) -> Option<usize> {
-    None
-}
+/// Bytes of matrix in a slice. Few in tests, so that a small board has several slices.
+const SLICE: usize = if cfg!(test) { 1 << 19 } else { 128 << 20 };
 
 /// Whether the card is worth it: the processor would need `time` seconds; `senders` triangles send to
 /// `all` triangles, and the matrix has `n` columns (0: no matrix).
 pub(crate) fn worth(time: f64, senders: f64, all: f64, n: usize) -> bool {
-    wish("FORCE").is_some() || time > OPENING + PAIR * senders * all + (n * n * SIZE) as f64 / BUS
+    time > OPENING + PAIR * senders * all + (n * n * SIZE) as f64 / BUS
 }
 /// Seconds to open the card and compile the kernels, with reserve (RTX 3060: 0.2 to 0.8).
 const OPENING: f64 = 0.6;
@@ -97,19 +73,6 @@ fn reserve(driver: &Driver, count: usize) -> Result<OnCard<'_>, String> {
     driver.alloc(count)
 }
 
-/// One user of the card at a time; the others wait.
-fn alone(stop: &Stop) -> Result<MutexGuard<'static, ()>, String> {
-    static BUSY: Mutex<()> = Mutex::new(());
-    loop {
-        stop.check()?;
-        match BUSY.try_lock() {
-            Ok(one) => return Ok(one),
-            Err(TryLockError::Poisoned(p)) => return Ok(p.into_inner()),
-            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(5)),
-        }
-    }
-}
-
 /// The triangles as the card wants them.
 struct Tables {
     slots: usize,
@@ -124,6 +87,8 @@ struct Tables {
     masks: Vec<[u32; L]>,
     /// First cluster of every block, and the end.
     starts: Vec<usize>,
+    /// Of every triangle, counted with the gaps at the ends of slots.
+    places: Vec<usize>,
 }
 
 impl Tables {
@@ -139,9 +104,8 @@ impl Tables {
             index: Vec::new(),
             masks: Vec::new(),
             starts: Vec::new(),
+            places: vec![0; shape.panels.len()],
         };
-        // place of every triangle, counted with the gaps at the ends of slots
-        let mut places = vec![0; shape.panels.len()];
         // for every slot, the cluster it is in and the first triangle of that
         let mut starts = Vec::new();
         for block in &shape.blocks {
@@ -166,7 +130,7 @@ impl Tables {
                         t.triangles.extend([[0.0; 4]; 4]);
                         continue;
                     };
-                    places[i as usize] = t.triangles.len() / 4;
+                    t.places[i as usize] = t.triangles.len() / 4;
                     let p = &shape.panels[i as usize];
                     let c = p.corners.map(|x| parts::sub(x, block.centre));
                     let sum = parts::add(parts::add(c[0], c[1]), c[2]);
@@ -183,7 +147,7 @@ impl Tables {
         t.index = vec![0; t.clusters * t.slots];
         for &[a, b] in near {
             for (to, from) in [(a, b), (b, a)] {
-                let (to, from) = (places[to as usize], places[from as usize]);
+                let (to, from) = (t.places[to as usize], t.places[from as usize]);
                 let first = starts[from / L];
                 let index = &mut t.index[first.0 * t.slots + to / L];
                 if *index == 0 {
@@ -245,12 +209,7 @@ impl<'a> Pace<'a> {
             piece: piece as f64,
             tries: 6,
             all: all as f64,
-            // FORCE=2: even if it is slower
-            limit: if wish("FORCE") == Some(2) {
-                f64::INFINITY
-            } else {
-                limit
-            },
+            limit,
         })
     }
 
@@ -330,11 +289,13 @@ impl<'a> Placed<'a> {
     }
 }
 
-/// Blocks `from..to` and their nodes, in the order of the columns of the slice.
+/// Columns of the matrix that the card makes together: what some blocks send.
 struct Slice {
+    /// The first one, and the end.
     clusters: (usize, usize),
     /// Blocks up to here are done after this slice.
     blocks: usize,
+    /// Of every column.
     nodes: Vec<u32>,
 }
 
@@ -393,9 +354,9 @@ pub(crate) fn matrix(
     fine(shape, k)?;
     let n = shape.nodes;
     let mut tables = Tables::new(shape, near);
-    let slices = slices(&mut tables, n, wish("SLICE").unwrap_or(SLICE) / (n * SIZE));
-    let _one = alone(stop)?;
-    let code = compile(options, source())?;
+    let slices = slices(&mut tables, n, SLICE / (n * SIZE));
+    let _one = stop.turn(&BUSY)?;
+    let code = compile(options, SOURCE)?;
     stop.check()?;
     let driver = Driver::open()?;
     let module = Module::load(&driver, code)?;
@@ -450,20 +411,14 @@ fn launch_matrix<'a>(
     let (slots, k, rows) = (tables.slots as c_int, k as f32, n as c_int);
     move |from, count| {
         let from = from as c_int;
-        let [a, b, c, d, e, f] = placed.arguments();
-        let mut arguments = [
-            a,
-            b,
-            c,
-            d,
-            e,
-            f,
+        let mut arguments = placed.arguments().to_vec();
+        arguments.extend::<[*const c_void; 5]>([
             (&raw const slots).cast(),
             (&raw const from).cast(),
             (&raw const k).cast(),
             (&raw const rows).cast(),
             (&raw const room.at).cast(),
-        ];
+        ]);
         // SAFETY: the parameters of `matrix` in far.cu, in their order.
         unsafe { driver.launch(kernel, [tables.slots, count], L * CLUSTER, &mut arguments) }
     }
@@ -485,14 +440,8 @@ fn launch_flux<'a>(
     let (slots, k) = (tables.slots as c_int, k as f32);
     move |from, count| {
         let (from, count) = (from as c_int, count as c_int);
-        let [a, b, c, d, e, f] = placed.arguments();
-        let mut arguments = [
-            a,
-            b,
-            c,
-            d,
-            e,
-            f,
+        let mut arguments = placed.arguments().to_vec();
+        arguments.extend::<[*const c_void; 7]>([
             (&raw const slots).cast(),
             (&raw const list.at).cast(),
             (&raw const from).cast(),
@@ -500,7 +449,7 @@ fn launch_flux<'a>(
             (&raw const k).cast(),
             (&raw const given.at).cast(),
             (&raw const sums.at).cast(),
-        ];
+        ]);
         // SAFETY: the parameters of `flux` in far.cu, in their order.
         unsafe { driver.launch(kernel, [tables.slots, 1], L * CLUSTER, &mut arguments) }
     }
@@ -553,8 +502,8 @@ pub(crate) fn flux(
             at += 1;
         }
     }
-    let _one = alone(stop)?;
-    let code = compile(options, source())?;
+    let _one = stop.turn(&BUSY)?;
+    let code = compile(options, SOURCE)?;
     stop.check()?;
     let driver = Driver::open()?;
     let module = Module::load(&driver, code)?;
@@ -578,18 +527,14 @@ pub(crate) fn flux(
             })
             .collect();
         let mut given = vec![Complex32::new(0.0, 0.0); count];
-        let mut slot = 0;
-        for block in &shape.blocks {
-            for (m, &t) in block.triangles.iter().enumerate() {
-                for i in 0..3 {
-                    let at = (3 * (slot * L + m) + i) * SOURCES;
-                    for (c, (g, size)) in flux.iter().zip(&sizes).enumerate() {
-                        let v = g[t as usize][i] / size;
-                        given[at + c] = Complex32::new(v.re as f32, v.im as f32);
-                    }
+        for (t, place) in tables.places.iter().enumerate() {
+            for i in 0..3 {
+                let at = (3 * place + i) * SOURCES;
+                for (c, (g, size)) in flux.iter().zip(&sizes).enumerate() {
+                    let v = g[t][i] / size;
+                    given[at + c] = Complex32::new(v.re as f32, v.im as f32);
                 }
             }
-            slot += block.lanes.len();
         }
         let given = driver.place(&given)?;
         sums.clear(2 * count)?;
@@ -600,18 +545,14 @@ pub(crate) fn flux(
         result.and(end)?;
         let mut found = vec![[0.0f64; 2]; count];
         sums.read(&mut found)?;
-        let mut slot = 0;
-        for block in &shape.blocks {
-            for (m, &t) in block.triangles.iter().enumerate() {
-                for i in 0..3 {
-                    let at = (3 * (slot * L + m) + i) * SOURCES;
-                    for (c, size) in sizes.iter().enumerate() {
-                        let [re, im] = found[at + c];
-                        out[c * n + shape.row(t, i)] += C64::new(re, im) * size;
-                    }
+        for (nodes, place) in shape.corners.iter().zip(&tables.places) {
+            for (i, &row) in nodes.iter().enumerate() {
+                let at = (3 * place + i) * SOURCES;
+                for (c, size) in sizes.iter().enumerate() {
+                    let [re, im] = found[at + c];
+                    out[c * n + row as usize] += C64::new(re, im) * size;
                 }
             }
-            slot += block.lanes.len();
         }
     }
     Ok(())
@@ -623,126 +564,14 @@ const _: () = assert!(size_of::<Dev>() == 8);
 mod tests {
     use super::*;
     use crate::matrix;
-    use crate::near::Near;
+    use crate::near;
     use crate::system::Method;
     use parts::{Detail, Scene};
 
-    fn options(method: Method) -> Options {
-        Options {
-            method,
-            ..Options::default()
-        }
-    }
+    const K: f64 = 732.0;
 
-    /// Fluxes that vary over the surface, half of the triangles silent.
-    fn fluxes(shape: &Shape, many: usize) -> Vec<Vec<[C64; 3]>> {
-        let one = |c: usize| {
-            let turn = |p: &crate::panel::Panel, i: usize| {
-                let x = p.corners[i];
-                let phase = (300.0 + 40.0 * c as f64) * x[0] - 500.0 * x[1];
-                C64::from_polar(1e5 * (1.0 + c as f64), phase)
-            };
-            let zero = [C64::new(0.0, 0.0); 3];
-            let each = shape.panels.iter();
-            each.map(|p| {
-                if p.normal[2] > 0.9 {
-                    zero
-                } else {
-                    [0, 1, 2].map(|i| turn(p, i))
-                }
-            })
-            .collect()
-        };
-        (0..many).map(one).collect()
-    }
-
-    /// The matrix and the fluxes both ways: worst difference of an entry over the largest entry; of a row
-    /// sum over the largest row sum, where a lot cancels; and of the fluxes over their largest value.
-    fn compare(scene: &Scene, detail: &Detail, many: usize) -> Option<[f64; 3]> {
-        let mesh = parts::mesh(scene, detail).unwrap();
-        let k = 732.0;
-        let shape = Shape::new(&mesh, k);
-        let (n, stop) = (shape.nodes, Stop::default());
-        let points: Vec<_> = shape.blocks.iter().map(|b| b.points).collect();
-        let clock = Instant::now();
-        let card = matrix::assemble(&shape, k, &options(Method::Card), &|_| {}, &stop);
-        let card = match card {
-            Ok(card) => card,
-            Err(why) => {
-                assert!(why.len() > 20 && !why.contains('\n'), "{why}");
-                println!("no card: {why}");
-                return None;
-            }
-        };
-        println!(
-            "{n} points, blocks with 3 / 6 points: {} / {}, card {:.2?} {:.2?}",
-            points.iter().filter(|&&p| p == 3).count(),
-            points.iter().filter(|&&p| p == 6).count(),
-            clock.elapsed(),
-            card.times,
-        );
-        let clock = Instant::now();
-        let own = matrix::assemble(&shape, k, &options(Method::Processor), &|_| {}, &stop).unwrap();
-        println!("processor {:.2?} {:.2?}", clock.elapsed(), own.times);
-        let wide = |z: Complex32| C64::new(z.re.into(), z.im.into());
-        let largest = own.a.iter().map(|z| wide(*z).norm()).fold(0.0, f64::max);
-        let pairs = own.a.iter().zip(&card.a);
-        let entry = pairs.map(|(a, b)| wide(a - b).norm()).fold(0.0, f64::max);
-        let rows = |a: &[Complex32]| {
-            let mut sums = vec![C64::new(0.0, 0.0); n];
-            for column in a.chunks(n) {
-                sums.iter_mut()
-                    .zip(column)
-                    .for_each(|(s, &z)| *s += wide(z));
-            }
-            sums
-        };
-        let off = |a: &[C64], b: &[C64]| {
-            let top = a.iter().map(|z| z.norm()).fold(0.0, f64::max);
-            let off = a.iter().zip(b).map(|(a, b)| (a - b).norm());
-            off.fold(0.0, f64::max) / top
-        };
-        let row = off(&rows(&own.a), &rows(&card.a));
-        let flux = fluxes(&shape, many);
-        if wish("FORCE").is_some() {
-            let auto = options(Method::Auto);
-            let again = matrix::assemble(&shape, k, &auto, &|_| {}, &stop).unwrap();
-            let pairs = own.a.iter().zip(&again.a);
-            let entry = pairs.map(|(a, b)| wide(a - b).norm()).fold(0.0, f64::max);
-            println!("automatic: {:.1e}, {:?}", entry / largest, again.note);
-            assert!(entry < 1e-6 * largest);
-        }
-        let run = |method, near: &Near| {
-            let clock = Instant::now();
-            let (out, note) =
-                matrix::apply(&shape, k, &flux, near, &options(method), &stop).unwrap();
-            assert!(note.is_none());
-            println!("{many} fluxes {method:?} {:.2?}", clock.elapsed());
-            out
-        };
-        let (a, b) = (
-            run(Method::Processor, &own.near),
-            run(Method::Card, &card.near),
-        );
-        let worst = [entry / largest, row, off(&a, &b)];
-        println!(
-            "differences: entry {:.1e}, row sum {:.1e}, flux {:.1e}",
-            worst[0], worst[1], worst[2]
-        );
-        Some(worst)
-    }
-
-    /// With NVIDIA's compiler, which needs no card.
-    #[test]
-    fn the_kernels_compile_or_it_says_why() {
-        match compile(&Options::default(), SOURCE) {
-            Ok(code) => assert!(code.to_bytes().len() > 3),
-            Err(why) => assert!(why.contains("missing") && !why.contains('\n'), "{why}"),
-        }
-    }
-
-    #[test]
-    fn the_card_does_what_the_processor_does_or_says_why() {
+    /// A small board: small triangles at the edges, with three points, and large ones, with six.
+    fn board() -> Shape {
         let board = parts::Shape::Board {
             width: 16e-3,
             depth: 12e-3,
@@ -754,158 +583,103 @@ mod tests {
             parts: vec![parts::Part::new("board", board, 0.0, 0.0)],
             ports: Vec::new(),
         };
-        // small triangles at the edges, with three points, and large ones, with six
         let detail = Detail {
             edges: Some(0.7e-3),
             ..Detail::even(2.6e-3)
         };
-        if let Some([entry, row, flux]) = compare(&scene, &detail, 18) {
-            assert!(entry < 1e-6 && row < 2e-5 && flux < 2e-5);
+        let shape = Shape::new(&parts::mesh(&scene, &detail).unwrap(), K);
+        for points in [3, 6] {
+            assert!(shape.blocks.iter().any(|b| b.points == points));
         }
+        shape
     }
 
-    /// The whole way to the far field with and without the card: largest difference in dB where the sound
-    /// is within 30 dB of its maximum; then how fast a run on the card stops.
-    #[test]
-    #[ignore = "large, for a computer with a card"]
-    fn far_field_with_the_card() {
-        use crate::{Air, Source, System};
-        let scene = Scene::bat16();
-        let edge = std::env::var("EDGE").ok().and_then(|e| e.parse().ok());
-        let detail = Detail::even(1e-3 * edge.unwrap_or(2.5));
-        let mesh = std::sync::Arc::new(parts::mesh(&scene, &detail).unwrap());
-        let source = |p| {
-            let (at, facing) = scene.place(p);
-            let (radius, velocity) = (p.radius, C64::new(1.0, 0.0));
-            Source::Piston {
-                at,
-                facing,
-                radius,
-                velocity,
-            }
-        };
-        let sources: Vec<Source> = scene.ports.iter().map(source).collect();
-        let to: Vec<[f64; 3]> = (0..2000)
-            .map(|i| {
-                let z: f64 = 1.0 - (2.0 * f64::from(i) + 1.0) / 2000.0;
-                let (a, r) = (f64::from(i) * 2.399963229728653, (1.0 - z * z).sqrt());
-                [r * a.cos(), r * a.sin(), z]
-            })
-            .collect();
-        let build = |method, stop: &Stop| {
-            let mesh = mesh.clone();
-            System::build(mesh, Air::default(), 40e3, &options(method), &|_| {}, stop)
-        };
-        let run = |method| {
-            let s = build(method, &Stop::default()).unwrap();
-            let on = s.solve(&sources, &Stop::default()).unwrap();
-            s.far_many(&on.iter().collect::<Vec<_>>(), &to)
-        };
-        let (a, b) = (run(Method::Processor), run(Method::Card));
-        let mut worst = 0.0f64;
-        for (a, b) in a.iter().zip(&b) {
-            let top = a.iter().map(|v| v.norm()).fold(0.0, f64::max);
-            let loud = a
-                .iter()
-                .zip(b)
-                .filter(|(a, _)| a.norm() > top * 10f64.powf(-1.5));
-            worst = loud.fold(worst, |w, (a, b)| {
-                w.max((20.0 * (b.norm() / a.norm()).log10()).abs())
-            });
-        }
-        println!("{} points: {worst:.1e} dB", mesh.nodes.len());
-        assert!(worst < 0.01);
-        for wait in [100, 500, 800] {
-            let stop = Stop::default();
-            let late = std::thread::scope(|s| {
-                let run = s.spawn(|| build(Method::Card, &stop).err().map(|_| Instant::now()));
-                std::thread::sleep(Duration::from_millis(wait));
-                stop.stop();
-                let asked = Instant::now();
-                run.join().unwrap().map(|end| end - asked)
-            });
-            println!("stopped after {wait} ms: ended {late:.2?} later");
-        }
-    }
-
-    /// Kernels alone, from other files if `FAR_CU=a.cu:b.cu` says so.
-    #[test]
-    #[ignore = "for a computer with a card"]
-    fn speed_of_the_kernels() {
-        let files = std::env::var("FAR_CU").unwrap_or_default();
-        let edge = std::env::var("EDGE").ok().and_then(|e| e.parse().ok());
-        let mesh = parts::mesh(&Scene::bat16(), &Detail::even(1e-3 * edge.unwrap_or(2.5))).unwrap();
-        let shape = Shape::new(&mesh, 732.0);
-        let (n, stop) = (shape.nodes, Stop::default());
-        let mut tables = Tables::new(&shape, &crate::near::list(&shape));
-        let slices = slices(&mut tables, n, SLICE / (n * SIZE));
-        let driver = Driver::open().unwrap();
-        let placed = Placed::new(&driver, &tables).unwrap();
-        let most = slices.iter().map(|s| s.nodes.len()).max().unwrap();
-        let room = driver.alloc(n * most).unwrap();
-        let given = driver.alloc(3 * tables.slots * L * SOURCES).unwrap();
-        let sums = driver.alloc(6 * tables.slots * L * SOURCES).unwrap();
-        given.clear(3 * tables.slots * L * SOURCES).unwrap();
-        sums.clear(6 * tables.slots * L * SOURCES).unwrap();
-        let list: Vec<c_int> = (0..tables.clusters as c_int).collect();
-        let list = driver.place(&list).unwrap();
-        let tiles = (tables.slots * tables.clusters) as f64;
-        println!(
-            "{n} points, {} slots, {} clusters",
-            tables.slots, tables.clusters
-        );
-        for file in files.split(':') {
-            let code = match std::fs::read(file) {
-                Ok(mut text) => {
-                    text.push(0);
-                    let text = CStr::from_bytes_until_nul(Vec::leak(text)).unwrap();
-                    compile(&Options::default(), text).unwrap()
-                }
-                Err(_) => compile(&Options::default(), SOURCE).unwrap(),
+    /// Fluxes that vary over the surface, half of the triangles silent.
+    fn fluxes(shape: &Shape, many: usize) -> Vec<Vec<[C64; 3]>> {
+        let one = |c: usize| {
+            let turn = |x: [f64; 3]| {
+                let phase = (300.0 + 40.0 * c as f64) * x[0] - 500.0 * x[1];
+                C64::from_polar(1e5 * (1.0 + c as f64), phase)
             };
-            let module = Module::load(&driver, code).unwrap();
-            let mut times = [f64::INFINITY; 2];
-            for _ in 0..3 {
-                let kernel = module.kernel(c"matrix").unwrap();
-                let mut pace = Pace::new(&driver, 8, 0, f64::INFINITY).unwrap();
-                driver.sync().unwrap();
-                let clock = Instant::now();
-                for slice in &slices {
-                    let (first, end) = slice.clusters;
-                    let launch = launch_matrix(&driver, kernel, &placed, &tables, 732.0, n, &room);
-                    pace.run(end - first, &stop, &|from, count| {
-                        launch(first + from, count)
-                    })
-                    .unwrap();
+            let each = shape.panels.iter();
+            each.map(|p| {
+                if p.normal[2] > 0.9 {
+                    [C64::new(0.0, 0.0); 3]
+                } else {
+                    p.corners.map(turn)
                 }
-                driver.sync().unwrap();
-                times[0] = times[0].min(clock.elapsed().as_secs_f64());
-                let kernel = module.kernel(c"flux").unwrap();
-                let mut pace = Pace::new(&driver, 8, 0, f64::INFINITY).unwrap();
-                let clock = Instant::now();
-                let launch = launch_flux(
-                    &driver, kernel, &placed, &tables, 732.0, &list, &given, &sums,
-                );
-                pace.run(tables.clusters, &stop, &launch).unwrap();
-                driver.sync().unwrap();
-                times[1] = times[1].min(clock.elapsed().as_secs_f64());
-            }
-            println!(
-                "{file}: matrix {:.0} ms, {:.0} ns per tile; flux {:.0} ms, {:.0} ns per tile",
-                1e3 * times[0],
-                1e9 * times[0] / tiles,
-                1e3 * times[1],
-                1e9 * times[1] / tiles
-            );
+            })
+            .collect()
+        };
+        (0..many).map(one).collect()
+    }
+
+    /// Largest difference over the largest value.
+    fn off(a: &[C64], b: &[C64]) -> f64 {
+        let top = a.iter().map(|z| z.norm()).fold(0.0, f64::max);
+        let off = a.iter().zip(b).map(|(a, b)| (a - b).norm());
+        off.fold(0.0, f64::max) / top
+    }
+
+    /// With NVIDIA's compiler, which needs no card.
+    #[test]
+    fn the_kernels_compile_or_it_says_why() {
+        match compile(&Options::default(), SOURCE) {
+            Ok(code) => assert!(code.to_bytes().len() > 3),
+            Err(why) => assert!(why.contains("missing") && !why.contains('\n'), "{why}"),
         }
     }
 
-    /// `EDGE=1.5` in mm.
+    /// Every cluster is in one slice, and its corners still find their nodes.
     #[test]
-    #[ignore = "large, for a computer with a card"]
-    fn large_boards_on_the_card() {
-        let edge = std::env::var("EDGE").ok().and_then(|e| e.parse().ok());
-        let detail = Detail::even(1e-3 * edge.unwrap_or(2.5));
-        compare(&Scene::bat16(), &detail, 16);
+    fn slices_hold_every_node_that_their_clusters_send_from() {
+        let shape = board();
+        let mut tables = Tables::new(&shape, &near::list(&shape));
+        let before = tables.send.clone();
+        let slices = slices(&mut tables, shape.nodes, 160);
+        assert!(slices.len() > 2);
+        let mut next = 0;
+        for slice in &slices {
+            assert!(slice.clusters.0 == next && slice.nodes.len() <= 160);
+            for c in slice.clusters.0..slice.clusters.1 {
+                let at = c * SEND + 1;
+                for i in at..at + tables.send[c * SEND] as usize {
+                    assert_eq!(slice.nodes[tables.send[i] as usize], before[i]);
+                }
+            }
+            next = slice.clusters.1;
+        }
+        let last = &slices[slices.len() - 1];
+        assert_eq!((next, last.blocks), (tables.clusters, shape.blocks.len()));
+    }
+
+    /// The matrix, its row sums, where a lot cancels, and the fluxes, both ways.
+    #[test]
+    fn the_card_does_what_the_processor_does_or_says_why() {
+        let (shape, stop) = (board(), Stop::default());
+        let run = |method| {
+            let options = Options {
+                method,
+                ..Options::default()
+            };
+            let made = matrix::assemble(&shape, K, &options, &|_| {}, &stop)?;
+            let flux = fluxes(&shape, 18);
+            let (sent, note) = matrix::apply(&shape, K, &flux, &made.near, &options, &stop)?;
+            assert!(note.is_none());
+            let wide = |z: &Complex32| C64::new(z.re.into(), z.im.into());
+            let all: Vec<C64> = made.a.iter().map(wide).collect();
+            let row = |i: usize| all.iter().skip(i).step_by(shape.nodes).sum();
+            let rows: Vec<C64> = (0..shape.nodes).map(row).collect();
+            Ok::<_, String>([all, rows, sent])
+        };
+        let own = run(Method::Processor).unwrap();
+        match run(Method::Card) {
+            Ok(card) => {
+                let [entry, row, flux] = [0, 1, 2].map(|i| off(&own[i], &card[i]));
+                println!("differences: entry {entry:.1e}, row sum {row:.1e}, flux {flux:.1e}");
+                assert!(entry < 1e-6 && row < 2e-5 && flux < 2e-5);
+            }
+            Err(why) => assert!(why.len() > 20 && !why.contains('\n'), "{why}"),
+        }
     }
 }

@@ -7,7 +7,7 @@ use crate::panels::PARTS;
 use crate::setup::{Config, Setup};
 use crate::views::image::{ImageView, Scene};
 use crate::views::pulse::{Obstacle, PulseView, Quantity, Signal};
-use crate::views::space::{Look, SpaceView};
+use crate::views::space::SpaceView;
 use crate::views::{View, Views};
 
 // An example sets everything of the tab, so that it always looks the same.
@@ -32,6 +32,14 @@ fn load(st: &mut Setup, v: &mut Views, view: &str, cfg: Config) {
 fn focus(x: f64, z: f64) -> Law {
     Law::Focus {
         at: [x * 1e-3, 0.0, z * 1e-3],
+    }
+}
+
+/// Plane wave in the x–z plane.
+fn steer(deg: f64) -> Law {
+    Law::Steer {
+        theta: deg.to_radians(),
+        phi: 0.0,
     }
 }
 
@@ -68,11 +76,7 @@ fn probe(law: Law) -> Config {
 ///
 /// 16 small ports in a line, λ/2 apart.
 fn bat16(deg: f64) -> Config {
-    let law = Law::Steer {
-        theta: deg.to_radians(),
-        phi: 0.0,
-    };
-    let mut c = air(Layout::Line { n: 16 }, 4.29, law);
+    let mut c = air(Layout::Line { n: 16 }, 4.29, steer(deg));
     c.spec.radius = 1.3e-3;
     c
 }
@@ -114,13 +118,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         title: "Steered plane wave, 20°",
         about: "Not focused: the beam forms far away, with its grating lobe 2 dB down at −31°.",
-        apply: |s, v| {
-            let law = Law::Steer {
-                theta: 20f64.to_radians(),
-                phi: 0.0,
-            };
-            load(s, v, "beam", air(GRID8, 10.0, law));
-        },
+        apply: |s, v| load(s, v, "beam", air(GRID8, 10.0, steer(20.0))),
     },
     Preset {
         title: "16×16 board in 3-D",
@@ -198,12 +196,9 @@ pub const PRESETS: &[Preset] = &[
         apply: |s, v| {
             load(s, v, "3-d", air(GRID8, 10.0, focus(0.0, 100.0)));
             if let Some(space) = v.find_mut::<SpaceView>() {
-                space.look = Look {
-                    fronts: true,
-                    planes: [false; 3],
-                    levels: [false, true, false],
-                    ..Look::default()
-                };
+                space.look.fronts = true;
+                space.look.planes = [false; 3];
+                space.look.levels = [false, true, false];
             }
         },
     },

@@ -180,7 +180,7 @@ pub fn signed_on_scale(x: f64, scale: f64, sig: usize, unit: &str) -> String {
 }
 
 /// Nothing but zeros left after rounding, whatever the power.
-fn is_zero(text: &str) -> bool {
+pub(crate) fn is_zero(text: &str) -> bool {
     let digits = text.split(['e', '×']).next().unwrap_or_default();
     digits.chars().all(|c| matches!(c, '0' | '.' | '-' | '−'))
 }
@@ -264,6 +264,19 @@ pub fn fixed(x: f64, decimals: usize) -> String {
         return s.trim_start_matches('-').to_owned();
     }
     s.replace('-', "−")
+}
+
+/// A count with a comma between thousands, e.g. `1,234,567`.
+pub fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Wavelength fraction, e.g. `0.125 λ`.
@@ -395,6 +408,8 @@ mod tests {
         assert_eq!(sig(0.044_72, 3), "0.0447");
         assert_eq!(sig(1234.6, 3), "1235");
         assert_eq!(sig(f64::INFINITY, 3), "∞");
+        assert_eq!(thousands(1_234_567), "1,234,567");
+        assert_eq!(thousands(999), "999");
         assert_eq!(complex(C64::new(2.0, -1.0), 3), "2.00 − j1.00");
         assert_eq!(fixed(-0.000_01, 2), "0.00");
         assert_eq!(gamma(C64::new(-0.5, -1e-17), 3), "0.500 ∠ 180.0°");

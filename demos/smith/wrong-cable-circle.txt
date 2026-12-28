@@ -1,5 +1,6 @@
 # The wrong cable turns 50 into 112
-# See: A perfect 50 Ω load behind 75 Ω TV cable of growing length, on a 50 Ω chart: the way is a circle beside the centre, 112.5 Ω and SWR 2.25 after λ/4, and 50 Ω again after λ/2. If the SWR changes with the length of the cable, cable and meter have different Z₀.
+# See: A 50 Ω load behind 75 Ω TV cable of growing length, on a 50 Ω chart. The beads leave the centre, reach 112.5 Ω after λ/4, on the dashed circle SWR 2.25, and are back at 50 Ω after λ/2.
+# Why: The load does not fit the cable: Γ = (50 − 75) / (50 + 75) = −0.2, reflected over arriving voltage. On the cable the point runs round 75 Ω; a 50 Ω meter measures against 50 Ω and sees a circle beside its centre. After λ/4 it reads 75² / 50 = 112.5 Ω, SWR 2.25. On a cable with the right Z₀ and little loss the SWR is the same at every length. If yours changes when you add cable, cable and meter have different Z₀.
 # Try: `set z0 75` puts the circle round the centre, because on the cable itself the SWR is 1.5 everywhere.
 # Picture: 1200x800 dark 1.8
 new

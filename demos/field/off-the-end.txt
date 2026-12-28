@@ -1,6 +1,7 @@
 # Off the end of the wire
-# See: a probe 1.2 λ above a short dipole, right on its axis. E is there, but it points along the ray, falls as 1/r² and has no H beside it. So no power leaves this way: the yellow arrows of mean power fade out.
-# Try: `set field.probe.offset_wl [1.2, 0, 0]`: as far away, but beside the wire, E is 3.7 times as strong and comes with its H, 370 Ω.
+# See: A probe 1.2 λ above a very short dipole, right on its axis. It shows E along the ray and no H. The arrows of mean power shrink to nothing toward the axis.
+# Why: The wave of a short dipole goes as sin θ / r, with θ the angle from the wire: a current radiates only as far as you see it from the side. On the axis θ = 0, so there is no wave. The E that is left belongs to the charges at the ends of the wire. It points along the ray, falls as 1/r² and has no H, so there is no power, S = E × H. An upright aerial is therefore weak straight above itself.
+# Try: `set field.probe.offset_wl [1.2, 0, 0]`: as far away, but beside the wire. E is 3.7 times as strong and comes with its H, |E|/|H| = 370 Ω.
 # Picture: 1200x800 dark 1.8
 new
 theme dark

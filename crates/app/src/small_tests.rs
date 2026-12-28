@@ -1,10 +1,11 @@
 //! Every view in windows no one would choose.
 
-use egui::{pos2, vec2, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, ViewportId};
+use egui::{vec2, Event};
 use lab_ui::RenderStyle;
 use toml::Value;
 
 use crate::app::{StartOptions, WavelabApp};
+use crate::module::testing::{button, corners, Screen};
 
 /// Tab, and the setting that picks its view.
 const VIEWS: [(usize, &str, &str); 19] = [
@@ -65,16 +66,10 @@ fn set(app: &mut WavelabApp, tab: usize, name: &str, value: impl Into<Value>) {
 }
 
 /// Four frames: look, press, drag, let go.
-fn draw(app: &mut WavelabApp, ctx: &egui::Context, size: [f32; 2], zoom: f32) {
-    ctx.set_zoom_factor(zoom);
-    let screen = Rect::from_min_size(Pos2::ZERO, vec2(size[0], size[1]) / zoom);
-    let at = |u: f32, v: f32| pos2(u * screen.width(), v * screen.height());
-    let button = |pos, pressed| Event::PointerButton {
-        pos,
-        button: PointerButton::Primary,
-        pressed,
-        modifiers: Modifiers::NONE,
-    };
+fn draw(app: &mut WavelabApp, screen: &mut Screen, size: [f32; 2], zoom: f32) {
+    screen.ctx.set_zoom_factor(zoom);
+    screen.size = vec2(size[0], size[1]) / zoom;
+    let at = |u: f32, v: f32| (screen.size * vec2(u, v)).to_pos2();
     let (from, to) = (at(0.5, 0.7), at(0.55, 0.75));
     for events in [
         vec![Event::PointerMoved(from)],
@@ -82,31 +77,18 @@ fn draw(app: &mut WavelabApp, ctx: &egui::Context, size: [f32; 2], zoom: f32) {
         vec![Event::PointerMoved(to)],
         vec![button(to, false), Event::PointerGone],
     ] {
-        let mut input = RawInput {
-            screen_rect: Some(screen),
-            events,
-            ..Default::default()
-        };
-        let root = input.viewports.entry(ViewportId::ROOT).or_default();
-        root.native_pixels_per_point = Some(1.0);
-        let mut out = ctx.run_ui(input, |ui| {
-            app.show(ui);
-        });
-        out.textures_delta.clear();
-        for p in ctx.tessellate(std::mem::take(&mut out.shapes), zoom) {
-            if let egui::epaint::Primitive::Mesh(m) = &p.primitive {
-                let lost = m.vertices.iter().find(|v| !v.pos.is_finite());
-                assert!(lost.is_none(), "a corner at {lost:?}");
-            }
-        }
+        let shapes = screen.frame(events, |ui| drop(app.show(ui)));
+        let drawn = screen.ctx.tessellate(shapes, zoom);
+        let lost = corners(&drawn).find(|v| !v.pos.is_finite());
+        assert!(lost.is_none(), "a corner at {lost:?}");
     }
 }
 
 #[test]
 fn no_size_or_zoom_stops_the_app() {
     for (tab, name, view) in VIEWS {
-        let ctx = egui::Context::default();
-        let mut app = WavelabApp::new(&ctx, &StartOptions::default());
+        let mut screen = Screen::new(0.0, 0.0);
+        let mut app = WavelabApp::new(&screen.ctx, &StartOptions::default());
         app.go(tab);
         if !view.is_empty() {
             set(&mut app, tab, name, view);
@@ -114,13 +96,13 @@ fn no_size_or_zoom_stops_the_app() {
         for (size, zoom, around) in CASES {
             // shown by the test runner when a case panics
             println!("tab {tab}, {name} {view}: {size:?}, zoom {zoom}, {around:?}");
-            let mut style = RenderStyle::of(&ctx);
+            let mut style = RenderStyle::of(&screen.ctx);
             style.bare = around == Bare;
-            style.store(&ctx);
+            style.store(&screen.ctx);
             for panel in ["controls_panel", "readout_panel"] {
                 set(&mut app, tab, panel, around == Open);
             }
-            draw(&mut app, &ctx, size, zoom);
+            draw(&mut app, &mut screen, size, zoom);
             let state = app.tab(tab).state().unwrap();
             app.change(tab, state).unwrap();
         }

@@ -1,6 +1,7 @@
-# Silicon at 15 GHz: metal or insulator?
-# See: Neither: in silicon of 10 Ω·cm the conduction current equals the displacement current at 15.4 GHz, σ/ωε = 1. Every material looks like this at that point: H 22.5° behind E and 22.6 dB lost per wavelength.
-# Try: `set frequency 1GHz` makes it nearly a metal, σ/ωε = 15, and `set frequency 100GHz` a dielectric, 0.15.
+# Silicon between metal and insulator
+# See: Silicon of 10 Ω·cm at 15.4 GHz. E (blue) falls to 37 % within 2.0 mm, well before one wavelength of 5.2 mm is over, and H (orange) is 22.5° behind E.
+# Why: Two currents flow in silicon: the conduction current σE, which heats it, and the displacement current ωεE, which stores energy. Their ratio σ / (ωε) is far above 1 in a metal and far below 1 in an insulator. It falls as the frequency rises, and with σ = 10 S/m and εr = 11.7 it is 1 at 15.4 GHz. At this point every material loses 22.6 dB per wavelength. The silicon under a chip is a poor metal at lower frequencies and a lossy insulator at higher ones.
+# Try: `set frequency 1GHz`: nearly a metal, σ/ωε = 15. `set frequency 100GHz`: an insulator with some loss, 0.15.
 new
 theme dark
 tab media

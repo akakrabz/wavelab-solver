@@ -1,0 +1,67 @@
+# Many elements: steering and focusing
+# About: You can turn and focus a beam with delays, and choose a spacing that makes no false beams.
+new
+tab ultrasound
+set array.layout line
+set array.elements 16
+set array.pitch 4.2mm
+set array.diameter 2.6mm
+set drive.law flat
+set beam.show wave
+
+## Sixteen small sources
+# Under the map is a row of 16 small transducers, called elements. They stand 4.2 mm apart, half a wavelength. One alone is small against the wavelength of 8.6 mm and sends to all sides.
+# Together they add up straight ahead and cancel to the sides. The row acts like one source as long as itself, 67 mm, and its beam is 8.9° wide.
+# Point: elements
+
+## Delays turn the beam
+# Each element now sends a little later than its left neighbour, and the wave leaves at an angle θ. The path from neighbour to neighbour differs by d · sin θ, d being the spacing. For 20° that is 1.4 mm, which a delay of 4.2 µs makes up.
+# In a steady tone a delay is a shift of phase: 4.2 µs of a period of 25 µs are 60°. The colours of the elements show their phases.
+# Point: steer
+set drive.law steer
+set drive.off_axis_deg 20
+
+## Your turn: steer further
+# In the group Drive, drag off axis to 45°, or click on its rail. The beam turns in the map, and its peak moves in the pattern below.
+# The beam also gets wider, from 8.9° straight ahead to 12.6°. Seen from 45° the row looks shorter, D · cos θ instead of D, and a shorter source has a wider beam.
+# Point: off axis
+# Goal: ultrasound.drive.off_axis_deg 43..47
+# Answer: set ultrasound.drive.off_axis_deg 45
+
+## Your turn: make a focus
+# All elements are in phase again, and the map shows the level. Close to the row the sound is almost as wide as the row.
+# The ends of the row are further away from a point on the axis than its middle. If they send first, all waves arrive there in step: a focus. In the group Drive, click focus, and the sound draws together at the cross.
+# Point: focus
+set drive.law flat
+set beam.show db
+# Goal: ultrasound.drive.law focus
+# Answer: set ultrasound.drive.law focus
+
+## Where focusing ends
+# The spot at the cross is 10 mm wide. Far away, the paths from the ends and from the middle are almost equal, and delays can change little. The border is the near-field length, here 131 mm.
+# Press the mouse button on the map and pull the cross up, past the dashed line. The white outline, 6 dB below the level at the cross, opens to a beam that only gets wider.
+# Point: Near-field length
+set drive.law focus
+set drive.target [0, 0, 0.06]
+set beam.map_height 250mm
+
+## Copies of the beam
+# The elements now stand 10 mm apart, as wide as common 40 kHz parts are. Steered to 30°, the row has a second beam at −21°. There the path from element to element is one whole wavelength longer or shorter, and all waves are in step again: a grating lobe.
+# It lies at sin θ₂ = sin θ₁ − λ/d = 0.50 − 0.86 = −0.36.
+# Point: Worst grating lobe
+set beam.map_height auto
+set array.diameter 4mm
+set array.pitch 10mm
+set drive.law steer
+set drive.off_axis_deg 30
+
+## Your turn: remove the copy
+# A sine cannot go below −1. So there is no copy if λ/d is larger than sin θ₁ + 1, here 1.5: the spacing must be smaller than λ / 1.5 = 5.7 mm. At half a wavelength there is none at any angle.
+# In the group Array, drag pitch below 5.7 mm and watch the second beam leave the pattern at the left edge.
+# Point: pitch
+# Goal: ultrasound.array.pitch 0.003..0.0057
+# Answer: set ultrasound.array.pitch 4.2mm
+
+## What you have learnt
+# Delays of d · sin θ / c turn a beam. Delays towards one point focus it, inside the near field. A spacing of half a wavelength keeps false beams away.
+# `demo wrong-beam-wins` shows a copy that is louder than the beam, `demo focus-too-far` a focus beyond the near field. The next lesson listens for echoes.

@@ -1,6 +1,5 @@
 /target
-__pycache__/
-/pilots/*/build/
 /build
-/results
 /.nvidia
+/pilots/*/build/
+__pycache__/

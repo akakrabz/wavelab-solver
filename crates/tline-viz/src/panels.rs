@@ -2,7 +2,7 @@
 
 use std::ops::RangeInclusive;
 
-use egui::{pos2, vec2, Align2, FontId, RichText, Sense, Shape, SliderClamping, Stroke, Ui};
+use egui::{pos2, vec2, Align2, FontId, RichText, Sense, Shape, Stroke, Ui};
 use lab_ui::knobs::{DragValue, Slider};
 use lab_ui::plot::arrow;
 use lab_ui::widgets::{joined, si_slider, table};
@@ -34,13 +34,6 @@ pub(crate) const LENGTH: RangeInclusive<f64> = 0.001..=100_000.0;
 /// Delays shown.
 pub(crate) const DELAYS: RangeInclusive<f64> = 3.0..=24.0;
 
-/// Slider that leaves its value alone.
-///
-/// egui's default rounds and clamps it on every draw.
-fn slider(v: &mut f64, range: RangeInclusive<f64>) -> Slider<'_> {
-    Slider::new(v, range).clamping(SliderClamping::Edits)
-}
-
 /// Steady state or transient.
 pub fn mode(ui: &mut Ui, st: &mut LineState) {
     ui.horizontal(|ui| {
@@ -62,10 +55,11 @@ fn ohms(ui: &mut Ui, label: &str, value: &mut f64, range: RangeInclusive<f64>) {
     );
 }
 
-fn volts_peak(ui: &mut Ui, st: &mut LineState, tip: &str) {
+/// Generator voltage, in the words of `suffix`.
+fn generator_volts(ui: &mut Ui, st: &mut LineState, suffix: &str, tip: &str) {
     ui.label("Vg").on_hover_text(tip);
     let field = DragValue::new(&mut st.vg).unit("V", VOLT).speed(0.05);
-    ui.add(field.max_decimals(2).suffix(" V peak"))
+    ui.add(field.max_decimals(2).suffix(suffix))
         .on_hover_text(tip);
 }
 
@@ -75,12 +69,12 @@ pub fn line(ui: &mut Ui, st: &mut LineState) {
         ohms(ui, "Z₀", &mut st.z0, Z0);
     });
     ui.add(
-        slider(&mut st.len_wl, LENGTH_WL)
+        Slider::new(&mut st.len_wl, LENGTH_WL)
             .text("λ long")
             .reads(Reads::new("λ", LENGTH_WL).fixed(3)),
     );
     ui.add(
-        slider(&mut st.loss_db, LOSS_DB)
+        Slider::new(&mut st.loss_db, LOSS_DB)
             .text("dB loss")
             .reads(Reads::new("dB", LOSS_DB).fixed(1)),
     )
@@ -103,15 +97,16 @@ pub fn line(ui: &mut Ui, st: &mut LineState) {
 
 fn velocity(ui: &mut Ui, st: &mut LineState) {
     let how = Reads::new("", VELOCITY).fixed(2);
-    ui.add(slider(&mut st.vf, VELOCITY).text("v / c").reads(how))
+    ui.add(Slider::new(&mut st.vf, VELOCITY).text("v / c").reads(how))
         .on_hover_text("Velocity factor: 1/√εr of the insulation");
 }
 
 pub fn generator(ui: &mut Ui, st: &mut LineState) {
     ui.horizontal(|ui| {
-        volts_peak(
+        generator_volts(
             ui,
             st,
+            " V peak",
             "Open-circuit voltage, peak value: 1 V behind 50 Ω can deliver 2.5 mW",
         );
     });
@@ -149,24 +144,25 @@ pub fn transient(ui: &mut Ui, st: &mut LineState) {
     });
     if st.pulse {
         ui.add(
-            slider(&mut st.width, WIDTH)
+            Slider::new(&mut st.width, WIDTH)
                 .text("T wide")
                 .reads(Reads::new("T", WIDTH).fixed(2)),
         );
     }
     ui.horizontal(|ui| {
-        volts_peak(ui, st, "Open-circuit voltage: height of the step or pulse");
+        let tip = "Open-circuit voltage: height of the step or pulse";
+        generator_volts(ui, st, " V", tip);
         ohms(ui, "Z₀", &mut st.z0, Z0);
     });
     ui.add(
-        slider(&mut st.t_rg, RESISTOR)
+        Slider::new(&mut st.t_rg, RESISTOR)
             .text("Ω  Rg")
             .reads(Reads::new("Ω", RESISTOR).most(2)),
     );
     ui.checkbox(&mut st.t_open, "Open-circuit load");
     if !st.t_open {
         ui.add(
-            slider(&mut st.t_rl, RESISTOR)
+            Slider::new(&mut st.t_rl, RESISTOR)
                 .text("Ω  R_L")
                 .reads(Reads::new("Ω", RESISTOR).most(2)),
         );
@@ -208,7 +204,7 @@ pub fn display(ui: &mut Ui, st: &mut LineState) {
         }
         Mode::Transient => {
             ui.add(
-                slider(&mut st.t_max, DELAYS)
+                Slider::new(&mut st.t_max, DELAYS)
                     .text("T shown")
                     .reads(Reads::new("T", DELAYS).fixed(0)),
             );
@@ -220,7 +216,7 @@ pub fn display(ui: &mut Ui, st: &mut LineState) {
 pub fn time(ui: &mut Ui, st: &mut LineState) {
     let mut t = st.tclock.t.min(st.t_max);
     let r = ui.add(
-        slider(&mut t, 0.0..=st.t_max)
+        Slider::new(&mut t, 0.0..=st.t_max)
             .text("t / T")
             .reads(Reads::new("T", 0.0..=st.t_max).fixed(2)),
     );

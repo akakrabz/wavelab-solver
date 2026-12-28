@@ -1,5 +1,6 @@
 # Half of bat16, without the ghost
-# See: eight microphones are off, but unevenly. The gaps no longer repeat, so no second beam adds up: the worst lobe is 8.5 dB down, and the beam is 9.6° wide, as sharp as with all 16.
+# See: Eight of the 16 microphones of bat16 are off, marked with a cross. The pattern, bottom left, has one beam at 30°, 9.6° wide. The worst lobe beside it is 8.5 dB down.
+# Why: With every second microphone off, all gaps are one wavelength, and a second full beam appears, a grating lobe: another direction that suits every gap. Here the gaps are 1, 2, 3 and 4 times λ/2, and only the wanted direction suits them all. The width of the beam comes from the length of the row, which is the same, so it is as sharp as with all 16 (10.0°). The price is paid beside it: the other lobes rise from 13 dB below the beam to 8.5 dB.
 # Try: `set ultrasound.array.dead_elements [1, 3, 5, 7, 9, 11, 13, 15]`: every second one off is also eight, and a full second beam appears at −30°.
 # Picture: 1200x800 dark 1.2
 new

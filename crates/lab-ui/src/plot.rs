@@ -13,18 +13,24 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use crate::fit::solid;
+use crate::fmt;
 use crate::labels::Labels;
 use crate::render::plate;
 use crate::theme::Palette;
 
 /// Room for tick labels around a frame.
 pub const MARGIN_LEFT: f32 = 54.0;
-pub const MARGIN_RIGHT: f32 = 14.0;
+const MARGIN_RIGHT: f32 = 14.0;
 pub const MARGIN_TOP: f32 = 8.0;
 pub const MARGIN_BOTTOM: f32 = 36.0;
 
 const LEGEND_ROW: f32 = 15.0;
 const LEGEND_SWATCH: f32 = 20.0;
+
+/// Headings, legends and notes.
+const TEXT: FontId = FontId::proportional(11.5);
+/// Numbers at the ticks.
+const SMALL: FontId = FontId::proportional(11.0);
 
 /// One legend row.
 #[derive(Clone, Copy, Debug)]
@@ -48,6 +54,16 @@ impl<'a> Legend<'a> {
             label,
             color,
             dashed: true,
+        }
+    }
+
+    /// The line itself, from `a` to `b`.
+    fn swatch(&self, painter: &Painter, a: Pos2, b: Pos2) {
+        let stroke = Stroke::new(2.0, self.color);
+        if self.dashed {
+            painter.extend(Shape::dashed_line(&[a, b], stroke, 5.0, 3.0));
+        } else {
+            painter.line_segment([a, b], stroke);
         }
     }
 }
@@ -146,7 +162,6 @@ impl Plot {
     pub fn x_axis(&self, label: &str, fmt: impl Fn(f64, f64) -> String) {
         let n = (self.frame.width() / 95.0).clamp(2.0, 12.0);
         let (ticks, step) = nice_ticks(self.x.0, self.x.1, n as f64);
-        let font = FontId::proportional(11.0);
         for t in ticks {
             let px = self.x_px(t);
             self.clip
@@ -155,7 +170,7 @@ impl Plot {
                 pos2(px, self.frame.bottom() + 4.0),
                 Align2::CENTER_TOP,
                 fmt(t, step),
-                font.clone(),
+                SMALL,
                 self.pal.weak,
             );
         }
@@ -191,7 +206,6 @@ impl Plot {
     /// `label` appears when `border` is called.
     pub fn y_axis(&self, label: &str) {
         let (ticks, step) = self.y_ticks();
-        let font = FontId::proportional(11.0);
         for t in ticks {
             let py = self.y_px(t);
             self.clip
@@ -200,7 +214,7 @@ impl Plot {
                 pos2(self.frame.left() - 5.0, py),
                 Align2::RIGHT_CENTER,
                 tick_label(t, step),
-                font.clone(),
+                SMALL,
                 self.pal.weak,
             );
         }
@@ -247,18 +261,18 @@ impl Plot {
             .unwrap_or("")
     }
 
+    fn layout(&self, text: &str) -> Arc<Galley> {
+        self.painter
+            .layout_no_wrap(text.to_owned(), TEXT, self.pal.ink)
+    }
+
     fn text_width(&self, text: &str) -> f32 {
-        let font = FontId::proportional(11.5);
-        let galley = self
-            .painter
-            .layout_no_wrap(text.to_owned(), font, self.pal.ink);
-        galley.size().x
+        self.layout(text).size().x
     }
 
     /// One line, with … at the end if the frame is too narrow for it.
     fn text_line(&self, text: &str, color: Color32) -> Arc<Galley> {
-        let font = FontId::proportional(11.5);
-        let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
+        let mut job = LayoutJob::simple_singleline(text.to_owned(), TEXT, color);
         job.wrap = TextWrapping::truncate_at_width((self.frame.width() - 4.0).max(1.0));
         self.painter.layout_job(job)
     }
@@ -270,34 +284,35 @@ impl Plot {
         }
     }
 
-    fn points(&self, pts: impl IntoIterator<Item = (f64, f64)>) -> Vec<Vec<Pos2>> {
-        // split at non-finite samples
-        let mut runs: Vec<Vec<Pos2>> = vec![Vec::new()];
+    /// On the screen, a new run after every sample that is not finite.
+    fn runs(&self, pts: impl IntoIterator<Item = (f64, f64)>) -> Vec<Vec<Pos2>> {
+        let mut runs = Vec::new();
+        let mut run: Vec<Pos2> = Vec::new();
         for (x, y) in pts {
-            if x.is_finite() && y.is_finite() {
-                let run = runs.last_mut().unwrap();
-                let p = self.pos(x, y);
+            if !(x.is_finite() && y.is_finite()) {
+                runs.push(std::mem::take(&mut run));
+                continue;
+            }
+            let p = self.pos(x, y);
+            match &mut run[..] {
                 // flat stretches need only their ends
-                match run[..] {
-                    [.., a, b] if a.y == p.y && b.y == p.y => *run.last_mut().unwrap() = p,
-                    _ => run.push(p),
-                }
-            } else if !runs.last().unwrap().is_empty() {
-                runs.push(Vec::new());
+                [.., a, b] if a.y == p.y && b.y == p.y => *b = p,
+                _ => run.push(p),
             }
         }
+        runs.push(run);
         runs.retain(|r| r.len() >= 2);
         runs
     }
 
     pub fn line(&self, pts: impl IntoIterator<Item = (f64, f64)>, stroke: Stroke) {
-        for run in self.points(pts) {
+        for run in self.runs(pts) {
             self.clip.line(run, stroke);
         }
     }
 
     pub fn dashed(&self, pts: impl IntoIterator<Item = (f64, f64)>, stroke: Stroke) {
-        for run in self.points(pts) {
+        for run in self.runs(pts) {
             self.clip.extend(dashes(&run, stroke, 6.0, 4.0));
         }
     }
@@ -360,13 +375,7 @@ impl Plot {
 
     /// Text at a data position, clipped.
     pub fn text(&self, x: f64, y: f64, anchor: Align2, text: &str, color: Color32) {
-        self.clip.text(
-            self.pos(x, y),
-            anchor,
-            text,
-            FontId::proportional(11.5),
-            color,
-        );
+        self.clip.text(self.pos(x, y), anchor, text, TEXT, color);
     }
 
     /// Text on a background patch.
@@ -379,12 +388,7 @@ impl Plot {
         let dy = (self.frame.top() + 2.0 - rect.top()).max(0.0)
             - (rect.bottom() - self.frame.bottom() + 2.0).max(0.0);
         rect = rect.translate(vec2(dx, dy));
-        self.clip.rect_filled(
-            rect.expand2(vec2(3.0, 1.0)),
-            2.0,
-            Palette::fade(self.pal.bg, 0.85),
-        );
-        self.clip.galley(rect.min, galley, color);
+        on_patch(&self.clip, rect, galley, color, self.pal.bg);
         rect
     }
 
@@ -395,14 +399,10 @@ impl Plot {
         tries: impl IntoIterator<Item = (Pos2, Align2)>,
         text: &str,
     ) {
-        let (font, color) = (FontId::proportional(11.5), self.pal.ink);
-        let galley = self.painter.layout_no_wrap(text.to_owned(), font, color);
-        let Some(r) = labels.place(self.frame.shrink(1.0), galley.size(), tries) else {
-            return;
-        };
-        let patch = Palette::fade(self.pal.bg, 0.85);
-        self.clip.rect_filled(r.expand2(vec2(3.0, 1.0)), 2.0, patch);
-        self.clip.galley(r.min, galley, color);
+        let galley = self.layout(text);
+        if let Some(r) = labels.place(self.frame.shrink(1.0), galley.size(), tries) {
+            on_patch(&self.clip, r, galley, self.pal.ink, self.pal.bg);
+        }
     }
 
     /// Legend box in the top-right corner.
@@ -419,27 +419,16 @@ impl Plot {
     ///
     /// Needs about 18 points there.
     pub fn legend_above(&self, items: &[Legend<'_>]) {
-        let font = FontId::proportional(11.5);
-        let swatch = 18.0;
         let y = self.frame.top() - 9.0;
         let mut x = self.frame.right();
         for it in items.iter().rev() {
-            let g = self
-                .painter
-                .layout_no_wrap(it.label.to_owned(), font.clone(), self.pal.ink);
+            let g = self.layout(it.label);
             x -= g.size().x;
             self.painter
                 .galley(pos2(x, y - g.size().y / 2.0), g, self.pal.ink);
             x -= 5.0;
-            let (a, b) = (pos2(x - swatch, y), pos2(x, y));
-            let stroke = Stroke::new(2.0, it.color);
-            if it.dashed {
-                self.painter
-                    .extend(Shape::dashed_line(&[a, b], stroke, 5.0, 3.0));
-            } else {
-                self.painter.line_segment([a, b], stroke);
-            }
-            x -= swatch + 14.0;
+            it.swatch(&self.painter, pos2(x - 18.0, y), pos2(x, y));
+            x -= 32.0;
         }
     }
 
@@ -463,15 +452,6 @@ impl Plot {
         if bottom {
             rect = rect.translate(vec2(0.0, self.frame.bottom() - 6.0 - rect.bottom()));
         }
-        let font = FontId::proportional(11.5);
-        let galleys: Vec<_> = items
-            .iter()
-            .map(|it| {
-                self.painter
-                    .layout_no_wrap(it.label.to_owned(), font.clone(), self.pal.ink)
-            })
-            .collect();
-        let (row, swatch) = (LEGEND_ROW, LEGEND_SWATCH);
         self.clip
             .rect_filled(rect, 3.0, Palette::fade(self.pal.bg, 0.88));
         self.clip.rect_stroke(
@@ -480,21 +460,23 @@ impl Plot {
             Stroke::new(1.0, self.pal.grid),
             StrokeKind::Inside,
         );
-        for (i, (it, g)) in items.iter().zip(galleys).enumerate() {
-            let y = rect.top() + 3.0 + row * (i as f32 + 0.5);
+        for (i, it) in items.iter().enumerate() {
+            let y = rect.top() + 3.0 + LEGEND_ROW * (i as f32 + 0.5);
             let a = pos2(rect.left() + 6.0, y);
-            let b = pos2(rect.left() + 6.0 + swatch, y);
-            let stroke = Stroke::new(2.0, it.color);
-            if it.dashed {
-                self.clip
-                    .extend(Shape::dashed_line(&[a, b], stroke, 5.0, 3.0));
-            } else {
-                self.clip.line_segment([a, b], stroke);
-            }
+            let b = a + vec2(LEGEND_SWATCH, 0.0);
+            it.swatch(&self.clip, a, b);
+            let g = self.layout(it.label);
             self.clip
                 .galley(pos2(b.x + 5.0, y - g.size().y / 2.0), g, self.pal.ink);
         }
     }
+}
+
+/// Text on a patch of the background.
+pub(crate) fn on_patch(p: &Painter, place: Rect, text: Arc<Galley>, ink: Color32, bg: Color32) {
+    let patch = place.expand2(vec2(3.0, 1.0));
+    p.rect_filled(patch, 2.0, Palette::fade(bg, 0.85));
+    p.galley(place.min, text, ink);
 }
 
 /// Dashed polyline, one shape per dash.
@@ -514,12 +496,9 @@ pub fn dashes(path: &[Pos2], stroke: Stroke, dash: f32, gap: f32) -> Vec<Shape> 
         }
         while len - at > left {
             at += left;
-            let q = a + d * (at / len);
+            run.push(a + d * (at / len));
             if on {
-                run.push(q);
                 out.push(Shape::line(std::mem::take(&mut run), stroke));
-            } else {
-                run.push(q);
             }
             on = !on;
             left = if on { dash } else { gap };
@@ -584,15 +563,11 @@ pub fn nice_ticks(lo: f64, hi: f64, target: f64) -> (Vec<f64>, f64) {
 /// Tick text with decimals matching the step.
 pub fn tick_label(v: f64, step: f64) -> String {
     let decimals = (-step.log10().floor()).clamp(0.0, 9.0) as usize;
-    // one more digit for 2.5-like steps
-    let s = format!("{v:.decimals$}");
-    if s.trim_start_matches('-')
-        .chars()
-        .all(|c| c == '0' || c == '.')
-    {
+    let s = fmt::fixed(v, decimals);
+    if fmt::is_zero(&s) {
         return "0".into();
     }
-    s.replace('-', "−")
+    s
 }
 
 #[cfg(test)]

@@ -21,7 +21,7 @@ pub fn read(file: &str) -> Result<Arc<Mesh>, String> {
             return found.clone();
         }
     }
-    let found = import::body(Path::new(file), import::SIZE).and_then(|(scene, _)| {
+    let found = import::body(Path::new(file)).and_then(|(scene, _)| {
         let shape = scene.parts.into_iter().next().map(|p| p.shape);
         match shape {
             Some(Shape::Body { surface, .. }) => Ok(surface),

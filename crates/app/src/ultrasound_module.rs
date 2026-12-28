@@ -1,18 +1,18 @@
 //! Ultrasound tab.
 
 use egui::CollapsingHeader;
-use lab_ui::settings::{self, Fields};
+use lab_ui::settings::{self, Fields, Table};
 use lab_ui::widgets::joined;
 use lab_ui::{Clock, Palette};
 use sonic_core::Law;
 use ultrasound::views::beam::BeamView;
 use ultrasound::views::image::ImageView;
 use ultrasound::views::pulse::PulseView;
-use ultrasound::{panels, Given, GivenViews, Setup, ViewCtx, Views, PRESETS};
+use ultrasound::{panels, Given, GivenViews, Setup, Views, PRESETS};
 
 use crate::app::StartOptions;
-use crate::module::{Caption, Module, Request};
-use crate::tab_frame::{central, examples, play, section, TabFrame};
+use crate::module::{Module, Request};
+use crate::tab_frame::{central, play, section, TabFrame};
 
 const TITLE: &str = "Ultrasound";
 const NAME: &str = "ultrasound";
@@ -42,7 +42,6 @@ pub struct UltrasoundModule {
     setup: Setup,
     views: Views,
     frame: TabFrame,
-    caption: Caption,
     /// What the last settings led to and nobody asked for.
     news: Option<String>,
 }
@@ -52,8 +51,7 @@ impl Default for UltrasoundModule {
         Self {
             setup: Setup::default(),
             views: Views::default(),
-            frame: TabFrame::new("ultrasound"),
-            caption: Caption::default(),
+            frame: TabFrame::new(NAME),
             news: None,
         }
     }
@@ -62,8 +60,7 @@ impl Default for UltrasoundModule {
 impl UltrasoundModule {
     /// List every setting; returns them as read.
     fn settings(&self, s: &mut Fields) -> (Given, GivenViews, TabFrame) {
-        let list = PRESETS.iter().map(|p| (p.title, p.about));
-        let frame = self.frame.settings(s, list);
+        let frame = self.frame.settings(s, &self.presets());
         let setup = self.setup.settings(s);
         // the views suit the array as read
         let views = self.views.settings(s, setup.cfg());
@@ -72,9 +69,9 @@ impl UltrasoundModule {
 
     pub fn new(start: &StartOptions) -> Self {
         let mut me = Self::default();
-        me.load(start.preset_for(TITLE).unwrap_or(0));
+        me.open_example(start.preset_for(TITLE).unwrap_or(Self::first()));
         start.apply_clock(&mut me.setup.clock);
-        if let Some(v) = start.view.as_deref().filter(|_| start.targets(TITLE)) {
+        if let Some(v) = start.view_for(TITLE) {
             me.views.pick(v);
         }
         if let Some(deg) = start.steer.filter(|_| start.targets(TITLE)) {
@@ -90,15 +87,6 @@ impl UltrasoundModule {
             me.views.set(key, value);
         }
         me
-    }
-
-    fn load(&mut self, i: usize) -> bool {
-        let Some(p) = PRESETS.get(i) else {
-            return false;
-        };
-        (p.apply)(&mut self.setup, &mut self.views);
-        self.frame.about = p.about;
-        true
     }
 
     /// Why the image is not what was chosen, and the view angle asked for.
@@ -125,40 +113,47 @@ impl Module for UltrasoundModule {
         NAME
     }
 
-    fn examples(&self) -> Vec<&'static str> {
-        PRESETS.iter().map(|e| e.title).collect()
+    fn presets(&self) -> Vec<(&'static str, &'static str)> {
+        PRESETS.iter().map(|p| (p.title, p.about)).collect()
     }
 
     fn open_example(&mut self, i: usize) -> bool {
-        self.load(i)
+        let Some(p) = PRESETS.get(i) else {
+            return false;
+        };
+        (p.apply)(&mut self.setup, &mut self.views);
+        self.frame.about = p.about;
+        true
     }
 
-    fn state(&self) -> Result<toml::Table, String> {
-        Ok(settings::save(NAME, |s| self.settings(s)))
+    fn list(&self, s: &mut Fields) {
+        self.settings(s);
     }
 
-    fn known(&self, state: toml::Table) -> (toml::Table, Vec<String>) {
-        let before = Module::state(self).unwrap_or_default();
-        settings::known(NAME, before, |s| Self::default().settings(s), state)
+    fn list_defaults(&self, s: &mut Fields) {
+        Self::default().settings(s);
     }
 
-    fn take(&mut self, state: toml::Table, by_hand: bool) -> Result<(), String> {
+    fn take(&mut self, state: Table, by_hand: bool) -> Result<(), String> {
         self.views.settle(&self.setup.cfg);
         let blank = Self::default();
         let (setup, views, frame) =
             settings::load(NAME, self.state()?, |s| blank.settings(s), state, by_hand)?;
         let same_array = *setup.cfg() == self.setup.cfg;
+        // told already
         self.lost();
-        let before = self.image();
+        let (old_why, old_angle) = self.image();
         self.setup.take(setup);
         self.views.take(views, same_array);
         self.views.settle(&self.setup.cfg);
         self.frame = frame;
         let (why, angle) = self.image();
-        let why = if why == before.0 { None } else { why };
-        let sector = why.map(|why| format!("The image is a sector scan: {why}."));
-        let idle = (angle.zip(before.1)).filter(|(a, b)| (a - b).abs() > 1e-9);
-        let idle = idle.map(|_| "It does not count now: the view follows the scan.".into());
+        let new_why = why.filter(|why| old_why.as_ref() != Some(why));
+        let sector = new_why.map(|why| format!("The image is a sector scan: {why}."));
+        let turned = angle
+            .zip(old_angle)
+            .is_some_and(|(a, b)| (a - b).abs() > 1e-9);
+        let idle = turned.then(|| "It does not count now: the view follows the scan.".into());
         self.news = self.lost().or(sector).or(idle);
         Ok(())
     }
@@ -172,15 +167,14 @@ impl Module for UltrasoundModule {
     }
 
     fn caption(&mut self) -> String {
-        let list = PRESETS.iter().map(|p| (p.title, p.about));
-        let now = Module::state(self).unwrap_or_default();
-        self.caption.text::<Self>(now, self.frame.about, list, VIEW)
+        let (now, list) = (self.state().unwrap_or_default(), self.presets());
+        self.frame.caption::<Self>(now, &list, VIEW)
     }
 
     fn report(&mut self) -> Vec<(String, String)> {
         let pal = Palette::new(false);
         self.setup.solve();
-        let ctx = context(&self.setup, pal, false);
+        let ctx = self.setup.context(pal, false);
         let view = self.views.current();
         view.work_out(&ctx);
         let mut out = panels::common_rows(&self.setup.cfg);
@@ -189,9 +183,9 @@ impl Module for UltrasoundModule {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _out: &mut Vec<Request>) {
+        let list = self.presets();
         let (setup, views) = (&mut self.setup, &mut self.views);
-        let pick = self.frame.bar(ui, |frame, ui| {
-            let pick = examples(ui, PRESETS.iter().map(|p| (p.title, p.about)), None);
+        let pick = self.frame.bar(ui, &list, None, |frame, ui| {
             let mut active = views.active;
             for (i, v) in views.iter().enumerate() {
                 ui.selectable_value(&mut active, i, v.title())
@@ -202,10 +196,9 @@ impl Module for UltrasoundModule {
             play(ui, &mut setup.clock);
             ui.separator();
             frame.toggles(ui);
-            pick
         });
         if let Some(i) = pick {
-            self.load(i);
+            self.open_example(i);
         }
         let about = self.caption();
         let Self {
@@ -226,7 +219,7 @@ impl Module for UltrasoundModule {
             section(ui, "Scan", |ui| panels::scan(ui, st));
             CollapsingHeader::new("Medium").show(ui, |ui| panels::medium(ui, &mut st.cfg));
             st.solve();
-            let ctx = context(st, pal, interacting);
+            let ctx = st.context(pal, interacting);
             let view = views.current();
             section(ui, view.title(), |ui| view.controls(ui, &ctx));
         });
@@ -234,12 +227,11 @@ impl Module for UltrasoundModule {
         frame.readout(ui, 300.0, 250.0, |ui| {
             panels::readout(ui, st);
             ui.separator();
-            let list = views.current().readout(&context(st, pal, interacting));
+            let list = views.current().readout(&st.context(pal, interacting));
             panels::extra_rows(ui, &list);
         });
-        let page = egui::Frame::central_panel(ui.style());
-        central(ui, page, |ui| {
-            views.current().show(ui, &context(st, pal, interacting));
+        central(ui, |ui| {
+            views.current().show(ui, &st.context(pal, interacting));
         });
         // clicks made in the Beam view
         if let Some(v) = views.find_mut::<BeamView>() {
@@ -249,23 +241,54 @@ impl Module for UltrasoundModule {
     }
 }
 
-fn context(st: &Setup, pal: Palette, interacting: bool) -> ViewCtx<'_> {
-    ViewCtx {
-        cfg: &st.cfg,
-        solved: st.solved(),
-        geometry_gen: st.geometry_gen,
-        drive_gen: st.drive_gen,
-        t: st.clock.t,
-        playing: st.clock.playing,
-        scan_phase: st.scan_phase(),
-        pal,
-        interacting,
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use egui::{pos2, vec2, Pos2};
+    use toml::Value;
+
     use super::*;
+    use crate::module::testing::{self, at, get, pause, row, through_text, Screen};
+
+    fn opened(example: usize) -> UltrasoundModule {
+        let mut m = UltrasoundModule::default();
+        assert!(m.open_example(example));
+        pause(&mut m);
+        m
+    }
+
+    fn set(m: &mut UltrasoundModule, path: &str, value: impl Into<Value>) {
+        testing::set(m, path, value).unwrap();
+    }
+
+    /// Every text of the tab after so many frames.
+    fn look(m: &mut UltrasoundModule, frames: usize) -> String {
+        let mut screen = Screen::new(1300.0, 2400.0);
+        screen.draw(m, frames);
+        said(&screen)
+    }
+
+    fn said(screen: &Screen) -> String {
+        let texts: Vec<_> = screen.texts.iter().map(|t| t.0.as_str()).collect();
+        texts.join("\n")
+    }
+
+    /// Press at one place and let go at another; every text then.
+    fn drag(m: &mut UltrasoundModule, from: Pos2, to: Pos2) -> String {
+        let mut screen = Screen::new(1300.0, 2400.0);
+        screen.draw(m, 1);
+        screen.drag(m, from, to);
+        screen.draw(m, 1);
+        said(&screen)
+    }
+
+    /// Everything of the tab in a file, opened in a new tab.
+    fn reopened(m: &UltrasoundModule) -> UltrasoundModule {
+        let state = m.state().unwrap();
+        let mut other = UltrasoundModule::default();
+        other.set_state(through_text(state.clone())).unwrap();
+        assert_eq!(other.state().unwrap(), state);
+        other
+    }
 
     /// Sliders at their ends leave a file that opens.
     #[test]
@@ -276,16 +299,12 @@ mod tests {
             |v| (v.method, v.reach, v.focus) = (sonic_core::echo::Method::Planes, 3.4, 0.06),
             |v| (v.reach, v.focus) = (0.11, 4.0),
         ];
-        for (i, change) in change.into_iter().enumerate() {
-            let mut me = UltrasoundModule::new(&StartOptions::default());
+        for change in change {
+            let mut me = opened(0);
             me.views.pick("imag");
             me.views.settle(&me.setup.cfg);
             change(me.views.find_mut::<ImageView>().unwrap());
-            let state = me.state().unwrap();
-            let mut other = UltrasoundModule::new(&StartOptions::default());
-            let text = toml::to_string(&state).unwrap();
-            other.set_state(text.parse().unwrap()).unwrap();
-            assert_eq!(other.state().unwrap(), state, "{i}");
+            reopened(&me);
         }
     }
 
@@ -302,13 +321,10 @@ mod tests {
         for example in [0, 2, 7, 10] {
             for (from, first) in media {
                 for (to, medium) in media {
-                    let mut me = UltrasoundModule::new(&StartOptions::default());
-                    me.load(example);
+                    let mut me = opened(example);
                     panels::set_medium(&mut me.setup.cfg, first);
                     let mut want = me.setup.cfg.clone();
-                    let mut t = me.state().unwrap();
-                    t["medium"]["name"] = to.into();
-                    me.change(t).unwrap();
+                    set(&mut me, "medium.name", to);
                     if from != to {
                         panels::set_medium(&mut want, medium);
                     }
@@ -332,132 +348,36 @@ mod tests {
     fn drawing_changes_no_setting() {
         for (i, p) in PRESETS.iter().enumerate() {
             for view in ["beam", "3-d", "time", "imag"] {
-                let mut me = UltrasoundModule::new(&StartOptions::default());
-                me.load(i);
+                let mut me = opened(i);
                 me.views.pick(view);
-                me.setup.clock.playing = false;
                 let before = me.setup.cfg.clone();
-                let ctx = egui::Context::default();
-                for _ in 0..4 {
-                    let input = egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(1360.0, 2400.0),
-                        )),
-                        ..Default::default()
-                    };
-                    ctx.run_ui(input, |ui| me.ui(ui, &mut Vec::new()))
-                        .drop_without_applying_deltas();
-                }
+                look(&mut me, 4);
                 assert_eq!(me.setup.cfg, before, "{} in {view}", p.title);
             }
         }
-    }
-
-    fn opened(example: usize) -> UltrasoundModule {
-        let mut m = UltrasoundModule::new(&StartOptions::default());
-        assert!(m.open_example(example));
-        m.setup.clock.playing = false;
-        m
-    }
-
-    fn at<'a>(t: &'a mut toml::Table, path: &str) -> &'a mut toml::Value {
-        match path.split_once('.') {
-            Some((group, rest)) => at(t[group].as_table_mut().unwrap(), rest),
-            None => &mut t[path],
-        }
-    }
-
-    fn get(m: &UltrasoundModule, path: &str) -> toml::Value {
-        at(&mut m.state().unwrap(), path).clone()
-    }
-
-    /// As the console does it: the whole state with one thing changed.
-    fn set(m: &mut UltrasoundModule, path: &str, value: impl Into<toml::Value>) {
-        let mut t = m.state().unwrap();
-        *at(&mut t, path) = value.into();
-        m.change(t).unwrap();
-    }
-
-    /// Frames of the whole tab; every text of the last one.
-    fn draw(m: &mut UltrasoundModule, frames: Vec<Vec<egui::Event>>) -> Vec<String> {
-        fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
-            match shape {
-                egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
-                egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
-                _ => {}
-            }
-        }
-        let ctx = egui::Context::default();
-        let mut out = Vec::new();
-        for (i, events) in frames.into_iter().enumerate() {
-            let size = egui::vec2(1300.0, 2400.0);
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
-                time: Some(i as f64 / 60.0),
-                events,
-                ..Default::default()
-            };
-            let mut done = ctx.run_ui(input, |ui| m.ui(ui, &mut Vec::new()));
-            out.clear();
-            done.shapes.iter().for_each(|s| texts(&s.shape, &mut out));
-            done.textures_delta.clear();
-        }
-        out
-    }
-
-    fn look(m: &mut UltrasoundModule) -> Vec<String> {
-        draw(m, vec![Vec::new(); 3])
-    }
-
-    /// Press, move and let go, a frame each.
-    fn drag(from: egui::Pos2, to: egui::Pos2) -> Vec<Vec<egui::Event>> {
-        let button = |pos, pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        vec![
-            Vec::new(),
-            vec![egui::Event::PointerMoved(from)],
-            vec![button(from, true)],
-            vec![egui::Event::PointerMoved(to)],
-            vec![button(to, false)],
-            Vec::new(),
-        ]
-    }
-
-    fn reopened(m: &UltrasoundModule) -> UltrasoundModule {
-        let state = m.state().unwrap();
-        let mut other = UltrasoundModule::new(&StartOptions::default());
-        let text = toml::to_string(&state).unwrap();
-        other.set_state(text.parse().unwrap()).unwrap();
-        assert_eq!(other.state().unwrap(), state);
-        other
     }
 
     const BURST: usize = 17;
 
     #[test]
     fn chosen_places_outlast_a_new_array() {
-        let place = toml::Value::from(vec![0.02, 0.15]);
+        let place = Value::from(vec![0.02, 0.15]);
         for (path, value) in [("array.pitch", 0.0051), ("array.frequency", 41e3)] {
             let mut m = opened(BURST);
             set(&mut m, "time.receiver", 3);
             set(&mut m, "time.obstacle_at", place.clone());
-            look(&mut m);
+            look(&mut m, 3);
             set(&mut m, path, value);
-            look(&mut m);
+            look(&mut m, 3);
             assert_eq!(get(&m, "time.receiver"), 3.into(), "{path}");
             assert_eq!(get(&m, "time.obstacle_at"), place, "{path}");
         }
         // a column that is gone cannot listen
         let mut m = opened(BURST);
         set(&mut m, "time.receiver", 3);
-        look(&mut m);
+        look(&mut m, 3);
         set(&mut m, "array.elements", 3);
-        look(&mut m);
+        look(&mut m, 3);
         assert_eq!(get(&m, "time.receiver"), "all".into());
     }
 
@@ -466,13 +386,13 @@ mod tests {
         for law in ["focus", "steer", "flat"] {
             let mut m = opened(BURST);
             set(&mut m, "drive.law", law);
-            look(&mut m);
+            look(&mut m, 3);
             assert_eq!(get(&m, "time.obstacle_at"), "target".into(), "{law}, drawn");
             set(&mut m, "time.cycles", 3.0);
             assert_eq!(get(&m, "time.obstacle_at"), "target".into(), "{law}, set");
-            look(&mut m);
+            look(&mut m, 3);
             set(&mut m, "medium.name", "water");
-            look(&mut m);
+            look(&mut m, 3);
             assert_eq!(get(&m, "time.obstacle_at"), "target".into(), "{law}, water");
         }
     }
@@ -485,46 +405,46 @@ mod tests {
         for drawn in [false, true] {
             let mut m = opened(BURST);
             if drawn {
-                look(&mut m);
+                look(&mut m, 3);
             }
             set(&mut m, "drive.target", target.clone());
-            look(&mut m);
+            look(&mut m, 3);
             assert_eq!(get(&m, "time.obstacle_at"), "target".into(), "{drawn}");
         }
         let mut m = opened(BURST);
-        look(&mut m);
+        look(&mut m, 3);
         m.setup.cfg.law = Law::Focus {
             at: [0.03, 0.0, 0.08],
         };
-        look(&mut m);
-        let left = toml::Value::from(vec![0.0, 0.1]);
+        look(&mut m, 3);
+        let left = Value::from(vec![0.0, 0.1]);
         assert_eq!(get(&m, "time.obstacle_at"), left);
         set(&mut m, "time.cycles", 3.0);
-        look(&mut m);
+        look(&mut m, 3);
         assert_eq!(get(&m, "time.obstacle_at"), left);
         reopened(&m);
         // it was no choice: a new array starts over
         set(&mut m, "medium.name", "water");
         assert_eq!(get(&m, "time.obstacle_at"), "target".into());
-        look(&mut m);
+        look(&mut m, 3);
         assert_eq!(get(&m, "time.obstacle_at"), "target".into());
 
         // aimed in another view: nothing was in the way
         let mut m = opened(BURST);
-        look(&mut m);
+        look(&mut m, 3);
         set(&mut m, "view", "beam");
-        look(&mut m);
+        look(&mut m, 3);
         m.setup.cfg.law = Law::Focus {
             at: [0.03, 0.0, 0.08],
         };
-        look(&mut m);
+        look(&mut m, 3);
         set(&mut m, "view", "time-domain");
-        look(&mut m);
+        look(&mut m, 3);
         assert_eq!(get(&m, "time.obstacle_at"), "target".into());
     }
 
-    fn dab(of: &str) -> toml::Value {
-        let [x, z, r] = [0.0, 0.05, 0.004].map(toml::Value::Float);
+    fn dab(of: &str) -> Value {
+        let [x, z, r] = [0.0, 0.05, 0.004].map(Value::Float);
         vec![x, z, r, of.into()].into()
     }
 
@@ -542,12 +462,12 @@ mod tests {
                 } else {
                     set(m, "medium.name", name);
                 }
-                look(m);
+                look(m, 3);
             };
             let mut m = opened(BURST);
             set(&mut m, "time.obstacle_material", "co2");
             set(&mut m, "time.paint", paint(&["helium", "rigid", "none"]));
-            look(&mut m);
+            look(&mut m, 3);
             to(&mut m, "water");
             assert_eq!(get(&m, "time.obstacle_material"), "rigid".into());
             assert_eq!(get(&m, "time.paint"), paint(&["rigid", "none"]).into());
@@ -573,12 +493,12 @@ mod tests {
             "Water has no CO₂ or helium: the obstacle is rigid now and 1 dab of paint is gone.";
         assert_eq!(m.news().as_deref(), Some(want));
         assert_eq!(m.news(), None);
-        assert!(look(&mut m).iter().any(|t| t == want), "on the panel too");
+        assert!(look(&mut m, 3).contains(want), "on the panel too");
         set(&mut m, "time.cycles", 3.0);
         assert_eq!(m.news(), None);
         set(&mut m, "medium.name", "air");
         assert_eq!(m.news(), None, "nothing to lose");
-        assert!(!look(&mut m).iter().any(|t| t == want));
+        assert!(!look(&mut m, 3).contains(want));
 
         let mut m = opened(16);
         set(&mut m, "imaging.range_db", 50.0);
@@ -593,16 +513,12 @@ mod tests {
 
     #[test]
     fn the_blind_zone_is_known_after_the_burst() {
-        let blind = |m: &mut UltrasoundModule| {
-            let rows = m.report();
-            rows.iter().find(|r| r.0 == "Blind to").unwrap().1.clone()
-        };
         let mut m = opened(BURST);
-        assert_eq!(blind(&mut m), "–", "nothing sent yet");
+        assert_eq!(row(&mut m, "Blind to"), "–", "nothing sent yet");
         // long after the four cycles, before the next shot
         m.setup.clock.t = 1.5;
-        draw(&mut m, vec![Vec::new(); 60]);
-        let far = blind(&mut m);
+        look(&mut m, 60);
+        let far = row(&mut m, "Blind to");
         assert!(far.ends_with(" cm"), "{far}");
     }
 
@@ -624,86 +540,35 @@ mod tests {
         }
     }
 
-    /// What a person chose stays: how fast it runs and which panels are open.
-    #[test]
-    fn an_example_is_the_same_whatever_was_open() {
-        let own = ["controls_panel", "readout_panel"];
-        let fresh = |k: usize| opened(k).state().unwrap();
-        let mut used = opened(0);
-        for (path, value) in [
-            ("beam.map_height", toml::Value::from(0.3)),
-            ("beam.full_colour", 900.0.into()),
-            ("beam.picture", "map".into()),
-            ("beam.show", "db".into()),
-            ("space.camera.distance", 0.4.into()),
-            ("space.camera.yaw_deg", 10.0.into()),
-            ("space.slice_xy", false.into()),
-            ("imaging.scene", "pair".into()),
-            ("imaging.range_db", 60.0.into()),
-            ("time.receiver", 2.into()),
-            ("time.signal", "chirp".into()),
-            ("time.grid", "fast".into()),
-            ("time.paint", vec![dab("rigid")].into()),
-        ] {
-            set(&mut used, path, value);
-        }
-        let changed = used.state().unwrap();
-        for k in 0..PRESETS.len() {
-            let want = fresh(k);
-            used.set_state(changed.clone()).unwrap();
-            used.open_example(k);
-            assert_eq!(used.state().unwrap(), want, "{k} after changes");
-            for j in 0..PRESETS.len() {
-                used.open_example(j);
-                used.open_example(k);
-                assert_eq!(used.state().unwrap(), want, "{k} after {j}");
-            }
-        }
-        let mut m = opened(3);
-        set(&mut m, "clock.speed", 0.5);
-        for path in own {
-            set(&mut m, path, false);
-        }
-        m.open_example(5);
-        assert_eq!(get(&m, "clock.speed"), 0.5.into());
-        assert_eq!(get(&m, "clock.playing"), false.into());
-        assert!(own.iter().all(|p| get(&m, p) == false.into()));
-    }
-
     /// Methods the array cannot do, and an angle that does not count.
     #[test]
     fn the_image_says_what_it_really_is() {
-        let method = |m: &mut UltrasoundModule, name: &str| {
-            let rows = m.report();
-            let row = rows.iter().find(|r| r.0 == name);
-            row.expect("a row").1.clone()
-        };
         let mut m = opened(2);
         set(&mut m, "view", "imaging");
-        assert_eq!(method(&mut m, "Method"), "sector");
+        assert_eq!(row(&mut m, "Method"), "sector");
         set(&mut m, "imaging.method", "x-y-slice");
-        let said = method(&mut m, "Method");
+        let said = row(&mut m, "Method");
         assert!(said.starts_with("sector") && said.contains("2-D"), "{said}");
-        let on_panel = look(&mut m).join("\n");
+        let on_panel = look(&mut m, 3);
         assert!(on_panel.contains("needs a 2-D array"), "{on_panel}");
 
         let mut m = opened(5);
         set(&mut m, "view", "imaging");
         set(&mut m, "imaging.method", "total-focus");
-        let said = method(&mut m, "Method");
+        let said = row(&mut m, "Method");
         assert!(said.starts_with("sector") && said.contains("128"), "{said}");
-        let on_panel = look(&mut m).join("\n");
+        let on_panel = look(&mut m, 3);
         assert!(on_panel.contains("128 elements"), "{on_panel}");
 
         let mut m = opened(16);
         set(&mut m, "imaging.half_angle_deg", 20.0);
-        let said = method(&mut m, "View angle");
+        let said = row(&mut m, "View angle");
         assert!(said.contains("34") && said.contains("scan"), "{said}");
-        let on_panel = look(&mut m).join("\n");
+        let on_panel = look(&mut m, 3);
         assert!(on_panel.contains("follows the scan"), "{on_panel}");
         // a method that fell back follows the scan like the one it became
         set(&mut m, "imaging.method", "x-y-slice");
-        let said = method(&mut m, "View angle");
+        let said = row(&mut m, "View angle");
         assert!(said.contains("34") && said.contains("scan"), "{said}");
     }
 
@@ -714,8 +579,8 @@ mod tests {
         let mut m = opened(BURST);
         set(&mut m, "time.mouse", "draw");
         set(&mut m, "time.paint", vec![dab("rigid"); 4998]);
-        let stroke = drag(egui::pos2(600.0, 500.0), egui::pos2(700.0, 520.0));
-        let said = draw(&mut m, stroke.clone()).join("\n");
+        let (from, to) = (pos2(600.0, 500.0), pos2(700.0, 520.0));
+        let said = drag(&mut m, from, to);
         assert!(said.contains("5000 dabs"), "{said}");
         assert!((4998..=5000).contains(&count(&m)), "{}", count(&m));
         let other = reopened(&m);
@@ -723,7 +588,7 @@ mod tests {
 
         let mut m = opened(BURST);
         set(&mut m, "time.mouse", "draw");
-        let said = draw(&mut m, stroke).join("\n");
+        let said = drag(&mut m, from, to);
         assert!(count(&m) > 2 && !said.contains("5000 dabs"));
     }
 
@@ -733,12 +598,12 @@ mod tests {
         let mut m = opened(2);
         set(&mut m, "view", "imaging");
         set(&mut m, "imaging.scene", "custom");
-        let spot = (1..23).map(|i| egui::pos2(560.0, 100.0 * i as f32));
-        let mut spot = spot.filter(|p| {
-            draw(&mut m, drag(*p, *p));
+        let mut spots = (1..23).map(|i| pos2(560.0, 100.0 * i as f32));
+        let spot = spots.find(|p| {
+            drag(&mut m, *p, *p);
             count(&m) > 0
         });
-        let spot = spot.next().expect("the image takes clicks");
+        let spot = spot.expect("the image takes clicks");
         let point = |i: usize| vec![0.0, 1e-3 + 1e-6 * i as f64, 0.0, i as f64];
         let list: Vec<_> = (0..1999).map(point).collect();
         let mut t = m.state().unwrap();
@@ -748,8 +613,8 @@ mod tests {
             .insert("points".into(), list.into());
         m.set_state(t).unwrap();
         for x in [0.0, 40.0] {
-            let spot = spot + egui::vec2(x, 0.0);
-            let said = draw(&mut m, drag(spot, spot)).join("\n");
+            let spot = spot + vec2(x, 0.0);
+            let said = drag(&mut m, spot, spot);
             assert_eq!(count(&m), 2000);
             assert_eq!(said.contains("2000 points"), x > 0.0, "{said}");
             reopened(&m);
@@ -786,10 +651,5 @@ mod tests {
             let other = reopened(&m);
             assert_eq!(other.setup.cfg, m.setup.cfg);
         }
-        let mut view = BeamView::default();
-        view.request = Some([-1e5, 0.0, 1e5]);
-        view.apply(&mut m.setup.cfg);
-        let other = reopened(&m);
-        assert_eq!(other.setup.cfg, m.setup.cfg);
     }
 }

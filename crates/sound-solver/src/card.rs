@@ -1,4 +1,5 @@
-//! Heavy work on an NVIDIA card: the factorisation, and sound at many points ([`waves`]), through libraries loaded while the program runs.
+//! Heavy work on an NVIDIA card, through libraries loaded while the program runs: the factorisation, and
+//! sound at many points ([`waves`]).
 //!
 //! The matrix stays in main memory. A window of columns, as many as the card has room for, is loaded,
 //! brought up to date with all finished columns (left-looking), then factorised (right-looking): the
@@ -8,14 +9,13 @@
 //!
 //! Signatures and constants follow cuda.h (13.5), cublas_v2.h (13.11) and nvrtc.h (13.5).
 
-use crate::dense::{flops, swap_rows, update_flops, Tuning, Watch, Work};
+use crate::dense::{flops, swap_rows, update_flops, Watch, Work};
 use crate::system::Options;
 use crate::Stop;
 use libloading::Library;
 use num_complex::{Complex32, Complex64};
 use rayon::prelude::*;
-use std::ffi::{c_char, c_int, c_uint, c_void, CStr};
-use std::ops::Deref;
+use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;
@@ -34,7 +34,7 @@ const BUS: f64 = 5e9;
 /// Seconds per column that the card waits for the processor (measured).
 const WAIT: f64 = 10e-6;
 /// Longest single piece of work on the card, seconds, so that the desktop stays smooth.
-const SLICE: f64 = 0.02;
+pub(crate) const PIECE: f64 = 0.02;
 
 /// Loads each named function once and keeps the plain pointer; the library stays open beside them.
 macro_rules! api {
@@ -168,7 +168,7 @@ pub(crate) struct Card {
     handle: Ptr,
     driver: Driver,
     /// Complex products and sums, operations per second.
-    pub speed: f64,
+    speed: f64,
 }
 
 impl Driver {
@@ -222,7 +222,11 @@ impl Driver {
         let mut at = 0;
         // SAFETY: `at` is a live local; `OnCard` frees it.
         let code = unsafe { (self.cuda.mem_alloc)(&mut at, count * SIZE) };
-        cuda_ok("reserving memory", code).map(|()| OnCard { card: self, at })
+        cuda_ok("reserving memory", code).map(|()| OnCard {
+            card: self,
+            at,
+            count,
+        })
     }
 
     /// A copy of `data` on the card.
@@ -292,13 +296,6 @@ impl Driver {
     }
 }
 
-impl Deref for Card {
-    type Target = Driver;
-    fn deref(&self) -> &Driver {
-        &self.driver
-    }
-}
-
 impl Card {
     pub fn open(options: &Options) -> Result<Self, String> {
         let driver = Driver::open()?;
@@ -321,14 +318,14 @@ impl Card {
     /// Speed of the product that does nearly all the work, on a small case.
     fn measure(&self) -> Result<f64, String> {
         let (n, width) = (4096, 256);
-        let (a, b) = (self.alloc(n * width)?, self.alloc(n * width)?);
-        let c = self.alloc(n * n)?;
+        let (a, b) = (self.driver.alloc(n * width)?, self.driver.alloc(n * width)?);
+        let c = self.driver.alloc(n * n)?;
         let mut best = f64::INFINITY;
         // the first one also loads the code
         for _ in 0..3 {
             let clock = Instant::now();
             self.product([n, n, width], (a.at, n), (b.at, width), (c.at, n))?;
-            self.sync()?;
+            self.driver.sync()?;
             best = best.min(clock.elapsed().as_secs_f64());
         }
         Ok(8.0 * (n * n * width) as f64 / best)
@@ -380,7 +377,7 @@ impl Card {
     fn update(&self, n: usize, l: &Block, to: Dev, columns: usize) -> Result<(), String> {
         let (rows, width) = (n - l.from, l.width);
         let below = rows - width;
-        let fit = self.speed * SLICE / update_flops(below, width);
+        let fit = self.speed * PIECE / update_flops(below, width);
         let step = (fit as usize).max(64).next_multiple_of(64);
         let one = Complex32::new(1.0, 0.0);
         let mut at = 0;
@@ -444,32 +441,27 @@ impl Card {
     /// Factorise what `work` has not finished.
     ///
     /// On an error `work` holds its finished columns and the untouched rest.
-    pub fn factor(&self, work: &mut Work, tuning: &Tuning, watch: &Watch) -> Result<Times, String> {
+    pub fn factor(&self, work: &mut Work, watch: &Watch) -> Result<(), String> {
         let n = work.n;
-        let wide = tuning.block.unwrap_or(block(n)).clamp(1, n);
-        let buffers = [self.pinned(n * wide)?, self.pinned(n * wide)?];
-        let l = self.alloc(n * wide)?;
-        let free = self.free()?;
+        let wide = block(n).min(n);
+        let buffers = [self.driver.pinned(n * wide)?, self.driver.pinned(n * wide)?];
+        let l = self.driver.alloc(n * wide)?;
+        let free = self.driver.free()?;
         let room = (free / 2).min(free.saturating_sub(SPARE));
-        let room = tuning.memory.map_or(room, |limit| limit.min(room));
         let mut window = (room / (n * SIZE)).min(n);
         let device = loop {
             if window < (2 * wide).min(n) {
                 return Err(format!(
                     "{} has only {:.1} GB free",
-                    self.name,
-                    self.free()? as f64 / 1e9
+                    self.driver.name,
+                    self.driver.free()? as f64 / 1e9
                 ));
             }
-            match self.alloc(n * window) {
+            match self.driver.alloc(n * window) {
                 Ok(d) => break d,
                 // free memory may lie in pieces
                 Err(_) => window = window * 4 / 5,
             }
-        };
-        let mut times = Times {
-            window,
-            ..Times::default()
         };
         let mut run = Run {
             card: self,
@@ -480,16 +472,14 @@ impl Card {
             device,
             wide,
             pending: 0.0,
-            times: &mut times,
         };
         let mut result = Ok(());
         while result.is_ok() && run.work.done() < n {
             result = run.window(window);
         }
         // the buffers must not go before the card is done with them
-        let end = self.sync();
-        drop(run);
-        result.and(end).map(|()| times)
+        let end = self.driver.sync();
+        result.and(end)
     }
 }
 
@@ -501,23 +491,6 @@ fn block(n: usize) -> usize {
     } else {
         256
     }
-}
-
-/// Where the time went, seconds of the calling thread.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Times {
-    /// Columns on the card at a time.
-    pub window: usize,
-    pub load: f64,
-    pub catch_up: f64,
-    /// The processor eliminates.
-    pub blocks: f64,
-    /// The processor copies.
-    pub copies: f64,
-    /// The card gets its orders.
-    pub queue: f64,
-    /// The processor has nothing to do.
-    pub wait: f64,
 }
 
 /// Finished columns on the card, rows `from..n`, packed.
@@ -537,12 +510,6 @@ struct Run<'a, 'b> {
     wide: usize,
     /// Operations queued but not reported.
     pending: f64,
-    times: &'a mut Times,
-}
-
-fn lap(clock: &mut Instant, into: &mut f64) {
-    *into += clock.elapsed().as_secs_f64();
-    *clock = Instant::now();
 }
 
 impl Run<'_, '_> {
@@ -550,11 +517,8 @@ impl Run<'_, '_> {
     fn window(&mut self, room: usize) -> Result<(), String> {
         let (n, first) = (self.work.n, self.work.done());
         let end = (first + room).min(n);
-        let mut clock = Instant::now();
         self.load(first, end)?;
-        lap(&mut clock, &mut self.times.load);
         self.catch_up(first, end)?;
-        lap(&mut clock, &mut self.times.catch_up);
 
         let place =
             |column: usize, device: &OnCard| device.at + ((column - first) * n * SIZE) as Dev;
@@ -563,18 +527,10 @@ impl Run<'_, '_> {
         loop {
             self.buffers[0].wait(self.watch.stop)?;
             self.watch.add(std::mem::take(&mut self.pending));
-            lap(&mut clock, &mut self.times.wait);
             let from = self.work.done();
-            let columns = from * n..(from + width) * n;
-            copy(
-                &mut self.work.a[columns.clone()],
-                self.buffers[0].numbers(),
-                n,
-                0,
-            );
-            lap(&mut clock, &mut self.times.copies);
+            let columns = &mut self.work.a[from * n..(from + width) * n];
+            copy(columns, self.buffers[0].numbers(), n, 0);
             self.work.block(width)?;
-            lap(&mut clock, &mut self.times.blocks);
             self.watch
                 .add(4.0 * (n - from) as f64 * (width as f64).powi(2));
             let next = from + width;
@@ -583,7 +539,6 @@ impl Run<'_, '_> {
             }
             self.watch.stop.check()?;
             let l = self.send(from, width, 1)?;
-            lap(&mut clock, &mut self.times.copies);
             let swaps = &self.work.swaps[from..next];
             let (to, left) = (place(next, &self.device), end - next);
             self.card.swap(n, swaps, from, to, left)?;
@@ -594,10 +549,8 @@ impl Run<'_, '_> {
                 .update(n, &l, to + (ahead * n * SIZE) as Dev, left - ahead)?;
             self.pending = update_flops(n - next, width) * left as f64;
             width = ahead;
-            lap(&mut clock, &mut self.times.queue);
         }
         self.work.settle();
-        lap(&mut clock, &mut self.times.copies);
         Ok(())
     }
 
@@ -661,19 +614,24 @@ fn copy(to: &mut [Complex32], from: &[Complex32], rows: usize, skip: usize) {
 pub(crate) struct OnCard<'a> {
     card: &'a Driver,
     pub at: Dev,
+    /// Numbers that there is room for.
+    count: usize,
 }
 impl OnCard<'_> {
-    /// Queue: set the first `count` numbers to zero. The caller has reserved that many.
+    /// Queue: set the first `count` numbers to zero.
     pub fn clear(&self, count: usize) -> Result<(), String> {
-        // SAFETY: two words per number, and `alloc` reserved them.
+        assert!(count <= self.count);
+        // SAFETY: two words per number, all of them inside this memory.
         let code = unsafe { (self.card.cuda.set)(self.at, 0, 2 * count, STREAM) };
         cuda_ok("clearing memory on the card", code)
     }
     /// Copy the start of this memory into `to`, after all work queued so far.
-    pub fn read<T: Copy>(&self, to: &mut [T]) -> Result<(), String> {
+    pub fn read<const N: usize>(&self, to: &mut [[f64; N]]) -> Result<(), String> {
         let bytes = size_of_val(to);
+        assert!(bytes <= self.count * SIZE);
         self.card.sync()?;
-        // SAFETY: the caller reads what it has reserved; the call returns when the copy is done.
+        // SAFETY: both sides hold `bytes` bytes, any bits are valid numbers, and the call returns when the
+        // copy is done.
         let code = unsafe { (self.card.cuda.to_host_now)(to.as_mut_ptr().cast(), self.at, bytes) };
         cuda_ok("copying from the card", code)
     }
@@ -733,7 +691,8 @@ impl Pinned<'_> {
     /// Queue a copy to the card.
     fn write(&self, to: Dev, count: usize) -> Result<(), String> {
         assert!(count <= self.count);
-        // SAFETY: both sides hold `count` numbers and outlive the transfer (`Card::factor` syncs).
+        // SAFETY: `count` numbers are here and, by the callers, at `to`; both outlive the transfer, because
+        // `Card::factor` and `fill::matrix` sync before they let go of anything.
         let code =
             unsafe { (self.mark.card.cuda.to_device)(to, self.at.cast(), count * SIZE, STREAM) };
         cuda_ok("copying to the card", code)?;
@@ -742,7 +701,7 @@ impl Pinned<'_> {
     /// Queue a copy from the card.
     pub fn read(&self, from: Dev, count: usize) -> Result<(), String> {
         assert!(count <= self.count);
-        // SAFETY: as in `write`; `fill::matrix` syncs too.
+        // SAFETY: as in `write`.
         let code =
             unsafe { (self.mark.card.cuda.to_host)(self.at.cast(), from, count * SIZE, STREAM) };
         cuda_ok("copying from the card", code)?;
@@ -813,8 +772,6 @@ pub fn waves(
     points: &[[f64; 3]],
     stop: &Stop,
 ) -> Result<Vec<(Complex64, f64)>, String> {
-    /// Seconds per piece, so that the desktop stays smooth.
-    const PIECE: f64 = 0.02;
     /// Points at a time.
     const TOGETHER: usize = 1 << 16;
     let code = compile(options, KERNEL)?;
@@ -833,9 +790,6 @@ pub fn waves(
     }
     let places: Vec<_> = points.iter().map(|&x| four(x, 0.0)).collect();
     let mut out = vec![[0.0f64; 4]; points.len()];
-    if points.is_empty() || patches.is_empty() {
-        return Ok(vec![Default::default(); points.len()]);
-    }
     let sources = driver.place(&data)?;
     let targets = driver.place(&places)?;
     let sums = driver.place(&out)?;
@@ -920,53 +874,52 @@ pub(crate) fn compile(options: &Options, source: &'static CStr) -> Result<&'stat
     }
     let library = open(folder(options), &["libnvrtc.so.13", "libnvrtc.so.12"])
         .map_err(|e| format!("NVIDIA's compiler is missing, `benchmark setup` gets it ({e})"))?;
-    let rtc = Compiler::load(library)?;
-    let mut program = null_mut();
-    // SAFETY: strings end in zero, sizes come from the library itself.
-    let made = unsafe {
-        let start = (rtc.create)(
-            &mut program,
-            source.as_ptr(),
-            c"card.cu".as_ptr(),
-            0,
-            null(),
-            null(),
-        );
-        if start != 0 {
-            return Err(format!("starting NVIDIA's compiler: error {start}"));
-        }
+    let made = Compiler::load(library)?.run(source)?;
+    let made: &'static CStr = Box::leak(made.into_boxed_c_str());
+    done.push((source, made));
+    Ok(made)
+}
+
+impl Compiler {
+    /// `source` as PTX.
+    fn run(&self, source: &CStr) -> Result<CString, String> {
         let words = [
             c"--gpu-architecture=compute_75".as_ptr(),
             c"-ftz=true".as_ptr(),
         ];
-        let compiled = (rtc.compile)(program, words.len() as c_int, words.as_ptr());
-        let mut size = 0;
-        let mut text = Vec::new();
-        if compiled == 0 && (rtc.ptx_size)(program, &mut size) == 0 {
-            text.resize(size, 0u8);
-            (rtc.ptx)(program, text.as_mut_ptr().cast());
-        } else if (rtc.log_size)(program, &mut size) == 0 {
-            text.resize(size, 0u8);
-            (rtc.log)(program, text.as_mut_ptr().cast());
+        let (mut program, mut size, mut text) = (null_mut(), 0, Vec::new());
+        // SAFETY: all strings end in zero, `program` lives from `create` to `destroy`, and `text` has the
+        // room that the library asks for.
+        let error = unsafe {
+            let name = c"card.cu".as_ptr();
+            let error = (self.create)(&mut program, source.as_ptr(), name, 0, null(), null());
+            if error != 0 {
+                return Err(format!("starting NVIDIA's compiler: error {error}"));
+            }
+            let error = (self.compile)(program, words.len() as c_int, words.as_ptr());
+            let (ask, get) = if error == 0 {
+                (self.ptx_size, self.ptx)
+            } else {
+                (self.log_size, self.log)
+            };
+            if ask(program, &mut size) == 0 {
+                text.resize(size, 0u8);
+                get(program, text.as_mut_ptr().cast());
+            }
+            (self.destroy)(&mut program);
+            error
+        };
+        let text = CStr::from_bytes_until_nul(&text).unwrap_or(c"");
+        if error == 0 && !text.is_empty() {
+            return Ok(text.to_owned());
         }
-        (rtc.destroy)(&mut program);
-        let text = CStr::from_bytes_until_nul(&text).unwrap_or(c"").to_owned();
-        if compiled == 0 && !text.is_empty() {
-            Ok(text)
-        } else {
-            let log = text
-                .to_string_lossy()
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            Err(format!(
-                "compiling for the card failed (error {compiled}): {log}"
-            ))
-        }
-    }?;
-    let made: &'static CStr = Box::leak(made.into_boxed_c_str());
-    done.push((source, made));
-    Ok(made)
+        let log = text.to_string_lossy();
+        let log: Vec<&str> = log.split_whitespace().collect();
+        Err(format!(
+            "compiling for the card failed (error {error}): {}",
+            log.join(" ")
+        ))
+    }
 }
 
 pub(crate) struct Module<'a> {

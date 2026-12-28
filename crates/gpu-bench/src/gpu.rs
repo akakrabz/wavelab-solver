@@ -5,39 +5,39 @@
 //! system. Signatures and constants follow cuda.h (13.5), cublas_v2.h (13.11) and cudss.h (1.0).
 
 use crate::fem::Matrix;
+use crate::{Card, Method, Timing};
 use libloading::Library;
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr};
 use std::path::Path;
-use std::ptr::{null, null_mut};
-use std::sync::atomic::AtomicI32;
+use std::ptr::null_mut;
 use std::time::Instant;
 
 type Ptr = *mut c_void;
 type Dev = u64; // CUdeviceptr
 
-pub const REAL32: c_int = 0; // CUDA_R_32F
-pub const REAL64: c_int = 1; // CUDA_R_64F
-pub const INT32: c_int = 10; // CUDA_R_32I
+const REAL32: c_int = 0; // CUDA_R_32F
+const REAL64: c_int = 1; // CUDA_R_64F
+const INT32: c_int = 10; // CUDA_R_32I
 
-pub const DATA_INFO: c_int = 0;
-pub const DATA_LU_NNZ: c_int = 1;
-pub const DATA_NPIVOTS: c_int = 2;
-pub const DATA_MEMORY_ESTIMATES: c_int = 13;
-pub const DATA_USER_HOST_INTERRUPT: c_int = 23;
-pub const DATA_FLOPS: c_int = 26;
-pub const PHASE_ANALYSIS: c_int = 3;
-pub const PHASE_FACTORIZATION: c_int = 4;
-pub const PHASE_REFACTORIZATION: c_int = 8;
-pub const PHASE_SOLVE: c_int = 1008;
-pub const MTYPE_SYMMETRIC: c_int = 1;
-pub const MVIEW_UPPER: c_int = 2;
-pub const BASE_ZERO: c_int = 0;
-pub const LAYOUT_COL_MAJOR: c_int = 0;
+const DATA_INFO: c_int = 0;
+const DATA_MEMORY_ESTIMATES: c_int = 13;
+const PHASE_ANALYSIS: c_int = 3;
+const PHASE_FACTORIZATION: c_int = 4;
+const PHASE_REFACTORIZATION: c_int = 8;
+const PHASE_SOLVE: c_int = 1008;
+const MTYPE_SYMMETRIC: c_int = 1;
+const MVIEW_UPPER: c_int = 2;
+const BASE_ZERO: c_int = 0;
+const LAYOUT_COL_MAJOR: c_int = 0;
+
+/// Card memory left alone for the desktop, bytes.
+const RESERVE: usize = 1 << 30;
+/// Solves that are timed together, after one that warms up.
+const SOLVES: usize = 10;
 
 /// Loads each named function once and keeps the plain pointer; the library stays open beside them.
 macro_rules! api {
-    ($(#[$doc:meta])* $name:ident { $($field:ident = $symbol:literal : fn($($arg:ty),*);)* }) => {
-        $(#[$doc])*
+    ($name:ident { $($field:ident = $symbol:literal : fn($($arg:ty),*);)* }) => {
         struct $name { $($field: unsafe extern "C" fn($($arg),*) -> c_int,)* _lib: Library }
         impl $name {
             fn load(lib: Library) -> Result<Self, String> {
@@ -85,7 +85,6 @@ api!(Dss {
     config_destroy = b"cudssConfigDestroy\0": fn(Ptr);
     data_create = b"cudssDataCreate\0": fn(Ptr, *mut Ptr);
     data_destroy = b"cudssDataDestroy\0": fn(Ptr, Ptr);
-    data_set = b"cudssDataSet\0": fn(Ptr, Ptr, c_int, *const c_void, usize);
     data_get = b"cudssDataGet\0": fn(Ptr, Ptr, c_int, *mut c_void, usize, *mut usize);
     matrix_dense = b"cudssMatrixCreateDn\0": fn(*mut Ptr, i64, i64, i64, Dev, c_int, c_int);
     matrix_csr = b"cudssMatrixCreateCsr\0": fn(*mut Ptr, i64, i64, i64, Dev, Dev, Dev, Dev, c_int, c_int, c_int, c_int, c_int, c_int);
@@ -100,6 +99,14 @@ fn cuda_ok(what: &str, code: c_int) -> Result<(), String> {
         c => Err(format!("{what}: CUDA error {c}")),
     }
 }
+
+fn blas_ok(code: c_int) -> Result<(), String> {
+    match code {
+        0 => Ok(()),
+        c => Err(format!("cuBLAS error {c}")),
+    }
+}
+
 fn dss_ok(what: &str, code: c_int) -> Result<(), String> {
     let why = match code {
         0 => return Ok(()),
@@ -134,7 +141,7 @@ pub struct Gpu {
     dss: Dss,
     device: c_int,
     pub name: String,
-    pub cuda_version: String,
+    cuda_version: String,
     pub cudss_version: String,
     pub memory_total: usize,
 }
@@ -146,7 +153,8 @@ impl Gpu {
         )?;
         let blas = Blas::load(open(libs, &["libcublas.so.13", "libcublas.so.12"])?)?;
         let dss = Dss::load(open(libs, &["libcudss.so.1"])?)?;
-        // SAFETY: every pointer is to a live local of the type the call writes.
+        // SAFETY: every pointer is to a live local of the type the call writes, and the last byte of the
+        // name stays zero.
         unsafe {
             cuda_ok("starting the driver", (cuda.init)(0))?;
             let (mut count, mut device, mut version, mut ctx) = (0, 0, 0, null_mut());
@@ -192,7 +200,7 @@ impl Gpu {
     }
 
     /// Free and total memory in bytes. The desktop uses some of it too.
-    pub fn memory(&self) -> Result<(usize, usize), String> {
+    fn memory(&self) -> Result<(usize, usize), String> {
         let (mut free, mut total) = (0, 0);
         // SAFETY: both pointers are to live locals.
         cuda_ok("reading free memory", unsafe {
@@ -220,11 +228,8 @@ impl Gpu {
     }
 
     fn upload<T: Copy>(&self, data: &[T]) -> Result<Buffer<'_>, String> {
-        let buffer = self.alloc(std::mem::size_of_val(data))?;
-        // SAFETY: both sides hold exactly `bytes` bytes.
-        cuda_ok("copying to the card", unsafe {
-            (self.cuda.to_device)(buffer.ptr, data.as_ptr().cast(), buffer.bytes)
-        })?;
+        let buffer = self.alloc(size_of_val(data))?;
+        self.write(&buffer, data)?;
         Ok(buffer)
     }
 
@@ -237,8 +242,22 @@ impl Gpu {
         Ok(clock.elapsed().as_secs_f64())
     }
 
+    /// The card and its raw speed.
+    pub fn measure(&self) -> Result<Card, String> {
+        let (single_gflops, double_gflops) = self.multiply_speed()?;
+        Ok(Card {
+            name: self.name.clone(),
+            memory_gb: self.memory_total as f64 / 1e9,
+            driver_cuda: self.cuda_version.clone(),
+            cudss: self.cudss_version.clone(),
+            single_gflops,
+            double_gflops,
+            memory_gbps: self.memory_speed()?,
+        })
+    }
+
     /// Billions of operations per second when multiplying full matrices, single and double precision.
-    pub fn multiply_speed(&self) -> Result<(f64, f64), String> {
+    fn multiply_speed(&self) -> Result<(f64, f64), String> {
         let mut handle = null_mut();
         // SAFETY: `handle` is a live local.
         blas_ok(unsafe { (self.blas.create)(&mut handle) })?;
@@ -274,7 +293,7 @@ impl Gpu {
     }
 
     /// Billions of bytes per second read and written inside the card's memory.
-    pub fn memory_speed(&self) -> Result<f64, String> {
+    fn memory_speed(&self) -> Result<f64, String> {
         let bytes = 256 << 20;
         let (a, b) = (self.alloc(bytes)?, self.alloc(bytes)?);
         // SAFETY: both buffers hold `bytes` bytes.
@@ -294,97 +313,37 @@ impl Gpu {
 
     /// Replace what a buffer holds.
     fn write<T: Copy>(&self, buffer: &Buffer, data: &[T]) -> Result<(), String> {
-        assert_eq!(buffer.bytes, std::mem::size_of_val(data));
+        assert_eq!(buffer.bytes, size_of_val(data));
         // SAFETY: both sides hold exactly `bytes` bytes.
         cuda_ok("copying to the card", unsafe {
             (self.cuda.to_device)(buffer.ptr, data.as_ptr().cast(), buffer.bytes)
         })
     }
 
-    fn read<T: Real>(&self, buffer: &Buffer) -> Result<Vec<T>, String> {
-        let mut out = vec![T::default(); buffer.bytes / std::mem::size_of::<T>()];
+    fn read<T: Real>(&self, buffer: &Buffer) -> Result<Vec<f64>, String> {
+        let mut out = vec![T::default(); buffer.bytes / size_of::<T>()];
         // SAFETY: `out` holds `bytes` bytes, and any bit pattern is a valid number.
         cuda_ok("copying from the card", unsafe {
             (self.cuda.to_host)(out.as_mut_ptr().cast(), buffer.ptr, buffer.bytes)
         })?;
-        Ok(out)
+        Ok(out.into_iter().map(Into::into).collect())
     }
 
-    /// Factor and solve one matrix with cuDSS in the precision of `T`. The answer is repaired in double
-    /// precision afterwards, up to `repairs` times; that part is not timed.
-    /// Setting `stop` to 1 from another thread ends the call early.
-    pub fn solve<T: Real>(
-        &self,
-        a: &Matrix,
-        b: &[f64],
-        solves: usize,
-        repairs: usize,
-        reserve: usize,
-        stop: &AtomicI32,
-    ) -> Result<GpuRun, Failure> {
-        let n = a.n as i64;
-        let row = self.upload(&a.row_ptr)?;
-        let col = self.upload(&a.col_idx)?;
-        let val = self.upload(&T::from_doubles(&a.values))?;
-        let rhs = self.upload(&T::from_doubles(b))?;
-        let sol = self.alloc(rhs.bytes)?;
-        let mut s = Session {
-            gpu: self,
-            handle: null_mut(),
-            config: null_mut(),
-            data: null_mut(),
-            a: null_mut(),
-            x: null_mut(),
-            b: null_mut(),
-        };
-        let d = &self.dss;
-        // SAFETY: handles are created before use and destroyed by `Session`; the device buffers above and
-        // `stop` outlive it (dropped after it, or borrowed for longer); sizes match the types in cudss.h.
-        unsafe {
-            dss_ok("start", (d.create)(&mut s.handle))?;
-            dss_ok("start", (d.config_create)(&mut s.config))?;
-            dss_ok("start", (d.data_create)(s.handle, &mut s.data))?;
-            dss_ok(
-                "matrix",
-                (d.matrix_csr)(
-                    &mut s.a,
-                    n,
-                    n,
-                    a.values.len() as i64,
-                    row.ptr,
-                    0,
-                    col.ptr,
-                    val.ptr,
-                    INT32,
-                    INT32,
-                    T::CUDA,
-                    MTYPE_SYMMETRIC,
-                    MVIEW_UPPER,
-                    BASE_ZERO,
-                ),
-            )?;
-            dss_ok(
-                "vector",
-                (d.matrix_dense)(&mut s.x, n, 1, n, sol.ptr, T::CUDA, LAYOUT_COL_MAJOR),
-            )?;
-            dss_ok(
-                "vector",
-                (d.matrix_dense)(&mut s.b, n, 1, n, rhs.ptr, T::CUDA, LAYOUT_COL_MAJOR),
-            )?;
-            let flag: *const c_void = stop.as_ptr().cast_const().cast();
-            dss_ok(
-                "stop button",
-                (d.data_set)(s.handle, s.data, DATA_USER_HOST_INTERRUPT, flag, 4),
-            )?;
-        }
+    /// Factor and solve one matrix with cuDSS in the precision of `T`, unless that would leave less
+    /// than [`RESERVE`] free.
+    pub fn solve<T: Real>(&self, a: &Matrix, b: &[f64]) -> Result<Timing, String> {
+        let s = Session::new::<T>(self, a, b)?;
         let analysis_s = self.time(|| s.run("analysis", PHASE_ANALYSIS))?;
 
         // Ask before filling the card: the desktop needs memory too.
         let mut estimate = [0i64; 16];
         s.get(DATA_MEMORY_ESTIMATES, &mut estimate)?;
         let (free, need) = (self.memory()?.0, estimate[1].max(0) as usize);
-        if need + reserve > free {
-            return Err(Failure::TooBig { need, free });
+        if need + RESERVE > free {
+            let [need, free, reserve] = [need, free, RESERVE].map(|bytes| bytes as f64 / 1e9);
+            return Err(format!(
+                "needs {need:.1} GB, {free:.1} GB is free and {reserve:.1} GB stays reserved for the desktop"
+            ));
         }
         // The first factorisation also compiles kernels and reserves memory. A frequency sweep pays
         // that once, so time the ones after it.
@@ -396,34 +355,17 @@ impl Gpu {
         }
         s.check()?;
         s.run("solve", PHASE_SOLVE)?;
-        let solve_s = self.time(|| (0..solves).try_for_each(|_| s.run("solve", PHASE_SOLVE)))?
-            / solves as f64;
+        let solves = self.time(|| (0..SOLVES).try_for_each(|_| s.run("solve", PHASE_SOLVE)))?;
         s.check()?;
 
-        let (mut entries, mut flops, mut pivots) = ([0i64], [0i64], [0i32]);
-        s.get(DATA_LU_NNZ, &mut entries)?;
-        s.get(DATA_FLOPS, &mut flops)?;
-        s.get(DATA_NPIVOTS, &mut pivots)?;
-
-        let mut x: Vec<f64> = self.read::<T>(&sol)?.into_iter().map(Into::into).collect();
-        for _ in 0..repairs {
-            let r: Vec<f64> = a.mul(&x).iter().zip(b).map(|(ax, b)| b - ax).collect();
-            self.write(&rhs, &T::from_doubles(&r))?;
-            s.run("solve", PHASE_SOLVE)?;
-            s.check()?;
-            x.iter_mut()
-                .zip(self.read::<T>(&sol)?)
-                .for_each(|(x, d)| *x += d.into());
-        }
-        Ok(GpuRun {
+        Ok(Timing {
+            unknowns: a.n,
+            method: T::METHOD,
             analysis_s,
             factor_s,
-            solve_s,
-            residual: a.residual(&x, b),
-            factor_entries: entries[0] as f64,
-            flops: flops[0] as f64,
-            peak_bytes: need,
-            perturbed_pivots: pivots[0].max(0) as usize,
+            solve_s: solves / SOLVES as f64,
+            residual: a.residual(&s.answer::<T>(a, b)?, b),
+            card_gb: Some(need as f64 / 1e9),
         })
     }
 }
@@ -431,16 +373,25 @@ impl Gpu {
 /// A number type that cuDSS can factor in.
 pub trait Real: Copy + Default + Into<f64> {
     const CUDA: c_int;
+    const METHOD: Method;
+    /// Times that the answer is repaired in double precision.
+    const REPAIRS: usize;
     fn from_doubles(v: &[f64]) -> Vec<Self>;
 }
+
 impl Real for f64 {
     const CUDA: c_int = REAL64;
+    const METHOD: Method = Method::GpuDouble;
+    const REPAIRS: usize = 0;
     fn from_doubles(v: &[f64]) -> Vec<Self> {
         v.to_vec()
     }
 }
+
 impl Real for f32 {
     const CUDA: c_int = REAL32;
+    const METHOD: Method = Method::GpuSingle;
+    const REPAIRS: usize = 5;
     fn from_doubles(v: &[f64]) -> Vec<Self> {
         v.iter().map(|&v| v as f32).collect()
     }
@@ -453,35 +404,7 @@ impl Drop for Gpu {
     }
 }
 
-fn blas_ok(code: c_int) -> Result<(), String> {
-    if code == 0 {
-        Ok(())
-    } else {
-        Err(format!("cuBLAS error {code}"))
-    }
-}
-
-pub enum Failure {
-    TooBig { need: usize, free: usize },
-    Other(String),
-}
-impl From<String> for Failure {
-    fn from(s: String) -> Self {
-        Self::Other(s)
-    }
-}
-
-pub struct GpuRun {
-    pub analysis_s: f64,
-    pub factor_s: f64,
-    pub solve_s: f64,
-    pub residual: f64,
-    pub factor_entries: f64,
-    pub flops: f64,
-    pub peak_bytes: usize,
-    pub perturbed_pivots: usize,
-}
-
+/// Memory on the card.
 struct Buffer<'a> {
     gpu: &'a Gpu,
     ptr: Dev,
@@ -503,8 +426,67 @@ struct Session<'a> {
     a: Ptr,
     x: Ptr,
     b: Ptr,
+    rhs: Buffer<'a>,
+    sol: Buffer<'a>,
+    /// Rows, columns and values, which only `a` uses.
+    _matrix: [Buffer<'a>; 3],
 }
-impl Session<'_> {
+
+impl<'a> Session<'a> {
+    fn new<T: Real>(gpu: &'a Gpu, a: &Matrix, b: &[f64]) -> Result<Self, String> {
+        let rows = gpu.upload(&a.row_ptr)?;
+        let columns = gpu.upload(&a.col_idx)?;
+        let values = gpu.upload(&T::from_doubles(&a.values))?;
+        let [row, column, value] = [&rows, &columns, &values].map(|buffer| buffer.ptr);
+        let rhs = gpu.upload(&T::from_doubles(b))?;
+        let mut s = Self {
+            gpu,
+            handle: null_mut(),
+            config: null_mut(),
+            data: null_mut(),
+            a: null_mut(),
+            x: null_mut(),
+            b: null_mut(),
+            sol: gpu.alloc(rhs.bytes)?,
+            rhs,
+            _matrix: [rows, columns, values],
+        };
+        let (d, n, entries) = (&gpu.dss, a.n as i64, a.values.len() as i64);
+        // SAFETY: each handle is created before it is used and destroyed by `drop`, before the buffers
+        // that `s` holds are freed; their sizes and types are the ones passed on.
+        unsafe {
+            dss_ok("start", (d.create)(&mut s.handle))?;
+            dss_ok("start", (d.config_create)(&mut s.config))?;
+            dss_ok("start", (d.data_create)(s.handle, &mut s.data))?;
+            dss_ok(
+                "matrix",
+                (d.matrix_csr)(
+                    &mut s.a,
+                    n,
+                    n,
+                    entries,
+                    row,
+                    0,
+                    column,
+                    value,
+                    INT32,
+                    INT32,
+                    T::CUDA,
+                    MTYPE_SYMMETRIC,
+                    MVIEW_UPPER,
+                    BASE_ZERO,
+                ),
+            )?;
+            for (vector, buffer) in [(&mut s.x, &s.sol), (&mut s.b, &s.rhs)] {
+                dss_ok(
+                    "vector",
+                    (d.matrix_dense)(vector, n, 1, n, buffer.ptr, T::CUDA, LAYOUT_COL_MAJOR),
+                )?;
+            }
+        }
+        Ok(s)
+    }
+
     fn get<T>(&self, what: c_int, out: &mut [T]) -> Result<(), String> {
         let mut written = 0;
         // SAFETY: `out` has the size passed on; callers use the element type that cuDSS documents.
@@ -514,11 +496,12 @@ impl Session<'_> {
                 self.data,
                 what,
                 out.as_mut_ptr().cast(),
-                std::mem::size_of_val(out),
+                size_of_val(out),
                 &mut written,
             )
         })
     }
+
     fn run(&self, what: &str, phase: c_int) -> Result<(), String> {
         // SAFETY: all handles are live.
         dss_ok(what, unsafe {
@@ -533,21 +516,35 @@ impl Session<'_> {
             )
         })
     }
+
     /// Errors that the card reports only after the call has returned.
     fn check(&self) -> Result<(), String> {
         self.gpu.sync()?;
         let mut info = [0 as c_int];
         self.get(DATA_INFO, &mut info)?;
-        if info[0] == 0 {
-            Ok(())
-        } else {
-            Err(format!(
-                "cuDSS reported a problem on the card (info {})",
-                info[0]
-            ))
+        match info[0] {
+            0 => Ok(()),
+            code => Err(format!(
+                "cuDSS reported a problem on the card (info {code})"
+            )),
         }
     }
+
+    /// The solved `x`, repaired in double precision.
+    fn answer<T: Real>(&self, a: &Matrix, b: &[f64]) -> Result<Vec<f64>, String> {
+        let mut x = self.gpu.read::<T>(&self.sol)?;
+        for _ in 0..T::REPAIRS {
+            let missing: Vec<f64> = a.mul(&x).iter().zip(b).map(|(ax, b)| b - ax).collect();
+            self.gpu.write(&self.rhs, &T::from_doubles(&missing))?;
+            self.run("solve", PHASE_SOLVE)?;
+            self.check()?;
+            let step = self.gpu.read::<T>(&self.sol)?;
+            x.iter_mut().zip(step).for_each(|(x, d)| *x += d);
+        }
+        Ok(x)
+    }
 }
+
 impl Drop for Session<'_> {
     fn drop(&mut self) {
         let d = &self.gpu.dss;
@@ -559,7 +556,6 @@ impl Drop for Session<'_> {
                 }
             }
             if !self.data.is_null() {
-                (d.data_set)(self.handle, self.data, DATA_USER_HOST_INTERRUPT, null(), 4);
                 (d.data_destroy)(self.handle, self.data);
             }
             if !self.config.is_null() {

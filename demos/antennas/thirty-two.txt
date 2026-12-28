@@ -1,6 +1,7 @@
 # 32 elements: 18.5 dBi and 3.2°
-# See: Each time the number doubles, the beam halves and the gain rises 3 dB: 8, 16, 32 dipoles give 12.4, 15.5, 18.5 dBi. Only the first side lobe (yellow) stays where it was, at -13 dB.
-# Try: `set taper binomial` removes the side lobes, for a price: the beam grows from 3.2° to 10.9° and 5 dB of gain are gone.
+# See: The azimuth cut of 32 dipoles λ/2 apart, all in phase, in dB. The beam is 3.2° wide with 18.5 dBi. The first side lobe (yellow) is 13.2 dB down.
+# Why: Twice as many elements make the row twice as long and its beam half as wide, close to 102° / N at this spacing. The same power in half the angle is 3 dB more gain: 8, 16 and 32 dipoles give 12.4, 15.5 and 18.5 dBi. The side lobes come from the ends of the row, where the amplitude stops suddenly. A longer row stops just as suddenly, so the first side lobe stays near −13 dB. Weaker elements toward the ends, a taper, reduce it.
+# Try: `set taper binomial` removes the side lobes. The beam grows from 3.2° to 10.9°, and 5 dB of gain are lost.
 new
 theme dark
 tab antenna

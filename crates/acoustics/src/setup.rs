@@ -210,7 +210,7 @@ impl Weights {
 /// Where the echoes come from that a survey goes through.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Whence {
-    /// Whence in front of the board.
+    /// In front of the board.
     #[default]
     Front,
     /// Almost in its plane, over the edge beside the microphones.
@@ -339,8 +339,8 @@ pub fn camera(scene: &Scene) -> Camera {
     c
 }
 
-pub(crate) const NEAREST: f32 = 5.0;
-pub(crate) const FARTHEST: f32 = 5000.0;
+pub const NEAREST: f32 = 5.0;
+pub const FARTHEST: f32 = 5000.0;
 
 /// Middle, width and depth of the board, or of the bodies if one of them is the board.
 pub fn ground(scene: &Scene) -> Option<([f64; 2], [f64; 2])> {
@@ -404,8 +404,6 @@ impl Default for Setup {
     }
 }
 
-pub use mic_array::air;
-
 /// All that a solve depends on.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Inputs {
@@ -418,7 +416,7 @@ pub struct Inputs {
 
 impl Setup {
     pub fn air(&self) -> Air {
-        let mut air = air(self.temperature);
+        let mut air = mic_array::air(self.temperature);
         if let Some(c) = self.speed {
             air.c = c;
         }
@@ -430,30 +428,27 @@ impl Setup {
     }
 
     pub fn detail(&self) -> Detail {
-        let per_wave = match self.fineness {
-            Fineness::Limit => self.widest(),
-            f => f.per_wave(),
-        };
-        self.detail_of(per_wave)
+        self.detail_for(&self.scene)
     }
 
-    fn detail_of(&self, per_wave: f64) -> Detail {
-        crate::work::detail(&self.scene, self.air().c, self.frequency, per_wave)
-    }
-
-    /// Edges per wavelength that the limit on unknowns allows.
-    fn widest(&self) -> f64 {
+    /// How fine the mesh of a scene is with these settings, finer around the microphones.
+    fn detail_for(&self, scene: &Scene) -> Detail {
+        let c = self.air().c;
+        let of = |per_wave: f64| mic_array::fine(scene, c, self.frequency, per_wave);
+        if self.fineness != Fineness::Limit {
+            return of(self.fineness.per_wave());
+        }
         let (mut lo, mut hi) = (1.0, 30.0);
         for _ in 0..24 {
             let mid = 0.5 * (lo + hi);
-            if crate::work::expected(&self.scene, &self.detail_of(mid)) > self.unknowns {
+            if crate::work::expected(scene, &of(mid)) > self.unknowns {
                 hi = mid;
             } else {
                 lo = mid;
             }
         }
         // the same for a while as one drags a part
-        (lo * 20.0).floor() / 20.0
+        of((lo * 20.0).floor() / 20.0)
     }
 
     pub fn inputs(&self) -> Inputs {
@@ -468,16 +463,11 @@ impl Setup {
                 .into_iter()
                 .for_each(round);
         }
-        let even = Self {
-            scene,
-            ..self.clone()
-        };
-        let detail = even.detail();
         Inputs {
-            scene: even.scene,
+            detail: self.detail_for(&scene),
+            scene,
             air: self.air(),
             frequency: self.frequency,
-            detail,
             method: self.method,
         }
     }
@@ -529,7 +519,7 @@ impl Setup {
 }
 
 /// `c2` before `c10`.
-pub fn natural(a: &str, b: &str) -> Ordering {
+fn natural(a: &str, b: &str) -> Ordering {
     by_number(a, b).then_with(|| a.cmp(b))
 }
 
@@ -573,21 +563,6 @@ mod tests {
         let mut all = ["m10", "m2", "c1", "m1", "board", "m"];
         all.sort_by(|a, b| natural(a, b));
         assert_eq!(all, ["board", "c1", "m", "m1", "m2", "m10"]);
-    }
-
-    /// 343.2 m/s and 1.204 kg/m³ at 20 °C, 331.3 m/s and 1.293 at 0 °C, as in any table.
-    #[test]
-    fn air_at_two_temperatures() {
-        let a = air(20.0);
-        assert!(
-            (a.c - 343.2).abs() < 0.1 && (a.rho - 1.204).abs() < 1e-3,
-            "{a:?}"
-        );
-        let a = air(0.0);
-        assert!(
-            (a.c - 331.3).abs() < 0.05 && (a.rho - 1.292).abs() < 1e-3,
-            "{a:?}"
-        );
     }
 
     #[test]

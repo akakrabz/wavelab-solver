@@ -3,15 +3,16 @@
 //! SI units; phasors e^(+jωt), waves e^(−jkR).
 //! Arrays lie in z=0, facing +z.
 
-pub mod array;
+mod array;
+mod disc;
 pub mod echo;
 pub mod fdtd;
-pub mod field;
-pub mod law;
-pub mod medium;
+mod field;
+mod law;
+mod medium;
 pub mod metrics;
-pub mod scan;
-pub mod trap;
+pub mod raster;
+mod scan;
 
 pub use array::*;
 pub use field::*;
@@ -20,6 +21,8 @@ pub use medium::*;
 pub use scan::*;
 
 pub type C64 = num_complex::Complex<f64>;
+/// Single-precision phasor.
+pub type C32 = num_complex::Complex<f32>;
 /// Point or vector, metres.
 pub type V3 = [f64; 3];
 
@@ -32,7 +35,7 @@ pub fn norm(a: V3) -> f64 {
 }
 
 /// Unit vector: angle from +z, azimuth.
-pub fn unit(theta: f64, phi: f64) -> V3 {
+pub(crate) fn unit(theta: f64, phi: f64) -> V3 {
     let s = theta.sin();
     [s * phi.cos(), s * phi.sin(), theta.cos()]
 }

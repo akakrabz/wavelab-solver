@@ -1,5 +1,6 @@
 # Short bursts tell near from far
-# See: two points in tissue, 1.5 mm apart in depth, and a 3 MHz burst of 8 cycles. One echo is still sounding when the next one starts: a single lump, 2.1 mm for each point.
+# See: Two points in tissue, one 1.5 mm behind the other, and a burst of 8 cycles at 3 MHz. In the echo below, there is one lump over both marks: nothing tells that there are two points.
+# Why: The echo of a point is as long as the burst. Range is c · t / 2, because the sound goes there and back, so a burst of N cycles takes up N · λ / 2 of depth: 8 · 0.513 mm / 2 = 2.05 mm. The echo of the second point starts before the first has ended. Only a shorter burst helps, and it needs a transducer with a wider band. A wider array makes the image sharper from side to side, not in depth.
 # Try: `set ultrasound.imaging.burst_cycles 2`: each echo is 0.75 mm long, and there is a dip of 20 dB between the two.
 new
 theme dark

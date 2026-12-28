@@ -161,9 +161,8 @@ impl Table {
                 } else {
                     " ".repeat(column - width + 2)
                 };
-                let entry = format!("  {}{gap}{}", command.usage, command.about);
                 // long lines stay long: a terminal breaks them at its own width
-                out += &format!("{entry}\n");
+                out += &format!("  {}{gap}{}\n", command.usage, command.about);
             }
             out.push('\n');
         }

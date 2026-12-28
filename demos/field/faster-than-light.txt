@@ -1,6 +1,7 @@
 # Crests that outrun light
-# See: a dipole 3 λ below the plane. Its crests leave at c, but where they cut the plane the rings move at c·r/ρ: 1.41 c at 3 λ from the middle, 1.12 c at 6 λ. Nothing travels that fast, only the pattern.
-# Try: `set field.slice.offset_wl 0`: in the plane of the dipole the rings are λ apart everywhere and move at c.
+# See: A dipole lies 3 λ below the coloured plane. The rings on the plane are wide in the middle and closer together outside. Watch them race out from the middle, while the green dots, the power, move at c.
+# Why: A crest is a sphere that grows at c. The plane cuts it in a ring of radius ρ, with ρ² = r² − (3 λ)² and r the distance from the dipole. So the ring grows at c · r/ρ, which is more than c: 1.41 c at ρ = 3 λ and 1.12 c at 6 λ. This is a phase velocity, the speed of a pattern. Energy and messages go along the rays, at c. In a waveguide the crests outrun light in the same way.
+# Try: `set field.slice.offset_wl 0`: the plane now cuts through the dipole. The rings are λ apart everywhere and move at c.
 new
 theme dark
 tab field

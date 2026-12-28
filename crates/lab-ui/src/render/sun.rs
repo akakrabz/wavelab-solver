@@ -46,7 +46,7 @@ impl Default for Sun {
 
 impl Sun {
     /// Usual highlight exponent.
-    pub const GLOSS: f32 = 28.0;
+    pub(crate) const GLOSS: f32 = 28.0;
 
     /// Unit vector toward the sun.
     pub fn dir(&self) -> V3 {
@@ -58,7 +58,7 @@ impl Sun {
     /// Ambient share for shading built with `own`.
     ///
     /// Exactly `own` at the usual setting.
-    pub fn ambient_like(&self, own: f32) -> f32 {
+    pub(crate) fn ambient_like(&self, own: f32) -> f32 {
         let a = self.ambient.clamp(0.0, 1.0);
         if a >= AMBIENT {
             own + (a - AMBIENT) / (1.0 - AMBIENT) * (1.0 - own)
@@ -68,13 +68,13 @@ impl Sun {
     }
 
     /// Diffuse share beside that ambient share.
-    pub fn diffuse_like(&self, own_ambient: f32, own: f32) -> f32 {
+    pub(crate) fn diffuse_like(&self, own_ambient: f32, own: f32) -> f32 {
         let left = 1.0 - self.ambient_like(own_ambient);
         own * self.power * (left / (1.0 - own_ambient))
     }
 
     /// Highlight exponent for a usual one.
-    pub fn gloss_like(&self, own: f32) -> f32 {
+    pub(crate) fn gloss_like(&self, own: f32) -> f32 {
         own * (self.gloss.max(1.0) / Self::GLOSS)
     }
 
@@ -82,7 +82,7 @@ impl Sun {
     ///
     /// Rayleigh optical depths at 680, 550, 440 nm,
     /// Kasten–Young air mass; overhead is white.
-    pub fn tint(&self) -> [f32; 3] {
+    pub(crate) fn tint(&self) -> [f32; 3] {
         if self.follow || self.haze <= 0.0 {
             return [1.0; 3];
         }

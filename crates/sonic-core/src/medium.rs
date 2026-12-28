@@ -76,21 +76,6 @@ impl Medium {
         }
     }
 
-    /// Where the numbers come from.
-    pub fn note(&self) -> &'static str {
-        match self {
-            Medium::Air { .. } => "Absorption: ISO 9613-1, 1 atm. Humid ideal gas.",
-            Medium::Water { .. } => "Fresh water, 1 atm. Speed: Marczak 1997.",
-            Medium::Tissue => "Typical average: 0.5 dB/cm/MHz.",
-            Medium::Steel => {
-                "Longitudinal waves only. Absorption typical: 15 dB/m at 1 MHz, varies with grain."
-            }
-            Medium::Aluminium => {
-                "Longitudinal waves only. Absorption typical: 5 dB/m at 1 MHz, varies with grain."
-            }
-        }
-    }
-
     /// Sound speed, m/s.
     pub fn c(&self) -> f64 {
         match *self {
@@ -167,8 +152,9 @@ impl Medium {
                 };
                 a * mhz * mhz
             }
+            // typical average: 0.5 dB/cm/MHz
             Medium::Tissue => 50.0 * mhz,
-            // published 5–30 and under 10
+            // published at 1 MHz: steel 5–30, aluminium under 10
             // linear in f: no grain scattering
             Medium::Steel => 15.0 * mhz,
             Medium::Aluminium => 5.0 * mhz,
@@ -178,11 +164,6 @@ impl Medium {
     /// Absorption, nepers per metre.
     pub fn alpha_np(&self, freq_hz: f64) -> f64 {
         self.alpha_db(freq_hz) / DB_PER_NP
-    }
-
-    /// Characteristic impedance ρc, rayl.
-    pub fn impedance(&self) -> f64 {
-        self.rho() * self.c()
     }
 
     pub fn wavelength(&self, freq_hz: f64) -> f64 {
@@ -198,23 +179,6 @@ impl Medium {
             Medium::Water { .. } => Some(3.5),
             Medium::Tissue => Some(4.5),
             Medium::Steel | Medium::Aluminium => None,
-        }
-    }
-
-    /// Kinematic viscosity, m²/s, fluids only.
-    pub fn viscosity(&self) -> Option<f64> {
-        match *self {
-            Medium::Air { temp_c, .. } => {
-                // Sutherland's law
-                let t = kelvin(temp_c);
-                Some(1.458e-6 * t.powf(1.5) / (t + 110.4) / self.rho())
-            }
-            Medium::Water { temp_c } => {
-                // Vogel equation
-                let t = kelvin(temp_c.clamp(0.0, 100.0));
-                Some(2.414e-5 * 10f64.powf(247.8 / (t - 140.0)) / self.rho())
-            }
-            _ => None,
         }
     }
 }
@@ -313,19 +277,5 @@ mod tests {
         close(w(20.0).alpha_db(2e6), 4.0 * w(20.0).alpha_db(1e6), 1e-12);
         // branches meet at 20 °C
         close(w(20.0001).alpha_db(1e6), w(20.0).alpha_db(1e6), 5e-3);
-        close(w(20.0).impedance(), 1.48e6, 2e-3);
-    }
-
-    #[test]
-    fn viscosity_and_solids() {
-        close(air(20.0, 0.0).viscosity().unwrap(), 1.51e-5, 0.01);
-        let w = Medium::Water { temp_c: 20.0 };
-        close(w.viscosity().unwrap(), 1.004e-6, 0.01);
-        let (steel, alu) = (Medium::Steel.alpha_db(1e6), Medium::Aluminium.alpha_db(1e6));
-        assert!((5.0..30.0).contains(&steel) && alu > 0.0 && alu < 10.0);
-        for m in [Medium::Steel, Medium::Aluminium] {
-            assert!(m.note().contains("typical"));
-        }
-        close(Medium::Tissue.alpha_db(3e6), 150.0, 1e-12);
     }
 }

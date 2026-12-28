@@ -1,6 +1,7 @@
-//! Puts the demos and small copies of their pictures into the program.
+//! Puts the demos, small copies of their pictures and the lessons into the program.
 //!
-//! Reads demos/TAB/NAME.txt and docs/img/demos/TAB-NAME.png, writes `demos.rs` for `src/demos.rs`.
+//! Reads demos/TAB/NAME.txt, docs/img/demos/TAB-NAME.png and lessons/TAB/N-NAME.txt; writes `demos.rs` and `lessons.rs`
+//! for the files of these names in src/.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -20,19 +21,29 @@ fn main() -> Result<(), String> {
     let root = PathBuf::from(var("CARGO_MANIFEST_DIR")?).join("../..");
     let root = root.canonicalize().map_err(|e| e.to_string())?;
     let out = PathBuf::from(var("OUT_DIR")?);
-    let (demos, pictures) = (root.join("demos"), root.join("docs/img/demos"));
+    println!("cargo:rerun-if-changed=build.rs");
+    for what in ["demos", "lessons"] {
+        let code = list(&root, what, &out)?;
+        let to = out.join(what).with_extension("rs");
+        fs::write(&to, code).map_err(|e| format!("{}: {e}", to.display()))?;
+    }
+    Ok(())
+}
+
+/// The files of a folder as a Rust constant; small copies of their pictures go to `out`.
+fn list(root: &Path, what: &str, out: &Path) -> Result<String, String> {
+    let (texts, pictures) = (root.join(what), root.join("docs/img").join(what));
     // cargo looks at everything in them; one that is not there yet would build the app anew each time
-    for folder in [&demos, &pictures] {
+    for folder in [&texts, &pictures] {
         let mut there = folder.as_path();
         while !there.exists() && there.parent().is_some_and(|up| up != root) {
-            there = there.parent().unwrap_or(&root);
+            there = there.parent().unwrap_or(root);
         }
         println!("cargo:rerun-if-changed={}", there.display());
     }
-    println!("cargo:rerun-if-changed=build.rs");
 
     let mut code = "const FILES: &[File] = &[\n".to_owned();
-    for tab in inside(&demos)?.iter().filter(|p| p.is_dir()) {
+    for tab in inside(&texts)?.iter().filter(|p| p.is_dir()) {
         for file in inside(tab)? {
             if file.extension().is_none_or(|e| e != "txt") {
                 continue;
@@ -60,8 +71,7 @@ fn main() -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         }
     }
-    code += "];\n";
-    fs::write(out.join("demos.rs"), code).map_err(|e| e.to_string())
+    Ok(code + "];\n")
 }
 
 /// What is in a folder, by name; nothing if it is not there.

@@ -16,7 +16,7 @@ use std::f64::consts::{PI, TAU};
 /// Impedance of a half-wave sinusoidal current at its maximum, ohms.
 ///
 /// `(η₀/4π)·[Cin(2π) + j·Si(2π)]`; the real part is the 73 Ω of the dipole.
-pub const HALF_WAVE_Z: C64 = C64::new(73.07901, 42.515115);
+const HALF_WAVE_Z: C64 = C64::new(73.07901, 42.515115);
 
 const J: C64 = C64::new(0.0, 1.0);
 
@@ -24,7 +24,7 @@ const J: C64 = C64::new(0.0, 1.0);
 ///
 /// `(η₀/π)·acosh(s/2a)`, times the velocity factor of what is around them.
 /// `spacing` is from centre to centre.
-pub fn two_wire_impedance(diameter: f64, spacing: f64, velocity_factor: f64) -> f64 {
+fn two_wire_impedance(diameter: f64, spacing: f64, velocity_factor: f64) -> f64 {
     ETA0 / PI * (spacing / diameter).max(1.0).acosh() * velocity_factor
 }
 
@@ -81,7 +81,7 @@ impl JPole {
     /// short wire stayed at zero volts. If the two wires of the section
     /// carried opposite voltages it would be twice that. Real J-poles are in
     /// between: 21 models in NEC-2 gave 1.37 to 1.61 times, 1.48 on average.
-    pub fn end_reference(&self) -> f64 {
+    fn end_reference(&self) -> f64 {
         90.0 * (self.thinness() + 2f64.ln() - 1.0)
     }
 
@@ -127,7 +127,7 @@ impl JPole {
     }
 
     /// Line from the middle of the bar to one of its ends.
-    pub fn half_bar(&self) -> f64 {
+    fn half_bar(&self) -> f64 {
         0.5 * self.spacing
     }
 

@@ -1,6 +1,7 @@
 # 60 GHz stops in your skin
-# See: Skin at 60 GHz (εr = 7.98, σ = 36.4 S/m) sends 38 % of the power back, and what gets in fades with δ = 0.48 mm. Within 1.1 mm 99 % of that is heat, so a hand in the way ends the link.
-# Try: `set frequency 28GHz`, `set medium.eps_r 16.55` and `set medium.conductivity 25.8` is the same skin at 28 GHz: twice as deep, 0.92 mm, and still only skin.
+# See: A 60 GHz wave comes from the air (left) onto skin (right). 38 % of the power goes back. What gets in falls to 37 % of its height at the dashed line, 0.48 mm deep, and is almost gone at 1.5 mm.
+# Why: Skin is wet: at 60 GHz it has εr = 7.98 and σ = 36.4 S/m. Its impedance is about 102 Ω, against 377 Ω in air, so Γ = (η₂ − η₁) / (η₂ + η₁) has the size 0.61, and |Γ|² = 38 % of the power is reflected. The rest falls as e^(−2z/δ), with the skin depth δ = 0.48 mm: after 1.1 mm 99 % of it is heat. So a hand in the way ends a 60 GHz link.
+# Try: `set frequency 28GHz`, `set medium.eps_r 16.55` and `set medium.conductivity 25.8`: the same skin at 28 GHz. The wave goes twice as deep, δ = 0.92 mm, which is still only skin.
 new
 theme dark
 tab media

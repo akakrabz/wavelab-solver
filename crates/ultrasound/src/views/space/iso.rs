@@ -8,17 +8,18 @@ use std::collections::HashMap;
 use egui::Color32;
 use lab_ui::scene3d::{v3, zero_line, Light, Shadow, V3};
 use lab_ui::Palette;
-use sonic_core::V3 as M3;
+use sonic_core::{norm, sub, V3 as M3};
 
+use super::board::hue;
 use super::bounds::Bounds;
 use super::stage::{Stage, Vert};
-use super::sum::{Adaptive, Detail, Kernel, C, P};
+use super::sum::{power, Adaptive, Detail, Kernel, C, P};
 
 /// Regular grid, x fastest.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Vol {
-    pub lo: P,
-    pub h: P,
+#[derive(Clone, Copy, Default)]
+pub(super) struct Vol {
+    lo: P,
+    h: P,
     pub n: [usize; 3],
 }
 
@@ -39,7 +40,13 @@ impl Vol {
         ]
     }
 
-    pub fn hi(&self) -> P {
+    /// Every point, in the order of the values.
+    fn points(self) -> impl Iterator<Item = P> {
+        let [nx, ny, _] = self.n;
+        (0..self.len()).map(move |m| self.point(m % nx, m / nx % ny, m / nx / ny))
+    }
+
+    fn hi(&self) -> P {
         [0, 1, 2].map(|a| self.lo[a] + self.h[a] * (self.n[a] - 1) as f32)
     }
 }
@@ -47,11 +54,11 @@ impl Vol {
 /// Finest structure of |p| at a point.
 ///
 /// λ over the spread of arrival directions.
-pub fn periods(els: &[M3], at: M3, wave: f64) -> [f64; 3] {
+pub(super) fn periods(els: &[M3], at: M3, wave: f64) -> [f64; 3] {
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for e in els {
-        let d = sonic_core::sub(at, *e);
-        let r = sonic_core::norm(d).max(1e-9);
+        let d = sub(at, *e);
+        let r = norm(d).max(1e-9);
         for a in 0..3 {
             lo[a] = lo[a].min(d[a] / r);
             hi[a] = hi[a].max(d[a] / r);
@@ -60,11 +67,24 @@ pub fn periods(els: &[M3], at: M3, wave: f64) -> [f64; 3] {
     [0, 1, 2].map(|a| wave / (hi[a] - lo[a]).max(1e-3))
 }
 
+/// Closes in on the place where `low` stops being true.
+fn bisect((mut a, mut b): (f64, f64), low: impl Fn(f64) -> bool) -> (f64, f64) {
+    for _ in 0..24 {
+        let m = 0.5 * (a + b);
+        if low(m) {
+            a = m;
+        } else {
+            b = m;
+        }
+    }
+    (a, b)
+}
+
 /// Grid over box or target region.
 ///
 /// `fine`: points per usual point, settled view.
-pub fn layout(b: &Bounds, els: &[M3], wave: f64, fine: f32, d: Detail) -> (Vol, Vec<P>) {
-    let n = els.len().max(1);
+pub(super) fn layout(b: &Bounds, els: &[M3], wave: f64, fine: f32, d: Detail) -> (Vol, Vec<P>) {
+    let n = els.len();
     let most = match d {
         Detail::Moving => (190_000 / n).clamp(1800, 5000),
         Detail::Live => (600_000 / n).clamp(4000, 10_000),
@@ -73,7 +93,7 @@ pub fn layout(b: &Bounds, els: &[M3], wave: f64, fine: f32, d: Detail) -> (Vol, 
             (usual as f32 * fine) as usize
         }
     } as f64;
-    let (mut lo, mut hi) = (b.lo(), b.hi());
+    let (mut lo, hi) = (b.lo(), b.hi());
     // skip the crowded near field
     lo[2] = if b.aimed {
         let low = b.cut[2] - b.sweep[2];
@@ -90,74 +110,43 @@ pub fn layout(b: &Bounds, els: &[M3], wave: f64, fine: f32, d: Detail) -> (Vol, 
     }
     let full = [0, 1, 2].map(|a| hi[a] - lo[a]);
     // envelope steps, with a shape floor
-    let fine = [0, 1, 2].map(|a| (p[a] / 2.6).min(full[a] / 11.0));
-    let count = |s: [f64; 3], q: f64| (0..3).map(|a| s[a] / (q * fine[a]) + 1.0).product::<f64>();
+    let step = [0, 1, 2].map(|a| (p[a] / 2.6).min(full[a] / 11.0));
+    let count = |s: [f64; 3], q: f64| (0..3).map(|a| s[a] / (q * step[a]) + 1.0).product::<f64>();
     let window = |k: f64| [0, 1, 2].map(|a| full[a].min(2.0 * (k * p[a] + b.sweep[a])));
-    let mut size = full;
-    if count(full, 1.0) > most {
-        let (mut a, mut c) = (1.6, 40.0);
-        for _ in 0..24 {
-            let m = 0.5 * (a + c);
-            if count(window(m), 1.0) > most {
-                c = m;
-            } else {
-                a = m;
-            }
-        }
-        size = window(a);
-    }
+    let size = if count(full, 1.0) > most {
+        window(bisect((1.6, 40.0), |k| count(window(k), 1.0) <= most).0)
+    } else {
+        full
+    };
     // spend what is left on finer steps
-    let (mut a, mut c) = (0.35, 8.0);
-    for _ in 0..24 {
-        let m = 0.5 * (a + c);
-        if count(size, m) > most {
-            a = m;
-        } else {
-            c = m;
-        }
-    }
-    for i in 0..3 {
-        let half = 0.5 * size[i];
-        let mid = b.cut[i].clamp(lo[i] + half, (hi[i] - half).max(lo[i] + half));
-        (lo[i], hi[i]) = (mid - half, mid + half);
-    }
-    let n = [0, 1, 2].map(|i| ((size[i] / (c * fine[i])) as usize + 1).clamp(5, 160));
+    let (_, q) = bisect((0.35, 8.0), |q| count(size, q) > most);
+    let n = [0, 1, 2].map(|a| ((size[a] / (q * step[a])) as usize + 1).clamp(5, 160));
     let vol = Vol {
-        lo: lo.map(|x| x as f32),
-        h: [0, 1, 2].map(|i| (size[i] / (n[i] - 1) as f64) as f32),
+        lo: [0, 1, 2].map(|a| {
+            let last = (hi[a] - size[a]).max(lo[a]);
+            (b.cut[a] - 0.5 * size[a]).clamp(lo[a], last) as f32
+        }),
+        h: [0, 1, 2].map(|a| (size[a] / (n[a] - 1) as f64) as f32),
         n,
     };
-    let mut pts = Vec::with_capacity(vol.len());
-    for k in 0..n[2] {
-        for j in 0..n[1] {
-            for i in 0..n[0] {
-                pts.push(vol.point(i, j, k));
-            }
-        }
-    }
-    (vol, pts)
+    (vol, vol.points().collect())
 }
 
 /// Part of a grid above `floor` (|p|²).
 fn crop(vol: &Vol, val: &[C], floor: f32) -> Option<(Vol, Vec<C>)> {
     let (mut lo, mut hi) = ([usize::MAX; 3], [0; 3]);
-    let mut any = false;
+    let on = |v: &C| power(*v) >= floor;
     for k in 0..vol.n[2] {
         for j in 0..vol.n[1] {
-            let row = &val[vol.at(0, j, k)..][..vol.n[0]];
-            let on = |v: &C| v[0] * v[0] + v[1] * v[1] >= floor;
-            let Some(a) = row.iter().position(on) else {
-                continue;
-            };
-            let c = row.iter().rposition(on).unwrap_or(a);
-            for (axis, (x, y)) in [(a, c), (j, j), (k, k)].into_iter().enumerate() {
-                lo[axis] = lo[axis].min(x);
-                hi[axis] = hi[axis].max(y);
+            let mut row = val[vol.at(0, j, k)..][..vol.n[0]].iter();
+            if let Some(a) = row.clone().position(on) {
+                let c = row.rposition(on).unwrap_or(a);
+                lo = [lo[0].min(a), lo[1].min(j), lo[2].min(k)];
+                hi = [hi[0].max(c), hi[1].max(j), hi[2].max(k)];
             }
-            any = true;
         }
     }
-    if !any {
+    if lo[0] == usize::MAX {
         return None;
     }
     let lo = lo.map(|x| x.saturating_sub(2));
@@ -206,46 +195,29 @@ fn pad(vol: &Vol, val: &[C]) -> (Vol, Vec<C>) {
     (big, out)
 }
 
-/// Halve the step along one axis.
+/// Halve the step along one axis of at least three points.
 ///
-/// Cubic midpoints: (−1, 9, 9, −1)/16.
+/// Cubic midpoints, (−1, 9, 9, −1)/16; parabolas at the ends.
 fn double(vol: &mut Vol, val: &[C], axis: usize) -> Vec<C> {
     let n = vol.n[axis];
-    if n < 3 {
-        return val.to_vec();
-    }
     let run: usize = vol.n[..axis].iter().product();
     let mut out = Vec::with_capacity(val.len() * 2);
     for block in val.chunks(run * n) {
-        let row = |m: usize| &block[m * run..(m + 1) * run];
+        let row = |m: usize| &block[m * run..][..run];
         for m in 0..n - 1 {
             out.extend_from_slice(row(m));
-            let (b, c) = (row(m), row(m + 1));
-            if m == 0 || m == n - 2 {
-                // one-sided at the ends
-                let (e, s) = if m == 0 {
-                    (row(2), true)
-                } else {
-                    (row(m - 1), false)
-                };
-                out.extend(b.iter().zip(c).zip(e).map(|((b, c), e)| {
-                    let (u, v) = if s { (0.375, 0.75) } else { (0.75, 0.375) };
-                    [0, 1].map(|i| u * b[i] + v * c[i] - 0.125 * e[i])
-                }));
-                continue;
-            }
-            let (a, d) = (row(m - 1), row(m + 2));
-            out.extend(
-                a.iter()
-                    .zip(b)
-                    .zip(c.iter().zip(d))
-                    .map(|((a, b), (c, d))| {
-                        [
-                            0.5625 * (b[0] + c[0]) - 0.0625 * (a[0] + d[0]),
-                            0.5625 * (b[1] + c[1]) - 0.0625 * (a[1] + d[1]),
-                        ]
-                    }),
-            );
+            let (from, w) = if m == 0 {
+                ([0, 1, 2, 2], [0.375, 0.75, -0.125, 0.0])
+            } else if m == n - 2 {
+                ([m - 1, m, m + 1, m + 1], [-0.125, 0.75, 0.375, 0.0])
+            } else {
+                ([m - 1, m, m + 1, m + 2], [-0.0625, 0.5625, 0.5625, -0.0625])
+            };
+            let [a, b, c, d] = from.map(row);
+            let rows = a.iter().zip(b).zip(c.iter().zip(d));
+            out.extend(rows.map(|((a, b), (c, d))| {
+                [0, 1].map(|p| w[0] * a[p] + w[1] * b[p] + w[2] * c[p] + w[3] * d[p])
+            }));
         }
         out.extend_from_slice(row(n - 1));
     }
@@ -256,25 +228,22 @@ fn double(vol: &mut Vol, val: &[C], axis: usize) -> Vec<C> {
 
 /// Patches the surface would have, roughly.
 fn crossings(vol: &Vol, val: &[C], iso: f32) -> usize {
-    let on: Vec<bool> = val
-        .iter()
-        .map(|v| v[0] * v[0] + v[1] * v[1] >= iso * iso)
-        .collect();
+    let on: Vec<bool> = val.iter().map(|v| power(*v) >= iso * iso).collect();
     let count = |step: usize| on.iter().zip(&on[step..]).filter(|(a, b)| a != b).count();
     count(1) + count(vol.n[0]) + count(vol.n[0] * vol.n[1])
 }
 
 /// A smooth mesh of quads.
-#[derive(Clone, Debug, Default)]
-pub struct Surface {
+#[derive(Default)]
+pub(super) struct Surface {
     pub pos: Vec<P>,
-    pub normal: Vec<P>,
+    normal: Vec<V3>,
     /// Envelope phase, turns.
-    pub phase: Vec<f32>,
+    phase: Vec<f32>,
     /// Triangles repeat their last corner.
     pub quads: Vec<[u32; 4]>,
     /// Edges left by a cut.
-    pub rim: Vec<[u32; 2]>,
+    rim: Vec<[u32; 2]>,
 }
 
 impl Surface {
@@ -335,25 +304,52 @@ impl Surface {
     /// New vertex on the edge from `a` to `b`.
     fn between(&mut self, a: u32, b: u32, t: f32) -> u32 {
         let (a, b) = (a as usize, b as usize);
-        let mix = |p: P, q: P| [0, 1, 2].map(|k| p[k] + t * (q[k] - p[k]));
-        let pos = mix(self.pos[a], self.pos[b]);
-        let n = mix(self.normal[a], self.normal[b]);
-        let n = v3(n[0], n[1], n[2]).norm();
-        self.pos.push(pos);
-        self.normal.push([n.x, n.y, n.z]);
+        let (p, q) = (self.pos[a], self.pos[b]);
+        self.pos.push([0, 1, 2].map(|k| p[k] + t * (q[k] - p[k])));
+        self.normal
+            .push(self.normal[a].lerp(self.normal[b], t).norm());
         let turn = self.phase[b] - self.phase[a];
         self.phase.push(self.phase[a] + t * (turn - turn.round()));
         self.pos.len() as u32 - 1
     }
 }
 
+/// Mean of the crossings on the edges of a cell, as shares of its sides.
+///
+/// Bits of a corner's number: far side in x, y, z.
+fn middle(m: &[f32; 8], iso: f32) -> P {
+    let (mut sum, mut count) = ([0.0; 3], 0.0);
+    for a in 0..8 {
+        for axis in 0..3 {
+            let b = a | 1 << axis;
+            if a == b || (m[a] >= iso) == (m[b] >= iso) {
+                continue;
+            }
+            for (i, x) in sum.iter_mut().enumerate() {
+                *x += (a >> i & 1) as f32;
+            }
+            sum[axis] += (iso - m[a]) / (m[b] - m[a]);
+            count += 1.0;
+        }
+    }
+    sum.map(|x| x / count)
+}
+
+/// Phase at place `f` in a cell, turns.
+fn phase_in(v: &[C; 8], f: P) -> f32 {
+    let mut z = [0.0; 2];
+    for (a, v) in v.iter().enumerate() {
+        let share = |i: usize| if a >> i & 1 == 1 { f[i] } else { 1.0 - f[i] };
+        let w = share(0) * share(1) * share(2);
+        z = [z[0] + w * v[0], z[1] + w * v[1]];
+    }
+    z[1].atan2(z[0]) / std::f32::consts::TAU
+}
+
 /// Surface nets: one vertex per crossed cell.
 fn nets(vol: &Vol, val: &[C], mag: &[f32], iso: f32) -> Surface {
     let [nx, ny, nz] = vol.n;
     let mut s = Surface::default();
-    if nx < 2 || ny < 2 || nz < 2 {
-        return s;
-    }
     let (sy, sz) = (nx, nx * ny);
     // vertex of each cell, two layers
     let mut ids = [vec![u32::MAX; sz], vec![u32::MAX; sz]];
@@ -382,41 +378,11 @@ fn nets(vol: &Vol, val: &[C], mag: &[f32], iso: f32) -> Surface {
                 }
                 let c0 = base + i;
                 let m = corner.map(|o| mag[c0 + o]);
-                let mut f = [0.0f32; 3];
-                let mut count = 0.0;
-                for a in 0..8usize {
-                    for (axis, bit) in [1usize, 2, 4].into_iter().enumerate() {
-                        if a & bit != 0 {
-                            continue;
-                        }
-                        let (ma, mb) = (m[a], m[a | bit]);
-                        if (ma >= iso) == (mb >= iso) {
-                            continue;
-                        }
-                        let t = (iso - ma) / (mb - ma);
-                        for (x, b) in f.iter_mut().zip([1usize, 2, 4]) {
-                            *x += f32::from(u8::from(a & b != 0));
-                        }
-                        f[axis] += t;
-                        count += 1.0;
-                    }
-                }
-                let f = f.map(|x| x / count);
-                let mut z = [0.0f32; 2];
-                for (a, o) in corner.iter().enumerate() {
-                    let w = [1usize, 2, 4]
-                        .iter()
-                        .zip(f)
-                        .map(|(b, x)| if a & b != 0 { x } else { 1.0 - x })
-                        .product::<f32>();
-                    z[0] += w * val[c0 + o][0];
-                    z[1] += w * val[c0 + o][1];
-                }
-                let id = s.pos.len() as u32;
-                ids[1][i + sy * j] = id;
+                let f = middle(&m, iso);
+                ids[1][i + sy * j] = s.pos.len() as u32;
                 let o = vol.point(i, j, k);
                 s.pos.push([0, 1, 2].map(|a| o[a] + f[a] * vol.h[a]));
-                s.phase.push(z[1].atan2(z[0]) / std::f32::consts::TAU);
+                s.phase.push(phase_in(&corner.map(|o| val[c0 + o]), f));
                 // edges leaving the low corner
                 let here = [i, j, k];
                 let inside = m[0] >= iso;
@@ -435,9 +401,6 @@ fn nets(vol: &Vol, val: &[C], mag: &[f32], iso: f32) -> Surface {
                         ids[1 - (k - q[2])][q[0] + sy * q[1]]
                     };
                     let q = [cell(0, 0), cell(1, 0), cell(1, 1), cell(0, 1)];
-                    if q.contains(&u32::MAX) {
-                        continue;
-                    }
                     // outward: from inside to outside
                     s.quads
                         .push(if inside { q } else { [q[0], q[3], q[2], q[1]] });
@@ -445,54 +408,45 @@ fn nets(vol: &Vol, val: &[C], mag: &[f32], iso: f32) -> Surface {
             }
         }
     }
-    normals(&mut s);
+    s.normal = normals(&s);
     s
 }
 
-fn normals(s: &mut Surface) {
-    s.normal = vec![[0.0; 3]; s.pos.len()];
-    let v = |p: P| V3 {
-        x: p[0],
-        y: p[1],
-        z: p[2],
-    };
+fn normals(s: &Surface) -> Vec<V3> {
+    let mut sum = vec![V3::ZERO; s.pos.len()];
     for q in &s.quads {
-        let p = q.map(|i| v(s.pos[i as usize]));
+        let p = q.map(|i| s.pos[i as usize]).map(|p| v3(p[0], p[1], p[2]));
         let n = (p[2] - p[0]).cross(p[3] - p[1]);
         for i in q {
-            let m = &mut s.normal[*i as usize];
-            *m = [m[0] + n.x, m[1] + n.y, m[2] + n.z];
+            sum[*i as usize] += n;
         }
     }
-    for n in &mut s.normal {
-        let u = v(*n).norm();
-        *n = [u.x, u.y, u.z];
-    }
+    sum.into_iter().map(V3::norm).collect()
 }
 
 /// One drawn level.
-pub struct Shell {
+pub(super) struct Shell {
     /// dB below the peak, negative.
     pub db: f32,
-    pub color: Color32,
+    color: Color32,
     pub surface: Surface,
 }
 
 #[derive(Default)]
-pub struct Iso {
+pub(super) struct Iso {
     pub data: Adaptive<Vol>,
     pub shells: Vec<Shell>,
     /// Strongest point near the target.
     pub peak_at: P,
     pub peak: f32,
-    /// Fade-in heights above the array.
-    rise: [f32; 2],
+    /// Surfaces fade in above this height.
+    low: f32,
     /// Counts new surfaces.
     pub version: u64,
 }
 
 /// Looks of the surfaces.
-pub struct Skin<'a> {
+pub(super) struct Skin<'a> {
     pub opacity: f32,
     /// Cyclic colours when colouring by phase.
     pub cycle: Option<&'a [Color32]>,
@@ -515,21 +469,21 @@ impl Iso {
         let (lo, hi) = (vol.lo, vol.hi());
         let near = target.map(|t| t.map(|x| x as f32));
         let inside = |t: &P| (0..3).all(|a| t[a] >= lo[a] && t[a] <= hi[a]);
-        let start = match near.filter(|t| !null && inside(t)) {
-            Some(t) => t,
-            None => {
-                let mut best = (0usize, -1.0f32);
-                for (i, (v, p)) in field.val.iter().zip(&field.pts).enumerate() {
-                    let m = v[0] * v[0] + v[1] * v[1];
-                    // stay around the target
-                    let ok = near.is_none_or(|t| (p[2] - t[2]).abs() < 0.5 * t[2]);
-                    if m > best.1 && ok {
-                        best = (i, m);
+        let start = near.filter(|t| !null && inside(t)).unwrap_or_else(|| {
+            // stay around the target
+            let ok = |p: &P| near.is_none_or(|t| (p[2] - t[2]).abs() < 0.5 * t[2]);
+            let samples = field.val.iter().zip(&field.pts);
+            samples
+                .filter(|(_, p)| ok(p))
+                .reduce(|best, s| {
+                    if power(*s.0) > power(*best.0) {
+                        s
+                    } else {
+                        best
                     }
-                }
-                field.pts[best.0]
-            }
-        };
+                })
+                .map_or(field.pts[0], |(_, p)| *p)
+        });
         let (p, m) = k.climb(start, vol.h, &lo, &hi);
         self.peak_at = p;
         self.peak = m.sqrt().max(1e-30);
@@ -550,7 +504,7 @@ impl Iso {
         };
         let iso = |db: f32| self.peak * 10f32.powf(db / 20.0);
         let floor = (0.6 * iso(low)).powi(2);
-        self.rise = [vol.lo[2], 0.8 * vol.lo[2]];
+        self.low = vol.lo[2];
         let (lo, hi) = (vol.lo, vol.hi());
         let Some((mut vol, mut val)) = crop(vol, &field.val, floor) else {
             return;
@@ -567,23 +521,15 @@ impl Iso {
         let mut crossed = 1.6 * crossings(&vol, &val, iso(low)) as f32;
         while 2 * vol.len() <= nodes && crossed * levels.len() as f32 <= patches {
             crossed *= 1.6;
-            let axis = (0..3).filter(|a| vol.n[*a] >= 3).max_by(|a, b| {
-                // the beam is long: relax z
-                let w = |a: usize| vol.h[a] * if a == 2 { 0.45 } else { 1.0 };
-                w(*a).total_cmp(&w(*b))
-            });
-            let Some(axis) = axis else {
-                break;
-            };
+            // the beam is long: relax z
+            let coarse = |a: usize| vol.h[a] * if a == 2 { 0.45 } else { 1.0 };
+            let axis = (1..3).fold(0, |m, a| if coarse(a) >= coarse(m) { a } else { m });
             val = double(&mut vol, &val, axis);
         }
         if section {
             (vol, val) = pad(&vol, &val);
         }
-        let mag: Vec<f32> = val
-            .iter()
-            .map(|v| (v[0] * v[0] + v[1] * v[1]).sqrt())
-            .collect();
+        let mag: Vec<f32> = val.iter().map(|v| power(*v).sqrt()).collect();
         self.shells = levels
             .iter()
             .map(|(db, color)| {
@@ -607,15 +553,16 @@ impl Iso {
         self.shells.iter().map(|s| s.surface.quads.len()).sum()
     }
 
+    /// Share visible at this height: near-field clutter fades out.
+    fn visible(&self, z: f32) -> f32 {
+        ((z - self.low) / (0.8 * self.low).max(1e-9)).clamp(0.0, 1.0)
+    }
+
     pub fn draw(&self, stage: &mut Stage, b: &Bounds, skin: &Skin) {
-        let cam = *stage.camera();
-        let eye = cam.eye();
+        let eye = stage.camera().eye();
         let look = &skin.pal.look;
         let dark = skin.pal.dark;
-        let light = Light::with_lamp(&cam, &look.sun, LAMP);
-        let mut verts: Vec<Vert> = Vec::new();
-        // how much each vertex faces us
-        let mut face: Vec<f32> = Vec::new();
+        let light = Light::with_lamp(stage.camera(), &look.sun, LAMP);
         for s in &self.shells {
             let f = &s.surface;
             // inner levels are denser
@@ -628,41 +575,25 @@ impl Iso {
                 base * (1.0 - look.glass)
             };
             let edge = 0.55 + 0.4 * look.glass.max(0.0);
-            verts.clear();
-            face.clear();
-            verts.extend(
-                f.pos
-                    .iter()
-                    .zip(&f.normal)
-                    .zip(&f.phase)
-                    .map(|((p, n), t)| {
-                        // near-field clutter fades out
-                        let up = ((p[2] - self.rise[0]) / self.rise[1].max(1e-9)).clamp(0.0, 1.0);
-                        let p = b.world(p.map(|x| x as f64));
-                        let n = V3 {
-                            x: n[0],
-                            y: n[1],
-                            z: n[2],
-                        };
-                        let v = (eye - p).norm();
-                        let facing = n.dot(v);
-                        face.push(facing);
-                        // light both sides
-                        let n = if facing < 0.0 { -n } else { n };
-                        let hue = match skin.cycle {
-                            Some(c) => {
-                                c[((t.rem_euclid(1.0) * c.len() as f32) as usize).min(c.len() - 1)]
-                            }
-                            None => s.color,
-                        };
-                        let [direct, sky] = light.level(n, 0.45, 0.6);
-                        let k = light.tint().map(|t| direct * t + sky);
-                        let shine = 0.5 * light.shine(n, 24) + light.rim(n);
-                        let rim = (1.0 - facing.abs()).powi(3);
-                        let a = (base + (1.0 - base) * edge * rim * skin.opacity).min(1.0) * up;
-                        (p, shaded(hue, k, a, shine * a.max(0.25 * up), dark))
-                    }),
-            );
+            // how much each vertex faces us
+            let mut face = Vec::with_capacity(f.pos.len());
+            let one = |((p, n), turns): ((&P, &V3), &f32)| {
+                let up = self.visible(p[2]);
+                let p = b.place(*p);
+                let facing = n.dot((eye - p).norm());
+                face.push(facing);
+                // light both sides
+                let n = if facing < 0.0 { -*n } else { *n };
+                let color = skin.cycle.map_or(s.color, |c| hue(c, f64::from(*turns)));
+                let [direct, sky] = light.level(n, 0.45, 0.6);
+                let k = light.tint().map(|t| direct * t + sky);
+                let shine = 0.5 * light.shine(n, 24) + light.rim(n);
+                let rim = (1.0 - facing.abs()).powi(3);
+                let a = (base + (1.0 - base) * edge * rim * skin.opacity).min(1.0) * up;
+                (p, shaded(color, k, a, shine * a.max(0.25 * up), dark))
+            };
+            let points = f.pos.iter().zip(&f.normal).zip(&f.phase);
+            let verts: Vec<Vert> = points.map(one).collect();
             stage.mesh(&verts, &f.quads);
             self.ink(stage, b, skin, s, &face);
         }
@@ -675,15 +606,14 @@ impl Iso {
             return;
         }
         let f = &s.surface;
-        let at = |i: u32| b.world(f.pos[i as usize].map(|x| x as f64));
-        let up = |z: f32| ((z - self.rise[0]) / self.rise[1].max(1e-9)).clamp(0.0, 1.0);
+        let at = |i: u32| b.place(f.pos[i as usize]);
         let step = skin.ring.max(1e-6) as f32;
         let ring = Palette::fade(skin.pal.tint(s.color), 0.7);
         stage.bias(0.004 * b.ball().1);
         for q in &f.quads {
             let p = q.map(at);
             let z = q.map(|i| f.pos[i as usize][2]);
-            let on = up(0.25 * z.iter().sum::<f32>());
+            let on = self.visible(0.25 * z.iter().sum::<f32>());
             if on <= 0.02 {
                 continue;
             }
@@ -709,7 +639,7 @@ impl Iso {
         if look.edges > 0.0 {
             let ink = Palette::fade(skin.pal.ink, 0.75);
             for e in &f.rim {
-                let on = up(f.pos[e[0] as usize][2]);
+                let on = self.visible(f.pos[e[0] as usize][2]);
                 if on > 0.02 {
                     stage.line(at(e[0]), at(e[1]), look.edges, Palette::fade(ink, on));
                 }
@@ -729,10 +659,7 @@ impl Iso {
             let f = &s.surface;
             let cover = 10f32.powf(0.5 * s.db / 20.0);
             for q in &f.quads {
-                shadow.face(
-                    &q.map(|i| b.world(f.pos[i as usize].map(|x| x as f64))),
-                    cover,
-                );
+                shadow.face(&q.map(|i| b.place(f.pos[i as usize])), cover);
             }
         }
     }
@@ -756,7 +683,7 @@ fn shaded(c: Color32, k: [f32; 3], a: f32, shine: f32, dark: bool) -> Color32 {
 mod tests {
     use super::*;
 
-    /// Ball of radius `r` as a volume.
+    /// exp(−2r²) in a box of ±1.
     fn ball(n: usize) -> (Vol, Vec<C>) {
         let h = 2.0 / (n - 1) as f32;
         let vol = Vol {
@@ -764,16 +691,8 @@ mod tests {
             h: [h; 3],
             n: [n; 3],
         };
-        let mut val = Vec::new();
-        for k in 0..n {
-            for j in 0..n {
-                for i in 0..n {
-                    let p = vol.point(i, j, k);
-                    let r2 = p.iter().map(|x| x * x).sum::<f32>();
-                    val.push([(-2.0 * r2).exp(), 0.0]);
-                }
-            }
-        }
+        let field = |p: P| [(-2.0 * p.iter().map(|x| x * x).sum::<f32>()).exp(), 0.0];
+        let val = vol.points().map(field).collect();
         (vol, val)
     }
 
@@ -794,7 +713,7 @@ mod tests {
         for (p, n) in s.pos.iter().zip(&s.normal) {
             let r = p.iter().map(|x| x * x).sum::<f32>().sqrt();
             assert!((r - 0.6).abs() < 0.01, "{r}");
-            let out = (0..3).map(|a| p[a] * n[a]).sum::<f32>() / r;
+            let out = v3(p[0], p[1], p[2]).dot(*n) / r;
             assert!(out > 0.97, "normals point outward: {out}");
         }
         // closed surface: V − F = 2

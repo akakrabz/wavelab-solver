@@ -15,7 +15,7 @@
 //! });
 //! tiles.update(ui.ctx(), tiles.in_space(ui, scene.camera()), Scale::Linear { top: 1.0 });
 //! tiles.paint(ui.ctx(), &Tone::Wave { lut, top: 1.0, phase });
-//! tiles.draw(scene, 18);
+//! tiles.draw_part(scene, 18, [0.0, 0.0, 1.0, 1.0]);
 //! # }
 //! ```
 
@@ -23,19 +23,19 @@ mod canvas;
 mod cheb;
 mod work;
 
-use egui::{pos2, Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke};
+use egui::Color32;
 use num_complex::Complex64 as C64;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::scene3d::{Camera, Scene, V3};
-use crate::Palette;
+use crate::{fmt, Palette};
 use canvas::Canvas;
 pub use canvas::Tone;
-use cheb::{value, N, P, PP};
-use work::{along, facing, slot, Carrier, Cover, Key, Shared, Sheet, Tree};
-pub use work::{Counts, Eval, Field, Inside, Patch, Scale, View};
+use cheb::{cheb, value, P};
+use work::{along, facing, slot, Carrier, Cover, Inside, Key, Shared, Sheet, Tree, Work};
+pub use work::{Counts, Field, Patch, Scale, View};
 
 /// An old picture is faded after this time.
 const PATIENCE: Duration = Duration::from_millis(150);
@@ -54,8 +54,6 @@ pub struct Tiles {
     next: Option<(Patch, Field)>,
     show: Option<Shown>,
     canvas: Canvas,
-    /// 1: errors up to one of 256 colour steps; 2: half of that.
-    pub fine: f32,
 }
 
 /// The tree on show.
@@ -95,7 +93,6 @@ impl Tiles {
             next: None,
             show: None,
             canvas: Canvas::default(),
-            fine: 1.0,
         }
     }
 
@@ -114,7 +111,7 @@ impl Tiles {
         }
         self.asked = Some((key, patch));
         let field = field();
-        let mut w = self.shared.lock();
+        let w = self.shared.lock();
         // someone drags: let every second request give a first picture
         let hurry = w.busy() && w.waiting > 0 && self.dropped > 0;
         if hurry {
@@ -122,16 +119,15 @@ impl Tiles {
             return;
         }
         self.dropped = usize::from(w.waiting > 0);
-        self.next = None;
-        self.since.get_or_insert_with(Instant::now);
-        let threads = field.threads.max(1);
-        w.start(Some(ctx), patch, field);
         drop(w);
-        self.employ(threads);
-        self.shared.wake();
+        self.next = None;
+        self.start(ctx, patch, field);
     }
 
-    fn employ(&mut self, threads: usize) {
+    fn start(&mut self, ctx: &egui::Context, patch: Patch, field: Field) {
+        self.since.get_or_insert_with(Instant::now);
+        let threads = field.threads.max(1);
+        self.shared.lock().start(ctx, patch, field);
         while self.threads < threads {
             let (shared, me) = (self.shared.clone(), self.threads);
             let named = std::thread::Builder::new().name(format!("tiles {me}"));
@@ -140,6 +136,7 @@ impl Tiles {
             }
             self.threads += 1;
         }
+        self.shared.wake();
     }
 
     /// Forget the field and the picture; work stops.
@@ -152,19 +149,9 @@ impl Tiles {
 
     /// View for [`Tiles::update`] in a 3-D scene.
     pub fn in_space(&self, ui: &egui::Ui, cam: &Camera) -> View {
-        View::Space {
+        View {
             lens: cam.lens(),
             clip: cam.viewport().intersect(ui.clip_rect()),
-            dense: density(ui),
-        }
-    }
-
-    /// View for a flat plot: screen points of the patch's corners (0, 0) and (1, 1).
-    pub fn in_plane(&self, ui: &egui::Ui, zero: Pos2, one: Pos2, clip: Rect) -> View {
-        View::Flat {
-            zero,
-            one,
-            clip,
             dense: density(ui),
         }
     }
@@ -172,58 +159,26 @@ impl Tiles {
     /// Take what the threads have finished; tell them what is seen now.
     pub fn update(&mut self, ctx: &egui::Context, view: View, scale: Scale) {
         let mut w = self.shared.lock();
-        w.look(view, scale, self.fine);
-        let mut news = std::mem::take(&mut w.news);
-        let fresh = self.show.as_ref().is_none_or(|s| s.epoch != w.epoch) && w.ready();
-        let mut changed = Vec::new();
-        if fresh {
-            if let (Some(patch), Some(field)) = (w.patch(), w.field()) {
-                self.show = Some(Shown {
-                    epoch: w.epoch,
-                    patch: *patch,
-                    inside: field.inside.clone(),
-                    carrier: field.carrier(),
-                    tree: w.tree.clone(),
-                    joined: HashMap::new(),
-                    limit: scale,
-                });
-                self.canvas.stale();
-                self.since = None;
-                self.dropped = 0;
-            }
-            news.clear();
-        } else if let Some(s) = self.show.as_mut().filter(|s| s.epoch == w.epoch) {
-            for parent in &news {
-                for k in parent.children() {
-                    if let Some(t) = w.tree.tiles.get(&k) {
-                        s.tree.tiles.insert(k, t.clone());
-                    }
-                }
-                s.tree.split.insert(*parent);
-                s.joined.remove(parent);
-            }
-        } else {
-            // not on show yet: keep nothing for later
-            news.clear();
+        w.look(view, scale);
+        let news = std::mem::take(&mut w.news);
+        let (mut changed, mut next) = (Vec::new(), None);
+        if let Some(s) = self.show.as_mut().filter(|s| s.epoch == w.epoch) {
+            changed = s.grow(&news, &w.tree);
+        } else if let Some(new) = Shown::of(&w, scale) {
+            changed.extend(new.tree.leaves());
+            self.show = Some(new);
+            self.canvas.stale();
+            (self.since, self.dropped) = (None, 0);
+            next = self.next.take();
         }
         let busy = w.busy();
-        if fresh && self.next.is_some() {
-            if let Some((patch, field)) = self.next.take() {
-                let threads = field.threads.max(1);
-                w.start(Some(ctx), patch, field);
-                self.since = Some(Instant::now());
-                drop(w);
-                self.employ(threads);
-                self.shared.wake();
-            }
-        } else {
-            drop(w);
-            if busy {
-                // the view may have put new tiles on the list
-                self.shared.wake();
-            }
+        drop(w);
+        if let Some((patch, field)) = next {
+            self.start(ctx, patch, field);
         }
         if busy {
+            // the view may have put new tiles on the list
+            self.shared.wake();
             ctx.request_repaint_after(Duration::from_millis(8));
         }
         let Some(s) = &mut self.show else {
@@ -231,13 +186,6 @@ impl Tiles {
         };
         s.limit = scale;
         let whole = self.canvas.fit(&view, &s.patch, most_side(ctx));
-        if fresh {
-            changed.extend(s.tree.leaves());
-        }
-        for p in news {
-            changed.extend(p.children());
-            s.tree.finer_around(p, &mut changed);
-        }
         let mut dirty = s.join(changed);
         if whole {
             dirty = s.tree.leaves().collect();
@@ -269,25 +217,10 @@ impl Tiles {
         }
     }
 
-    /// The picture is of an earlier field or place, and for longer than one would miss.
-    pub fn is_old(&self) -> bool {
-        self.show.is_some() && self.since.is_some_and(|t| t.elapsed() > PATIENCE)
-    }
-
-    fn tint(&self) -> Color32 {
-        if self.is_old() {
-            Color32::from_white_alpha(120)
-        } else {
-            Color32::WHITE
-        }
-    }
-
-    /// Put it into a scene; `cells` a side bend it in perspective.
-    pub fn draw(&self, scene: &mut Scene, cells: usize) {
-        self.draw_part(scene, cells, [0.0, 0.0, 1.0, 1.0]);
-    }
-
-    /// Only the part u0, v0, u1, v1: planes that cross are cut along the lines where they meet.
+    /// Put the part u0, v0, u1, v1 into a scene; `cells` a side bend it in perspective.
+    ///
+    /// Planes that cross are cut along the lines where they meet. A picture of an earlier field or
+    /// place is faded once one would miss the new one.
     pub fn draw_part(&self, scene: &mut Scene, cells: usize, part: [f64; 4]) {
         let (Some(s), Some(tex)) = (&self.show, self.canvas.texture()) else {
             return;
@@ -302,36 +235,9 @@ impl Tiles {
             corner(r[2], r[3]),
             corner(r[0], r[3]),
         ];
-        scene.textured_part(tex, p, uv, self.tint(), cells);
-    }
-
-    /// Put it into a flat plot, at the place given to [`Tiles::in_plane`].
-    pub fn draw_flat(&self, painter: &Painter, zero: Pos2, one: Pos2) {
-        let Some(tex) = self.canvas.texture() else {
-            return;
-        };
-        let Some((r, uv)) = self.canvas.part([0.0, 0.0, 1.0, 1.0]) else {
-            return;
-        };
-        let d = one - zero;
-        let x = |u: f64| zero.x + u as f32 * d.x;
-        let y = |v: f64| zero.y + v as f32 * d.y;
-        let mut m = Mesh::with_texture(tex);
-        let corners = [
-            (r[0], r[1], uv.min.x, uv.min.y),
-            (r[2], r[1], uv.max.x, uv.min.y),
-            (r[2], r[3], uv.max.x, uv.max.y),
-            (r[0], r[3], uv.min.x, uv.max.y),
-        ];
-        for (u, v, s, t) in corners {
-            m.vertices.push(egui::epaint::Vertex {
-                pos: pos2(x(u), y(v)),
-                uv: pos2(s, t),
-                color: self.tint(),
-            });
-        }
-        m.indices = vec![0, 1, 2, 0, 2, 3];
-        painter.add(Shape::mesh(m));
+        let old = self.since.is_some_and(|t| t.elapsed() > PATIENCE);
+        let tint = Color32::from_white_alpha(if old { 120 } else { 255 });
+        scene.textured_part(tex, p, uv, tint, cells);
     }
 
     /// The texture, for drawing it some other way; see [`Tiles::texture_place`].
@@ -355,23 +261,8 @@ impl Tiles {
         let Some(s) = &self.show else {
             return;
         };
-        let line = |scene: &mut Scene, a: (f64, f64), b: (f64, f64)| {
-            let at = |(u, v)| V3::from_f64(s.patch.at(u, v));
-            scene.line(at(a), at(b), 1.0, color);
-        };
-        s.edges(|a, b| line(scene, a, b));
-    }
-
-    /// The same in a flat plot.
-    pub fn borders_flat(&self, painter: &Painter, zero: Pos2, one: Pos2, color: Color32) {
-        let Some(s) = &self.show else {
-            return;
-        };
-        let d = one - zero;
-        let at = |(u, v): (f64, f64)| zero + egui::vec2(u as f32 * d.x, v as f32 * d.y);
-        s.edges(|a, b| {
-            painter.line_segment([at(a), at(b)], Stroke::new(1.0, color));
-        });
+        let at = |(u, v)| V3::from_f64(s.patch.at(u, v));
+        s.edges(|a, b| scene.line(at(a), at(b), 1.0, color));
     }
 
     /// The field at u, v from the tiles on show; none inside bodies or without a picture.
@@ -379,33 +270,14 @@ impl Tiles {
         self.show.as_ref()?.probe(u, v)
     }
 
-    /// |p| that `share` of the area stays below, for choosing a colour scale.
-    pub fn level(&self, share: f64) -> Option<f64> {
-        self.show.as_ref()?.level(share)
-    }
-
     pub fn counts(&self) -> Counts {
         let w = self.shared.lock();
-        let (mut tiles, mut finest) = (0, 0);
-        if let Some(s) = &self.show {
-            for k in s.tree.leaves() {
-                tiles += 1;
-                finest = finest.max(k.level as usize);
-            }
-        }
         Counts {
             points: w.points,
-            calls: w.calls,
-            tiles,
-            finest,
+            tiles: self.show.as_ref().map_or(0, |s| s.tree.leaves().count()),
             busy: w.busy(),
             old: self.show.is_some() && self.since.is_some(),
         }
-    }
-
-    /// A call of the field broke down or gave too few values; those points stay clear.
-    pub fn failed(&self) -> bool {
-        self.shared.lock().failed
     }
 
     /// One line for the person, such as "3,120 points in 84 tiles".
@@ -414,8 +286,8 @@ impl Tiles {
         let end = if c.busy { ", still refining" } else { "" };
         format!(
             "{} points in {} tiles{end}",
-            thousands(c.points),
-            thousands(c.tiles)
+            fmt::thousands(c.points),
+            fmt::thousands(c.tiles)
         )
     }
 
@@ -423,18 +295,6 @@ impl Tiles {
     pub fn border_colour(pal: &Palette) -> Color32 {
         Palette::fade(pal.ink, if pal.dark { 0.28 } else { 0.35 })
     }
-}
-
-fn thousands(n: usize) -> String {
-    let s = n.to_string();
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
 }
 
 /// Picture elements per point: those of the screen, or of the picture being made.
@@ -449,6 +309,39 @@ fn most_side(ctx: &egui::Context) -> usize {
 }
 
 impl Shown {
+    /// The first picture, once all of its tiles are there.
+    fn of(w: &Work, limit: Scale) -> Option<Self> {
+        let (field, patch) = w.first_picture()?;
+        Some(Self {
+            epoch: w.epoch,
+            patch: *patch,
+            inside: field.inside.clone(),
+            carrier: field.carrier(),
+            tree: w.tree.clone(),
+            joined: HashMap::new(),
+            limit,
+        })
+    }
+
+    /// Take over the children of the tiles `news`; the tiles whose edges may be new.
+    fn grow(&mut self, news: &[Key], from: &Tree) -> Vec<Key> {
+        for parent in news {
+            for k in parent.children() {
+                if let Some(t) = from.tiles.get(&k) {
+                    self.tree.tiles.insert(k, t.clone());
+                }
+            }
+            self.tree.split.insert(*parent);
+            self.joined.remove(parent);
+        }
+        let mut changed = Vec::new();
+        for parent in news {
+            changed.extend(parent.children());
+            self.tree.finer_around(*parent, &mut changed);
+        }
+        changed
+    }
+
     /// Values of a tile, its edges taken from larger neighbours.
     ///
     /// A polynomial of degree 8 on half an edge is the same polynomial: the fit is exact.
@@ -520,7 +413,9 @@ impl Shown {
         };
         let span = k.span(self.tree.first);
         for (n, sheet) in sheets.iter().enumerate() {
-            canvas.tile(span, &sheet.v, |u, v| n == 0 || tile.side(u, v) == n, n > 0);
+            // the first everywhere, the others over it
+            let on = (n > 0).then_some(|u: f64, v: f64| tile.side(u, v) == n);
+            canvas.tile(span, &sheet.v, on);
         }
         if let Some(c) = &self.carrier {
             canvas.modulate(span, &self.patch, c);
@@ -581,7 +476,7 @@ impl Shown {
         if tile.cover == Cover::Cut && self.inside.is_none() {
             // the nearest sample decides
             let near = |x: f64| {
-                let far = |n: &usize| (cheb::cheb().t[*n] - x).abs();
+                let far = |n: &usize| (cheb().t[*n] - x).abs();
                 (0..P).min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or(0)
             };
             if tile.sheets.first()?.known >> (near(t) * P + near(s)) & 1 == 0 {
@@ -591,33 +486,6 @@ impl Shown {
         let sheet = self.joined.get(&k)?.get(tile.side(s, t))?;
         let turn = self.carrier.map(|c| c.at(self.patch.at(u, v)));
         Some(value(&sheet.v, s, t) * turn.unwrap_or(C64::new(1.0, 0.0)))
-    }
-
-    fn level(&self, share: f64) -> Option<f64> {
-        // samples weighted by the area they stand for
-        let mut all = Vec::new();
-        let ends = |n: usize| {
-            let t = &cheb::cheb().t;
-            t[(n + 1).min(N)] - t[n.saturating_sub(1)]
-        };
-        for k in self.tree.leaves() {
-            let tile = &self.tree.tiles[&k];
-            let area = 0.25f64.powi(k.level as i32);
-            for sheet in &tile.sheets {
-                for i in (0..PP).filter(|i| sheet.known >> i & 1 == 1) {
-                    all.push((sheet.v[i].norm(), area * ends(i % P) * ends(i / P)));
-                }
-            }
-        }
-        all.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-        let goal = share.clamp(0.0, 1.0) * all.iter().map(|a| a.1).sum::<f64>();
-        let mut sum = 0.0;
-        let last = all.last()?.0;
-        let found = all.iter().find(|a| {
-            sum += a.1;
-            sum >= goal
-        });
-        Some(found.map_or(last, |a| a.0))
     }
 }
 

@@ -8,15 +8,14 @@ use egui::color_picker::{color_edit_button_srgba, Alpha};
 use egui::{Grid, RichText, Ui};
 use lab_ui::knobs::DragValue;
 use lab_ui::settings::{Each, Fields, Num, OneOf};
-use lab_ui::widgets::joined;
-use lab_ui::NumberBox;
+use lab_ui::widgets::{joined, table};
+use lab_ui::{fmt, NumberBox};
 use rf_core::{
-    gamma_polar, gamma_to_z, quarter_wave, rotate, single_stub, y_to_gamma, z_to_gamma,
+    gamma_polar, gamma_to_y, gamma_to_z, quarter_wave, rotate, single_stub, y_to_gamma, z_to_gamma,
     QuarterWave, Readout, StubKind, StubSolution, C64,
 };
 
-use crate::fmt;
-use crate::state::{load_of, Overlay, SmithState, Tool, MOST_OHMS};
+use crate::state::{load_of, Overlay, SmithState, MOST_OHMS};
 
 /// Reference impedance, ohms.
 pub(crate) const Z0: RangeInclusive<f64> = 0.1..=10_000.0;
@@ -35,7 +34,7 @@ pub(crate) const STUBS: [(StubKind, &str); 2] =
 
 /// How a typed-in point is given.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum EntryMode {
+enum EntryMode {
     Ohms,
     Normalized,
     Polar,
@@ -43,15 +42,16 @@ pub(crate) enum EntryMode {
     AdmittanceNorm,
 }
 
-impl EntryMode {
-    const ALL: [EntryMode; 5] = [
-        EntryMode::Ohms,
-        EntryMode::Normalized,
-        EntryMode::Polar,
-        EntryMode::AdmittanceMs,
-        EntryMode::AdmittanceNorm,
-    ];
+/// The ways, as settings call them.
+const FORMS: [(EntryMode, &str); 5] = [
+    (EntryMode::Ohms, "impedance-ohm"),
+    (EntryMode::Normalized, "impedance"),
+    (EntryMode::Polar, "gamma"),
+    (EntryMode::AdmittanceMs, "admittance-ms"),
+    (EntryMode::AdmittanceNorm, "admittance"),
+];
 
+impl EntryMode {
     fn label(self) -> &'static str {
         match self {
             EntryMode::Ohms => "Z = R + jX  (Ω)",
@@ -62,22 +62,14 @@ impl EntryMode {
         }
     }
 
-    fn fields(self) -> (&'static str, &'static str) {
+    /// Name, unit and drag speed of the two numbers.
+    fn parts(self) -> [(&'static str, &'static str, f64); 2] {
         match self {
-            EntryMode::Ohms => ("R", "X"),
-            EntryMode::Normalized => ("r", "x"),
-            EntryMode::Polar => ("|Γ|", "θ°"),
-            EntryMode::AdmittanceMs => ("G", "B"),
-            EntryMode::AdmittanceNorm => ("g", "b"),
-        }
-    }
-
-    fn units(self) -> [&'static str; 2] {
-        match self {
-            EntryMode::Ohms => ["Ω"; 2],
-            EntryMode::Polar => ["", "°"],
-            EntryMode::AdmittanceMs => ["mS"; 2],
-            EntryMode::Normalized | EntryMode::AdmittanceNorm => [""; 2],
+            EntryMode::Ohms => [("R", "Ω", 0.5), ("X", "Ω", 0.5)],
+            EntryMode::Normalized => [("r", "", 0.01), ("x", "", 0.01)],
+            EntryMode::Polar => [("|Γ|", "", 0.01), ("θ°", "°", 1.0)],
+            EntryMode::AdmittanceMs => [("G", "mS", 0.5), ("B", "mS", 0.5)],
+            EntryMode::AdmittanceNorm => [("g", "", 0.01), ("b", "", 0.01)],
         }
     }
 }
@@ -109,13 +101,6 @@ impl Default for Entry {
 impl Entry {
     /// List every setting; returns them as read.
     pub fn settings(&self, s: &mut Fields) -> Self {
-        const FORMS: [(EntryMode, &str); 5] = [
-            (EntryMode::Ohms, "impedance-ohm"),
-            (EntryMode::Normalized, "impedance"),
-            (EntryMode::Polar, "gamma"),
-            (EntryMode::AdmittanceMs, "admittance-ms"),
-            (EntryMode::AdmittanceNorm, "admittance"),
-        ];
         let [a, b] = s.get("point", [self.a, self.b], Each(Num(ENTRY, "")));
         Self {
             mode: s.get("point_as", self.mode, OneOf(&FORMS)),
@@ -130,9 +115,7 @@ impl Entry {
             stub: s.get("stub", self.stub, OneOf(&STUBS)),
         }
     }
-}
 
-impl Entry {
     /// The load in ohms, if that is how the point is given.
     fn load(&self) -> Option<C64> {
         let v = C64::new(self.a, self.b);
@@ -144,9 +127,6 @@ impl Entry {
     }
 
     fn gamma(&self, z0: f64) -> C64 {
-        if let Some(z) = self.load() {
-            return z_to_gamma(z / z0);
-        }
         let v = C64::new(self.a, self.b);
         match self.mode {
             EntryMode::Ohms => z_to_gamma(v / z0),
@@ -156,22 +136,6 @@ impl Entry {
             EntryMode::AdmittanceNorm => y_to_gamma(v),
         }
     }
-}
-
-/// Number box that shows its value in `unit`.
-fn number<'a>(v: &'a mut f64, range: RangeInclusive<f64>, unit: &'static str) -> DragValue<'a> {
-    DragValue::new(v).unit(unit, range)
-}
-
-/// Tool selector with a hint line.
-pub fn tools(ui: &mut Ui, st: &mut SmithState) {
-    ui.horizontal_wrapped(|ui| {
-        for t in Tool::ALL {
-            ui.selectable_value(&mut st.tool, t, t.label())
-                .on_hover_text(t.hint());
-        }
-    });
-    ui.label(RichText::new(st.tool.hint()).weak().small());
 }
 
 /// Grid, rim and helper toggles.
@@ -205,12 +169,12 @@ pub fn display(ui: &mut Ui, st: &mut SmithState) {
 /// Reference impedance, frequency, velocity factor.
 pub fn line_setup(ui: &mut Ui, st: &mut SmithState) {
     Grid::new("smith_line").num_columns(2).show(ui, |ui| {
-        ui.label("Z0");
+        ui.label("Z₀");
         let mut z0 = st.z0;
         let tip = "Points given in ohms or mS stay that load and move on the chart. \
                    All others stay where they are.";
-        let field = number(&mut z0, Z0, "Ω").speed(0.5).suffix(" Ω");
-        if ui.add(field).on_hover_text(tip).changed() {
+        let field = DragValue::new(&mut z0).unit("Ω", Z0).speed(0.5);
+        if ui.add(field.suffix(" Ω")).on_hover_text(tip).changed() {
             st.set_z0(z0);
         }
         ui.end_row();
@@ -221,13 +185,14 @@ pub fn line_setup(ui: &mut Ui, st: &mut SmithState) {
             let mut mhz = st.medium.freq_hz / 1e6;
             ui.label("Frequency");
             let range = FREQUENCY.start() / 1e6..=FREQUENCY.end() / 1e6;
-            let field = number(&mut mhz, range, "MHz").speed(1.0);
+            let field = DragValue::new(&mut mhz).unit("MHz", range).speed(1.0);
             if ui.add(field.suffix(" MHz")).changed() {
                 st.medium.freq_hz = mhz * 1e6;
             }
             ui.end_row();
             ui.label("Velocity factor");
-            ui.add(number(&mut st.medium.velocity_factor, VELOCITY, "").speed(0.005));
+            let field = DragValue::new(&mut st.medium.velocity_factor);
+            ui.add(field.unit("", VELOCITY).speed(0.005));
             ui.end_row();
             ui.label("λ on the line");
             ui.label(fmt::metres(st.medium.wavelength()));
@@ -241,38 +206,27 @@ pub fn add_point(ui: &mut Ui, st: &mut SmithState) {
     egui::ComboBox::from_id_salt("smith_entry_mode")
         .selected_text(st.entry.mode.label())
         .show_ui(ui, |ui| {
-            for m in EntryMode::ALL {
+            for (m, _) in FORMS {
                 ui.selectable_value(&mut st.entry.mode, m, m.label());
             }
         });
-    let (la, lb) = st.entry.mode.fields();
-    let speed = if matches!(st.entry.mode, EntryMode::Ohms | EntryMode::AdmittanceMs) {
-        0.5
-    } else {
-        0.01
-    };
+    let parts = st.entry.mode.parts();
     ui.horizontal(|ui| {
-        ui.label(la);
-        let [ua, ub] = st.entry.mode.units();
-        ui.add(DragValue::new(&mut st.entry.a).speed(speed).unit(ua, ENTRY));
-        ui.label(lb);
-        let speed_b = if st.entry.mode == EntryMode::Polar {
-            1.0
-        } else {
-            speed
-        };
-        ui.add(
-            DragValue::new(&mut st.entry.b)
-                .speed(speed_b)
-                .unit(ub, ENTRY),
-        );
-    });
+        for (v, (name, unit, speed)) in [&mut st.entry.a, &mut st.entry.b].into_iter().zip(parts) {
+            ui.label(name);
+            ui.add(DragValue::new(v).speed(speed).unit(unit, ENTRY));
+        }
+    })
+    .response
+    .on_hover_text("Where the new point goes");
     let g = st.entry.gamma(st.z0);
     let ok = g.re.is_finite() && g.im.is_finite() && g.norm() <= 1.0 + 1e-9;
     ui.horizontal(|ui| {
         if ui.add_enabled(ok, egui::Button::new("Add point")).clicked() {
             let i = st.add_marker(g, "entered");
-            st.markers[i].load = st.entry.load();
+            if let Some(z) = st.entry.load() {
+                st.hold(i, z);
+            }
         }
         if ok {
             ui.label(RichText::new(format!("z = {}", fmt::complex(gamma_to_z(g), 3))).weak());
@@ -355,15 +309,17 @@ pub fn edit_selected(ui: &mut Ui, st: &mut SmithState) {
         let (mut r, mut x) = (dust(z.re), dust(z.im));
         ui.horizontal(|ui| {
             ui.label("R");
-            let field = number(&mut r, 0.0..=MOST_OHMS, "Ω");
+            let field = DragValue::new(&mut r).unit("Ω", 0.0..=MOST_OHMS);
             let a = ui.add(field.speed(0.5).suffix(" Ω")).changed();
             ui.label("X");
-            let field = number(&mut x, -MOST_OHMS..=MOST_OHMS, "Ω");
+            let field = DragValue::new(&mut x).unit("Ω", -MOST_OHMS..=MOST_OHMS);
             let b = ui.add(field.speed(0.5).suffix(" Ω")).changed();
             if a || b {
                 st.hold(i, C64::new(r, x));
             }
-        });
+        })
+        .response
+        .on_hover_text("Impedance R + jX of the selected point");
     }
 }
 
@@ -407,20 +363,6 @@ fn readings(st: &SmithState, g: C64) -> Rows {
     ]
 }
 
-/// Every number for one Γ, as a table.
-pub fn readout_grid(ui: &mut Ui, st: &SmithState, id: &str, g: C64) {
-    Grid::new(id)
-        .num_columns(2)
-        .spacing([10.0, 3.0])
-        .show(ui, |ui| {
-            for (name, value) in readings(st, g) {
-                ui.label(RichText::new(name).weak());
-                ui.monospace(value);
-                ui.end_row();
-            }
-        });
-}
-
 /// Readout of the selection, else the cursor.
 pub fn readout(ui: &mut Ui, st: &SmithState) {
     if let Some(m) = st.selected_marker() {
@@ -428,10 +370,10 @@ pub fn readout(ui: &mut Ui, st: &SmithState) {
         if !m.note.is_empty() {
             ui.label(RichText::new(&m.note).weak().small());
         }
-        readout_grid(ui, st, "smith_readout", m.gamma);
+        table(ui, "smith_readout", &readings(st, m.gamma));
     } else if let Some(g) = st.hover.filter(|g| g.norm() <= 1.0) {
         ui.label(RichText::new("Under the cursor").strong());
-        readout_grid(ui, st, "smith_readout", g);
+        table(ui, "smith_readout", &readings(st, g));
     } else {
         ui.label(RichText::new("Select a point or hover over the chart.").weak());
     }
@@ -452,6 +394,7 @@ fn moved_rows(st: &SmithState, g: C64) -> Rows {
     vec![
         ("z", fmt::complex(z, 4)),
         ("Z", format!("{} Ω", fmt::complex(z * st.z0, 4))),
+        ("y", fmt::complex(gamma_to_y(g), 4)),
     ]
 }
 
@@ -464,7 +407,8 @@ pub fn travel(ui: &mut Ui, st: &mut SmithState) {
     ui.horizontal(|ui| {
         ui.label("d");
         ui.add(
-            number(&mut st.entry.travel, TRAVEL_WL, "λ")
+            DragValue::new(&mut st.entry.travel)
+                .unit("λ", TRAVEL_WL)
                 .speed(0.001)
                 .suffix(" λ")
                 .max_decimals(4),
@@ -481,29 +425,12 @@ pub fn travel(ui: &mut Ui, st: &mut SmithState) {
     }
     ui.horizontal(|ui| {
         if ui.button("Show").clicked() {
-            st.overlay = Some(lossless(src.gamma, d));
+            st.overlay = Some(Overlay::lossless(src.gamma, d));
         }
         if ui.button("Add as point").clicked() {
-            let dir = if d >= 0.0 {
-                "toward generator"
-            } else {
-                "toward load"
-            };
-            st.add_marker(
-                g,
-                format!("{} moved {} {dir}", src.name, fmt::lambda(d.abs())),
-            );
-            st.overlay = Some(lossless(src.gamma, d));
+            st.add_moved(&src.name, src.gamma, d);
         }
     });
-}
-
-fn lossless(from: C64, d: f64) -> Overlay {
-    Overlay::Travel {
-        from,
-        d,
-        loss_db: 0.0,
-    }
 }
 
 fn stub_rows(st: &SmithState, sol: &StubSolution) -> Rows {
@@ -518,7 +445,7 @@ fn section_rows(st: &SmithState, q: &QuarterWave) -> Rows {
     let place = if q.at_vmax { "V max" } else { "V min" };
     vec![
         ("d =", format!("{}  ({place})", st.length_text(q.d))),
-        ("section Z0 =", format!("{} Ω", fmt::sig(q.z0t * st.z0, 4))),
+        ("section Z₀ =", format!("{} Ω", fmt::sig(q.z0t * st.z0, 4))),
     ]
 }
 
@@ -554,6 +481,23 @@ pub fn report(st: &SmithState) -> Vec<(String, String)> {
     out
 }
 
+/// The numbers of solution `i` beside its button; true when that is clicked.
+fn solution(ui: &mut Ui, name: &str, i: usize, rows: &[(&str, String)]) -> bool {
+    ui.horizontal(|ui| {
+        let show = ui
+            .button(format!("{name} {}", i + 1))
+            .on_hover_text("Show it on the chart")
+            .clicked();
+        ui.vertical(|ui| {
+            for (name, value) in rows {
+                ui.monospace(format!("{name} {value}"));
+            }
+        });
+        show
+    })
+    .inner
+}
+
 /// Single-stub and quarter-wave matching.
 pub fn matching(ui: &mut Ui, st: &mut SmithState) {
     let Some(load) = st.selected_marker().map(|m| m.gamma) else {
@@ -562,29 +506,23 @@ pub fn matching(ui: &mut Ui, st: &mut SmithState) {
     };
     ui.horizontal(|ui| {
         ui.label("Single stub");
-        ui.selectable_value(&mut st.entry.stub, StubKind::Shunt, "shunt");
-        ui.selectable_value(&mut st.entry.stub, StubKind::Series, "series");
+        for (kind, name) in STUBS {
+            ui.selectable_value(&mut st.entry.stub, kind, name);
+        }
     });
     let sols = single_stub(load, st.entry.stub);
     if sols.is_empty() {
         ui.label(RichText::new("No stub match: the load is matched or lossless.").weak());
     }
     for (i, sol) in sols.iter().enumerate() {
-        ui.horizontal(|ui| {
-            if ui.button(format!("Show {}", i + 1)).clicked() {
-                st.overlay = Some(Overlay::Stub { load, sol: *sol });
-            }
-            ui.vertical(|ui| {
-                for (name, value) in stub_rows(st, sol) {
-                    // the metres need the room
-                    let name = match st.physical_lengths {
-                        true => name.replace(" stub", ""),
-                        false => name.to_owned(),
-                    };
-                    ui.monospace(format!("{name} {value}"));
-                }
-            });
-        });
+        let mut rows = stub_rows(st, sol);
+        if st.physical_lengths {
+            // the metres need the room
+            (rows[1].0, rows[2].0) = ("short", "open ");
+        }
+        if solution(ui, "Stub", i, &rows) {
+            st.overlay = Some(Overlay::Stub { load, sol: *sol });
+        }
     }
     ui.separator();
     ui.label("Quarter-wave transformer");
@@ -593,16 +531,13 @@ pub fn matching(ui: &mut Ui, st: &mut SmithState) {
         ui.label(RichText::new("None needed or possible: the load is matched or lossless.").weak());
     }
     for (i, q) in sols.iter().enumerate() {
-        ui.horizontal(|ui| {
-            if ui.button(format!("Show {}", i + 1)).clicked() {
-                st.overlay = Some(Overlay::QuarterWave { load, sol: *q });
-            }
-            ui.vertical(|ui| {
-                for (name, value) in section_rows(st, q) {
-                    ui.monospace(format!("{name} {value}"));
-                }
-            });
-        });
+        let mut rows = section_rows(st, q);
+        if st.physical_lengths {
+            rows[0].0 = "d";
+        }
+        if solution(ui, "Section", i, &rows) {
+            st.overlay = Some(Overlay::QuarterWave { load, sol: *q });
+        }
     }
 }
 
@@ -632,9 +567,18 @@ mod tests {
         st.set_z0(75.0);
         assert_eq!(row(&st, "To V min").unwrap(), "0.0000 λ");
         assert_eq!(
-            row(&st, "First quarter wave, section Z0").unwrap(),
+            row(&st, "First quarter wave, section Z₀").unwrap(),
             "61.24 Ω"
         );
+    }
+
+    /// λ/8 from 100 + j50 Ω on 50 Ω: z = 1 − j1, so y = 1/z = 0.5 + j0.5.
+    #[test]
+    fn a_move_tells_the_admittance() {
+        let mut st = SmithState::default();
+        st.add_impedance("L", C64::new(100.0, 50.0));
+        let y = row(&st, "0.1250 λ toward generator, y").unwrap();
+        assert_eq!(y, "0.5000 + j0.5000");
     }
 
     #[test]

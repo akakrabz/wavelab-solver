@@ -7,7 +7,7 @@ pub mod client;
 mod complete;
 mod hub;
 mod sockets;
-pub mod table;
+mod table;
 mod text;
 pub mod wire;
 pub mod words;

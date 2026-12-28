@@ -24,9 +24,6 @@ impl Hasher for Mix {
     fn write_u32(&mut self, v: u32) {
         self.0 = (self.0.rotate_left(5) ^ u64::from(v)).wrapping_mul(0x517c_c1b7_2722_0a95);
     }
-    fn write_i32(&mut self, v: i32) {
-        self.write_u32(v as u32);
-    }
     fn write_usize(&mut self, v: usize) {
         self.write_u32(v as u32);
     }
@@ -53,10 +50,9 @@ fn unit(v: V3) -> V3 {
 
 /// Sine of the smallest angle, near enough: 0 flat, 0.87 even.
 fn shape(a: V3, b: V3, c: V3) -> f64 {
-    let e = [norm(sub(b, a)), norm(sub(c, b)), norm(sub(a, c))];
+    let mut e = [norm(sub(b, a)), norm(sub(c, b)), norm(sub(a, c))];
     let twice = norm(spin(a, b, c));
     // sine at the corner opposite to the shortest side
-    let mut e = e;
     e.sort_by(f64::total_cmp);
     twice / (e[1] * e[2]).max(1e-300)
 }
@@ -387,11 +383,7 @@ impl Net {
         for _ in 0..12 {
             let mut todo = self.edges();
             todo.retain(|e| e.0 < self.short);
-            todo.sort_by(|a, b| {
-                (a.0, a.1, a.2)
-                    .partial_cmp(&(b.0, b.1, b.2))
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
+            todo.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
             let mut done = 0;
             for (_, a, b) in todo {
                 if self.of[a as usize].is_empty() || self.of[b as usize].is_empty() {
@@ -901,7 +893,7 @@ fn corners(sharp: &Edges, p: &[V3], h: f64) -> Vec<u8> {
         }
     }
     // the hardest bend of its neighbourhood is the corner
-    bends.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    bends.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let mut fixed: Vec<V3> = Vec::new();
     for (_, v) in bends {
         if fixed.iter().all(|&q| norm(sub(q, at(v))) > 2.5 * h) {

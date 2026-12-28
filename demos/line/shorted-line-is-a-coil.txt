@@ -1,6 +1,7 @@
 # A shorted line climbs like a coil
-# See: Through 5 Ω into a short the current cannot jump to 1 V / 5 Ω = 200 mA, it climbs there in steps of 2T. The stairs follow a coil of L = Z₀·T = 758 nH with L / Rg = 10 T.
-# Try: `set transient_generator_r 10` climbs twice as fast, and only to 100 mA, as L / R says.
+# See: A 1 V step through 5 Ω into a shorted line. Lower right, the current climbs in stairs toward 200 mA (dashed). Upper right, the voltage at the generator falls to zero in the same steps of 2T, where T is the time one way.
+# Why: Ohm's law asks for 1 V / 5 Ω = 200 mA, but a wave carries only V / Z₀, and each round trip adds a little more. From far away the stairs follow the curve of a coil, L = Z₀ · T = 50 Ω · 15.16 ns = 758 nH, with the time constant L / Rg = 152 ns = 10T. To a slow signal a shorted line, or any loop of wire, is a coil. A fast one sees each step.
+# Try: `set transient_generator_r 10` halves the time constant to 5T and the final current to 100 mA. The start is about as steep as before, because the coil is the same.
 new
 theme dark
 tab line

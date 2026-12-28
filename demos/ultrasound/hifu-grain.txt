@@ -1,6 +1,7 @@
 # A hot grain and its six ghosts
-# See: 331 elements at 1 MHz press 5.6 MPa into a grain 3 mm wide and 22 mm long, 8 cm deep in tissue. They stand 2.6 λ apart, so six grating lobes appear round it, only 8 dB weaker.
-# Try: `set ultrasound.array.layout spiral` and `set ultrasound.array.elements 256`: nothing repeats any more, and the ghosts melt into a faint ring.
+# See: 331 elements at 1 MHz press 5.6 MPa into a grain 3 mm wide and 22 mm long, 8 cm deep in tissue. Six smaller spots stand round it in the plane of the focus, only 7 to 8 dB weaker.
+# Why: The elements stand 4 mm or 2.6 λ apart in a regular pattern. So there are six more directions in which all paths differ by whole wavelengths and every element adds up again: grating lobes, 26° off the axis. Each element is loudest straight ahead, and only that keeps them lower. HIFU, high-intensity focused ultrasound, heats and destroys tissue in the grain. The heat goes with the square of the pressure, so a spot 8 dB down still gets a sixth of it, in healthy tissue.
+# Try: `set ultrasound.array.layout spiral` and `set ultrasound.array.elements 256`: nothing repeats any more, and the six spots melt into a ring, more than 13 dB down.
 # Picture: 1200x800 dark 1.5
 new
 theme dark

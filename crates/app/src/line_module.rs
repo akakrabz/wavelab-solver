@@ -1,13 +1,13 @@
 //! Transmission-line tab.
 
-use lab_ui::settings::{self, Fields};
+use lab_ui::settings::{self, Fields, Table};
 use lab_ui::Clock;
 use rf_core::{Medium, C64};
 use tline_viz::{panels, LineState, Mode, PRESETS};
 
 use crate::app::StartOptions;
-use crate::module::{Caption, Module, Request};
-use crate::tab_frame::{central, examples, play, section, TabFrame};
+use crate::module::{Module, Request};
+use crate::tab_frame::{central, play, section, TabFrame};
 
 const TITLE: &str = "Transmission line";
 const NAME: &str = "line";
@@ -28,13 +28,21 @@ const TRANSIENTS: Option<usize> = Some(6);
 pub struct LineModule {
     state: LineState,
     pub(crate) frame: TabFrame,
-    caption: Caption,
+}
+
+impl Default for LineModule {
+    fn default() -> Self {
+        Self {
+            state: LineState::default(),
+            frame: TabFrame::new(NAME),
+        }
+    }
 }
 
 impl LineModule {
     pub fn new(start: &StartOptions) -> Self {
         let mut me = Self::default();
-        me.load(start.preset_for(TITLE).unwrap_or(0));
+        me.open_example(start.preset_for(TITLE).unwrap_or(Self::first()));
         start.apply_clock(me.state.clock_mut());
         if start.view_for(TITLE) == Some("parts") {
             me.state.show.parts = true;
@@ -42,35 +50,10 @@ impl LineModule {
         me
     }
 
-    fn load(&mut self, i: usize) -> bool {
-        let Some(p) = PRESETS.get(i) else {
-            return false;
-        };
-        (p.apply)(&mut self.state);
-        self.frame.about = p.about;
-        true
-    }
-}
-
-impl Default for LineModule {
-    fn default() -> Self {
-        Self {
-            state: LineState::default(),
-            frame: TabFrame::new("line"),
-            caption: Caption::default(),
-        }
-    }
-}
-
-impl LineModule {
     /// List every setting; returns them as read.
-    pub fn settings(&self, s: &mut Fields) -> Self {
-        let list = PRESETS.iter().map(|p| (p.title, p.about));
-        Self {
-            frame: self.frame.settings(s, list),
-            state: self.state.settings(s),
-            caption: Caption::default(),
-        }
+    fn settings(&self, s: &mut Fields) -> (LineState, TabFrame) {
+        let frame = self.frame.settings(s, &self.presets());
+        (self.state.settings(s), frame)
     }
 }
 
@@ -115,31 +98,32 @@ impl Module for LineModule {
         NAME
     }
 
-    fn examples(&self) -> Vec<&'static str> {
-        PRESETS.iter().map(|e| e.title).collect()
+    fn presets(&self) -> Vec<(&'static str, &'static str)> {
+        PRESETS.iter().map(|p| (p.title, p.about)).collect()
     }
 
     fn open_example(&mut self, i: usize) -> bool {
-        self.load(i)
+        let Some(p) = PRESETS.get(i) else {
+            return false;
+        };
+        (p.apply)(&mut self.state);
+        self.frame.about = p.about;
+        true
     }
 
-    fn state(&self) -> Result<toml::Table, String> {
-        Ok(settings::save(NAME, |s| self.settings(s)))
+    fn list(&self, s: &mut Fields) {
+        self.settings(s);
     }
 
-    fn known(&self, state: toml::Table) -> (toml::Table, Vec<String>) {
-        let before = Module::state(self).unwrap_or_default();
-        settings::known(NAME, before, |s| Self::default().settings(s), state)
+    fn list_defaults(&self, s: &mut Fields) {
+        Self::default().settings(s);
     }
 
-    fn take(&mut self, state: toml::Table, by_hand: bool) -> Result<(), String> {
-        let blank = |s: &mut Fields| Self::default().settings(s);
-        *self = settings::load(NAME, self.state()?, blank, state, by_hand)?;
+    fn take(&mut self, state: Table, by_hand: bool) -> Result<(), String> {
+        let blank = Self::default();
+        (self.state, self.frame) =
+            settings::load(NAME, self.state()?, |s| blank.settings(s), state, by_hand)?;
         Ok(())
-    }
-
-    fn rests(&self, setting: &str) -> Option<String> {
-        settings::resting(setting, |s| self.settings(s))
     }
 
     fn clock(&mut self) -> Option<&mut Clock> {
@@ -147,9 +131,8 @@ impl Module for LineModule {
     }
 
     fn caption(&mut self) -> String {
-        let list = PRESETS.iter().map(|p| (p.title, p.about));
-        let now = Module::state(self).unwrap_or_default();
-        self.caption.text::<Self>(now, self.frame.about, list, VIEW)
+        let (now, list) = (self.state().unwrap_or_default(), self.presets());
+        self.frame.caption::<Self>(now, &list, VIEW)
     }
 
     fn report(&mut self) -> Vec<(String, String)> {
@@ -157,24 +140,21 @@ impl Module for LineModule {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, out: &mut Vec<Request>) {
+        let list = self.presets();
         let st = &mut self.state;
-        let pick = self.frame.bar(ui, |frame, ui| {
-            let pick = examples(ui, PRESETS.iter().map(|p| (p.title, p.about)), TRANSIENTS);
+        let pick = self.frame.bar(ui, &list, TRANSIENTS, |frame, ui| {
             panels::mode(ui, st);
             ui.separator();
             play(ui, st.clock_mut());
             mode_tools(ui, st, out);
             ui.separator();
             frame.toggles(ui);
-            pick
         });
         if let Some(i) = pick {
-            self.load(i);
+            self.open_example(i);
         }
         let about = self.caption();
-        let Self {
-            state: st, frame, ..
-        } = self;
+        let Self { state: st, frame } = self;
         let hint = match st.mode {
             Mode::Steady => {
                 "Drag on the plots to move the probe · the generator is on the left, \
@@ -204,7 +184,6 @@ impl Module for LineModule {
             }
             Mode::Transient => section(ui, "Bounces", |ui| panels::transient_readout(ui, st)),
         });
-        let page = egui::Frame::central_panel(ui.style());
-        central(ui, page, |ui| tline_viz::show(ui, st));
+        central(ui, |ui| tline_viz::show(ui, st));
     }
 }

@@ -1,8 +1,7 @@
 # The tabs
 
-What each tab of Wavelab Solver shows and computes, for someone who knows the course but not the app. How to start is in
-the [README](../README.md), how to type commands in [console.md](console.md), and every setting in
-[settings.md](settings.md).
+What each tab shows, how it computes it, and how far to trust it. How to start is in the [README](../README.md), how to
+type commands in [The console](console.md), and every setting in [Settings](settings.md).
 
 | Tab | Name in the console | Question it answers |
 |---|---|---|
@@ -14,9 +13,9 @@ the [README](../README.md), how to type commands in [console.md](console.md), an
 | [Ultrasound](#ultrasound) | `ultrasound` | What beam does a board of small speakers make, and what does it hear? |
 | [Acoustics](#acoustics) | `acoustics` | What do the board and its parts do to what the microphones hear? |
 
-**Demos**, beside the File menu, opens ready scenes with a few words on what to see and what to try; [demos.md](demos.md)
-shows them all. Every tab has an Examples button; `examples` in the console lists the same. The left panel sets the values, the right
-one shows the results, and `report` prints them. A line at the bottom explains the example.
+In every tab the left panel sets the values and the right one shows the results; `report` prints them. The line at the
+bottom says what is on the screen. **Examples** loads a plain set-up of the tab, **Demos** a ready scene with an
+explanation ([all of them](demos.md)), **Guide** a lesson in steps.
 
 ## Smith chart
 
@@ -33,7 +32,7 @@ construction, Del removes the chosen point.
 
 - **Readout** of the chosen point: Γ, z, Z, y, Y, SWR, return loss, mismatch loss, reflected power, and the distances to
   the voltage maximum and minimum. On the chart it gets its SWR circle and a line to the scales on the rim.
-- **Loads and places**: a point given in ohms or mS is a load. It keeps its impedance when Z0 changes, so it moves on
+- **Loads and places**: a point given in ohms or mS is a load. It keeps its impedance when Z₀ changes, so it moves on
   the chart. A point that was clicked, dragged or given as z, y or Γ keeps its place.
 - **Calculators**, drawn on the chart: move a point by a length, match with one stub (parallel or in series, shorted or
   open, both solutions), match with a quarter-wave section.
@@ -48,7 +47,7 @@ jωε)) and η = √(jωμ/(σ + jωε)), not from the low-loss or good-conducto
   0)" switches the loss off and remembers it.
 - **Pulse**: a short burst made of many plane waves, each with its own γ and η. It shrinks, and in a conductor spreads.
 - **Two media**: the standing wave in front of the boundary, the wave behind it, Γ, τ, SWR and the power that crosses.
-  Waves at an angle to the boundary are not in the app yet.
+  Waves at an angle to the boundary are not in the app.
 - **3-D**: E points up, H toward you, power along +z.
 - **Readout**: σ/ωε and what it means, α, β, λ, phase and group velocity, δ, loss per wavelength, η, how far H lags E.
   Where a shortcut formula applies, its result stands beside the exact one with the error.
@@ -80,7 +79,7 @@ The pattern far away of one element, or of a row of equal ones: element pattern 
   amplitudes. Set the phase step α, or the beam angle γ₀, which sets α = −kd·cos γ₀. A new distance keeps α, so the beam
   moves; set γ₀ again.
 - **Cuts**: polar plots through z (elevation) and at θ = 90° (azimuth), in field, power or dB. Main beam, half-power
-  points and nulls are marked. Drag on a cut to move its cursor.
+  points and nulls are marked; of several equal beams, those of the one at γ₀. Drag on a cut to move its cursor.
 - **Array factor against ψ**: the shaded part, α ± kd, is what the array sends into space. A second full-height lobe in
   it is a grating lobe and drawn in orange.
 - **3-D**: distance from the middle and colour are the strength in that direction. Drag to turn it.
@@ -154,20 +153,21 @@ The antenna of the Antennas tab in a box a few wavelengths wide, with its field 
 
   The probe stays in the box: put outside, it is held at the wall, and the readout says so.
 - **View**: drag to turn, right-drag or Shift-drag to move, scroll or pinch to zoom, double-click to reset.
-- **Readout**: D, λ, size of the box in metres, where the reactive near field ends, max(λ/2π, 0.62√(D³/λ)), and where
+- **Readout**: directivity, λ, size of the box in metres, where the reactive near field ends, max(λ/2π, 0.62√(D³/λ)), and where
   the far field starts, 2D²/λ. In both formulas D is the size of the antenna.
 
 ## Ultrasound
 
 Boards of ultrasonic transducers that send, steer and focus sound by the phase of each element, and images made from the
-echoes. The start is a board of 8 × 8 parts for 40 kHz, 10 mm apart, in air. It goes up to probes of some MHz in water,
+echoes. The start is a board of 8 × 8 elements for 40 kHz, 10 mm apart, in air. It goes from 20 kHz to 1 GHz, in air, water,
 tissue or metal. Four views show one set-up:
 
 - **Beam**: pressure from the side and in the target plane, the pattern with its grating lobes, the level along the
   beam, and the board with the phase of every element. Drag a map to aim, click an element to switch it off. "Copy drive
   table" copies phase and delay of every element as CSV. Readout: level, gain, width and depth of the focus, and the worst
   lobe in any direction, with the plane it lies in; the pattern shows the x–z plane alone. For a target the search stops
-  λ/2 above the board, where the model of an element ends.
+  λ/2 above the board, where the model of an element ends. Where a dot of the picture holds several waves, it shows their
+  mean level.
 - **3-D**: the board, three slices, surfaces 3, 6 and 12 dB below the peak, the path of the scan.
 - **Time domain**: a burst runs through a 2-D space with obstacles that you pick or paint, and an echo comes back.
 - **Imaging**: an image of small reflectors built up line by line, with noise. Five methods, their resolution and image
@@ -180,9 +180,11 @@ What you can set, besides frequency and voltage:
 - **Drive**: flat, steer, focus, twin trap, vortex, bottle, two foci; exact or stepped phases. **Scan**: sector, circle,
   raster.
 
-How far to trust it: sound is treated as linear. Near 150 dB SPL and above, real levels in air are lower. Metals carry
-longitudinal waves only. Imaging counts single echoes only. The time domain is 2-D, so elements act as long strips and
-pressure falls as 1/√r: use it for timing and shape, not for levels.
+How far to trust it: near an element the field is within 1 % of the exact integral over its face, and within 3.4 % right
+above the rim of elements a few wavelengths wide. Sound is treated as linear; near 150 dB SPL and above, real levels in air
+are lower. Metals carry longitudinal waves only. Imaging counts single echoes only. The time domain is 2-D, so elements act
+as long strips and pressure falls as 1/√r: use it for timing and shape, not for levels. Its grid holds at most about 50 by
+100 wavelengths; a larger array is cut off there, and the view says so.
 
 Examples 19 to 22 are bat16, a row of 16 microphones for 40 kHz, 4.29 mm = λ/2 apart, used backwards as a sender: the
 steered beam; every second element, which are λ apart and so give a second full beam at −30°; one element with two 25 mm
@@ -231,7 +233,7 @@ part copy c1
 part remove c2
 import board.kicad_pcb           # takes the place of the board on show; the notes say what was guessed
 import board.kicad_pcb whole     # the board as KiCad 9 or later draws it, as one body
-import case.stl                  # adds a body, in millimetres
+import case.stl                  # adds a body, in millimetres; also .step, .obj and .ply
 solve                            # Ctrl+C or `stop` ends it
 export patterns.npz              # one complex number per frequency, microphone and direction; also .csv
 sweep c1.x ±3mm 7                # or: sweep c1.x -33mm -27mm 7
@@ -240,7 +242,8 @@ export runs.csv study            # every run of the last sweep or monte
 ```
 
 **After an import** a window lists what was found, guessed and left out. Read it: the heights of cans matter most, and
-KiCad's own models of them are too low. Measure yours and type `set acoustics.c1.height 20mm`. A body from a file hangs
+KiCad's own models of them are too low. Measure yours and type `set acoustics.c1.height 20mm`. To try it without a board of
+your own, take [examples/boards/bat16-like.kicad_pcb](../examples/boards/bat16-like.kicad_pcb). A body from a file hangs
 0.1 mm over the board. If it is wider than 3 mm, the air below it resonates and the sound is wrong by up to 11 dB; the
 tab warns. Use a block or a can in its place, or import the board as a whole.
 
@@ -248,9 +251,17 @@ tab warns. Use a block or a can in its place, or import the board as a whole.
 as many unknowns as you allow. Memory grows as the square of the number of unknowns, time as its cube. The far
 field settles sooner than the pressure on the surface. Compare two levels of detail before you trust a tenth of a dB.
 
-How far to trust it: no losses in the air, rigid parts, and thin gaps without the friction that damps them. The
-microphones are small pistons without a response of their own. **In the examples bat16 and bat16 without cans the places
-and heights of the cans are guesses** until the board file is here: their numbers are no measurement of the real board.
+**How long.** The line above Solve says it beforehand. With an RTX 3060 and an i7-11700K, `solve` on the example bat16 (16
+microphones, 40 kHz, medium detail, 19,897 unknowns) takes 27 s. Without a graphics card everything runs on the processor
+([what the card needs](console.md#graphics-card)); begin with *coarse* there. It has less than half of the unknowns of
+*medium* and takes about a tenth of the time.
+
+How far to trust it: against the exact answers for a sphere and for a piston in a plate, and against a separate wave
+simulation of a board with a can, the far field agrees within 0.2 dB rms ([how it was compared](code.md#build-and-check)).
+The pressure on the surface itself is less exact, about 3 % at 8 triangle edges per wavelength. There are no losses in the
+air, parts are rigid, and thin gaps lack the friction that damps them. The microphones are small pistons without a response
+of their own. **In the examples bat16 and bat16 without cans the places and heights of the cans are guesses:** their numbers
+say nothing certain about a real board.
 
 Results are not kept in the project file. `picture` shows them as long as they are current.
 
@@ -288,64 +299,6 @@ In `automatic` and `decimal`, values that pass through zero (Γ, z, y, voltages)
 The light comes from beside the viewer, or from a sun that stays in place: drag it on the small map of the sky, where
 the middle is overhead and the rim the horizon. A fixed sun casts shadows, and with haze a low one turns red.
 
-## Command line
-
-These options open the window on a tab, an example and a view. In the console, `tab`, `example` and `set` do the same.
-
-```sh
-wavelab-solver --tab smith --preset 3             # a Smith chart example, counted from 0
-wavelab-solver --tab trans --preset 6 --time 2.5  # held at t = 2.5
-wavelab-solver --tab ant --preset 11 --view wave   # steered array, wave map
-wavelab-solver --tab field --preset 3 --view top  # its field in 3-D, from above
-wavelab-solver --tab ultra --preset 18 --view 3-d --look golden --sun -150,14   # low warm sun
-```
-
-| Option | Does |
-|---|---|
-| `--demo NAME` | open a [demo](demos.md) |
-| `--tab NAME` | open this tab: its name in the console, or the first letters of its title |
-| `--preset N` | load an example of that tab, counted from 0; `example` in the console counts from 1 |
-| `--time T` | hold the animations at this time |
-| `--view NAME` | `3d` (waves), `parts` (line), `cuts`, `3d`, `wave`, `match` (antennas), `front`, `top`, `side`, `iso` (field), `beam`, `3-d`, `time`, `imag` (ultrasound), `scene`, `pattern`, `array`, `study` (acoustics) |
-| `--cam YAW,PITCH` | camera in degrees (field, ultrasound 3-D) |
-| `--layers LIST` | field: any of `slice,glyph,flow,shell,probe` |
-| `--steer DEG` | ultrasound: beam angle in the x–z plane |
-| `--set KEY=VALUE` | ultrasound: see [below](#named-values-of-the-ultrasound-views) |
-| `--tool NAME` | Smith chart: tool, such as `compass` |
-| `--theme dark\|light` | colours of the window |
-| `--notation NAME` | see [Number notation](#number-notation); three letters will do |
-| `--look NAME` | see [Render looks](#render-looks) |
-| `--bg`, `--sun AZ,EL`, `--ambient 0–1` | change the look: background `white`, `theme`, `102030` or `102030,ffffff`; place of the sun; light from everywhere |
-| `--bare on` | only the central view |
-
-`--preset`, `--view` and `--set` act only on the tab that `--tab` names.
-
-### Pictures
-
-`picture` in the console saves the open tab. On the command line, `--shot FILE.png` saves a picture, prints the readout
-and ends. Neither needs a window, a screen or a graphics card.
-
-```sh
-wavelab-solver --tab ultra --preset 18 --view 3-d --look paper --bare on \
-        --size 420x320 --scale 6 --shot beam.png
-```
-
-`--size WxH` is in points; text is 10 to 13 points high. `--scale N` is pixels per point: text, lines and field maps are
-computed at that resolution, not enlarged. `--time T` picks the instant, 0 if left out. `--font FILE.ttf` sets another
-font.
-
-### Named values of the ultrasound views
-
-These short names work with `--set` only. In the console the same settings have the names in
-[settings.md](settings.md#ultrasound-ultrasound). Switches take `on` or `off`.
-
-| View | Keys |
-|---|---|
-| Beam | `pane=map\|plane\|array\|pattern\|along`, `show=wave\|db\|spl`, `range`, `contrast`, `reach` (mm), `full` (Pa at full colour), `bar=rel`, `rays`, `near`, `outline` |
-| 3-D | `slices=xz+yz+xy`, `show=wave\|db`, `range`, `opacity`, `levels=3+6+12` (any dB), `surface`, `phase`, `fronts`, `path`, `board`, `frame`, `aim`, `keys`, `bar=rel`, `zoom` |
-| Time domain | `at` (µs after the shot), `show=wave\|trail\|peak\|db`, `pane=map`, `obstacle`, `gain`, `cycles`, `hold`, `board`, `grid=fast\|normal\|fine` |
-| Imaging | `method=sector\|planes\|total\|one\|slice`, `scene`, `map=heat\|grey`, `range`, `reach` (mm), `angle`, `cycles`, `band`, `snr`, `truth`, `ghosts`, `pane=map` |
-
 ## Conventions
 
 - Γ = (Z − Z0)/(Z + Z0) is the voltage reflection coefficient. A step of d toward the generator multiplies Γ by
@@ -360,59 +313,3 @@ These short names work with `--set` only. In the console the same settings have 
   beam points where ψ = 0.
 - Patterns are relative to their largest value on the whole sphere; D = 4π·U_max/∮U dΩ. Radiation resistance comes from
   P = ½\|I\|²R, with I the largest current on the dipole or the current at the feed, I·sin(kL/2).
-
-## The code
-
-| Crate | Holds |
-|---|---|
-| `crates/rf-core` | math only, no GUI: Γ ↔ z ↔ y, SWR, line rotation, stub and λ/4 matching (`reflection`, `line`, `matching`); plane waves, boundaries, pulses (`planewave`); generator–line–load steady state (`circuit`); bounce diagrams (`transient`); element patterns, linear arrays, directivity, cuts (`antenna`); the match of the J-pole (`jpole`). |
-| `crates/lab-ui` | shared pieces: painter-based `Plot` and `Polar`, number formatting with SI prefixes and a choice of notation, `settings` (one list per tool that names, writes and checks what `get`, `set` and project files see), colour `Palette` with level and diverging maps, `render` (style, looks, sun, settings panel), pausable animation `Clock`, small widgets, `scene3d` (orbit `Camera`, depth-sorted `Scene` of triangles, lines, points, labels and textured quads; box, grid, rod, sphere, arrow, colour bar, gizmo, light, planar shadow). |
-| `crates/smith-chart` | the Smith chart widget (`smith_chart::show`), its state and panels. |
-| `crates/wave-sim` | Waves in media: `MediaState`, `view::show`, `panels`, `presets`. |
-| `crates/tline-viz` | Transmission line: `LineState`, `steady`, `transient`, `schematic`, `panels`, `presets`. |
-| `crates/antenna-sim` | Antennas: `AntennaState`, `view::show` (layout), `cuts`, `factor`, `solid`, `field`, `jpole` (the match view), `sketch`, `panels`, `presets`. |
-| `crates/field3d` | Field 3-D: `FieldState`, `model` (`Pose`, `FieldSource` trait), `source` (exact fields), `layers` (one file per layer), `view`, `panels`, `presets`. |
-| `crates/sonic-core` | acoustics, no GUI: `medium`, `array`, `law` (drive phases), `field` (piston sum, cached propagator), `metrics`, `trap` (radiation force), `scan`, `echo` (imaging), `fdtd` (2-D solver). |
-| `crates/ultrasound` | Ultrasound: `Setup` shared by the `views` (`beam`, `space`, `pulse`, `image`), `panels`, `presets`. |
-| `crates/parts` | boards, cans, blocks and bodies with named sizes, the mesher that turns them into one closed surface, `import` (KiCad, STEP, STL). |
-| `crates/sound-solver` | sound round rigid bodies: boundary elements, one factorisation for many sources, on the processor or an NVIDIA card. |
-| `crates/mic-array` | what each microphone hears from everywhere (`Patterns`), beams and false copies (`Beam`), sweeps and random changes (`Plan`), .npz and .csv. |
-| `crates/acoustics` | Acoustics: `Lab` holds the tab: `Setup` (what a person sets), `work` (solving on threads), one file per view, `stage` (board, parts and slice in the right order), `panels`, `presets`. |
-| `crates/app` | the app: one tab per `Module`; `SmithModule`, `MediaModule`, `LineModule`, `AntennaModule`, `FieldModule`, `UltrasoundModule`, `AcousticsModule`; `TabFrame` draws the bars and side panels they share; `bench.rs` times every scene without a window; `shot` and `raster` draw pictures on the CPU. |
-
-To add a tab:
-
-1. Write a crate with its own state and a `ui` function.
-2. Implement `Module` for a small wrapper in `crates/app/src`. `TabFrame` gives it the tool bar, status lines and side
-   panels.
-3. Add it to `modules` in `app.rs`.
-4. List its settings once in a `settings.rs`, as the other crates do. Then `get`, `set` and project files know them.
-5. Run `scripts/settings-doc.py` to renew [settings.md](settings.md).
-
-To add a demo:
-
-1. Write `demos/TAB/NAME.txt`: `# Title`, `# See: …`, `# Try: …` on the first three lines, then the commands, `new` first.
-   A command in backticks after `Try:` can be clicked in the app. `NAME` must differ from all others.
-2. `scripts/demos.sh NAME` makes its picture; `# Picture: 1200x900 light 2` in the file sets pixels, theme and zoom.
-3. `scripts/demos-doc.py` renews [demos.md](demos.md). `crates/app/build.rs` puts the file and a small copy of the picture
-   into the program.
-4. `cargo test -p wavelab-solver -- demos --include-ignored` runs all of them.
-
-Tabs talk through `module::Request`. The first tab whose `accept` returns true takes a request and is shown; "Show on
-Smith chart" works this way. `AntennaConfig`, which the Antennas tab sends at the start and on every change, goes to all
-tabs and does not switch. `ShowTab` switches tabs.
-
-### How the Smith chart is drawn
-
-The chart is drawn anew from `SmithState` in every frame, and `grid::build` makes the grid for the present zoom. A line
-is drawn only where its neighbours are at least 26 pixels away, by |dΓ/dz| = 2 / ((1+r)² + x²). So the grid gets finer
-with zoom, nothing has to be kept up to date, and only arcs inside the view cost time.
-
-### Checking the numbers
-
-`scripts/check-numbers.py` runs a built `wavelab-solver` with hundreds of settings and compares what `report` prints with
-formulas worked out independently (needs numpy and scipy; `--quick` takes under half a minute, exit code 1 means a
-mismatch). It covers all six tabs: Γ, SWR and matching networks, waves and boundaries, lines in steady state and
-transient, patterns and directivity, exact near fields, sound speed, absorption, beams, grating lobes and imaging figures.
-
-What may come next is in the [plan](plan.md).

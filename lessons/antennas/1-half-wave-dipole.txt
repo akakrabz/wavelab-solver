@@ -1,0 +1,59 @@
+# The half-wave dipole
+# About: You can read the pattern of an antenna: where it sends, how wide its beam is, its gain in dBi and the resistance at its feed.
+new
+tab antenna
+set element dipole
+set length_wl 0.5
+set frequency 300MHz
+
+## The way round the tab
+# The controls are on the left, the results in numbers on the right; Controls and Readout at the top show or hide them. In the middle is the pattern: how strong the wave of the antenna is in each direction, far away from it.
+# The antenna here is a half-wave dipole, a wire 0.5 λ long that is fed in the middle. The sketch at the bottom right shows it upright along z, with the current on it in orange.
+# Point: Dipole
+
+## The pattern is a ring
+# This surface is the pattern. The farther it is from the centre, the stronger the field in that direction. Drag it to turn it.
+# The dipole sends equally all round, and most at right angles to the wire. Along the wire it sends nothing: only current that runs across your line of sight makes a wave that travels to you.
+# Point: 3-D
+set view 3-d
+
+## Two cuts through the ring
+# Flat cuts are easier to measure. The left one contains the wire. Its angle θ counts from the upper end of the wire (z), not from the horizon, so the strongest direction is θ = 90°.
+# The right one lies across the wire, seen from above. The field is the same at every angle φ, so it is a circle.
+# Point: Cuts
+set view cuts
+
+## Your turn: find half the power
+# The green points on the left cut mark half the power. There the field is 0.707 of its maximum, which is −3 dB. The angle between them is the half-power beamwidth, HPBW, here 78.1°.
+# Drag on the left cut until the yellow line goes through the upper green point, to the right of the wire. The yellow text above the cut then shows about 0.71.
+# Goal: antenna.elevation_cursor_deg 49..53
+# Answer: set elevation_cursor_deg 51
+set elevation_cursor_deg 75
+
+## What the gain says
+# Under Pattern the readout gives the directivity, D = 1.641. It compares the dipole with an isotropic source, one that sends the same power equally in all directions. In its best direction the dipole's wave carries 1.641 times the power. In decibels that is 10 · log₁₀ 1.641 = 2.15 dBi.
+# The dipole makes no power: it sends less along the wire and more to the sides. Losses are left out here, so gain and directivity are the same.
+# Point: Pattern
+
+## What the feeder sees
+# Under Radiation resistance stands R at the feed, 73.08 Ω. The transmitter has to drive a current through the dipole as through a resistor, and this takes the power P = I² · R / 2, with I the peak current. The power does not become heat: it leaves as a wave.
+# 73 Ω is close to the 50 Ω and 75 Ω of common cables. This makes a half-wave dipole easy to feed.
+# Point: Radiation resistance
+
+## Your turn: a longer wire
+# On a longer wire the waves from all its parts stay in step only close to right angles. The ring becomes flatter, and stronger in its best direction.
+# Move the slider L, under Element, to the right and watch directivity D. Find the length that gives the most, a little over 5 dBi. A click on the rail brings the handle there; a slow drag moves it in small steps.
+# Point: L
+# Goal: antenna.length_wl 1.2..1.32
+# Answer: set length_wl 1.27
+set length_wl 0.5
+
+## Too long
+# At 1.5 λ the wire carries three half waves of current, and the middle one flows the other way, as the sketch shows. At right angles to the wire it cancels one of the other two. The strongest lobes now stand at 43° from the wire, and the gain falls to 3.48 dBi.
+# The half-wave dipole is common for this reason: one clear ring, and a resistance that suits a cable.
+set length_wl 1.5
+
+## What you know now
+# A pattern shows how an antenna spreads its power over the directions, and dBi compares its best direction with a source that sends equally everywhere. A longer dipole has a flatter ring up to about 1.27 λ; then the pattern breaks up into lobes.
+# Go on with `demo tiny-dipole`, a wire of only λ/20, and `demo dipole-two-lambda`, which sends nothing straight ahead.
+set length_wl 0.5

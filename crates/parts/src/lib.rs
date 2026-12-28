@@ -8,13 +8,12 @@ pub mod import;
 mod mesh;
 mod mesher;
 mod plane;
-mod refine;
 mod scene;
 mod size;
 
+pub use curve::inside;
 pub use mesh::Mesh;
-pub use mesher::{mesh, Detail, Spot, LIMIT};
-pub use refine::{refine, refine_from};
+pub use mesher::{mesh, Detail, Spot};
 pub use scene::{Part, Port, Scene, Shape};
 
 pub type V3 = [f64; 3];

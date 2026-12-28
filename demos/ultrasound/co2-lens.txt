@@ -1,5 +1,6 @@
 # A balloon of CO₂ focuses sound
-# See: a flat 40 kHz wave through a balloon 50 mm wide. Sound is slower in CO₂, 267 m/s against 344 in air, so the balloon bends it together like a glass ball bends light: a bright streak behind it.
+# See: A flat 40 kHz wave comes from the left and passes a balloon of CO₂, 50 mm wide. The colour is the loudest pressure so far: behind the balloon there is a bright streak.
+# Why: Sound travels at 267 m/s in CO₂ and at 344 m/s in air. The middle of the wave has the longest path through the balloon, so it falls behind the edges. The front becomes hollow and runs together behind the balloon, as light does behind a glass ball. The ratio of the speeds, 344 / 267 = 1.29, is the refractive index. The balloon is only 5.8 wavelengths wide, too small for a sharp point, so the focus is a long streak.
 # Try: `set ultrasound.time.paint '[[0, 0.045, 0.025, "helium"]]'`: sound is faster in helium, and the same balloon now spreads it and leaves a shadow.
 # Picture: 1020x680 dark 1.275
 new

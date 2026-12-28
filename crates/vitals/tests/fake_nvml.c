@@ -3,7 +3,7 @@
 // It has one card at 0000:01:00.0. Processes: the one that loads it with 512 MB, and others.
 // Options: INIT=code, NO_V3, NO_V2, OLD_DRIVER (v3 is there but the driver does not know it),
 // LISTS=code, MANY=processes, LONG_ENTRIES (as drivers 530 to 535 wrote them), SAMPLES=code,
-// NO_MEMORY_V2, HIDDEN (memory of processes is not available).
+// HIDDEN (memory of processes is not available).
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -11,7 +11,6 @@
 typedef struct { int dummy; } *nvmlDevice_t;
 typedef unsigned long long u64;
 typedef struct { u64 total, free, used; } nvmlMemory_t;
-typedef struct { unsigned version; u64 total, reserved, free, used; } nvmlMemory_v2_t;
 typedef struct { unsigned gpu, memory; } nvmlUtilization_t;
 typedef struct { unsigned pid; u64 usedGpuMemory; } nvmlProcessInfo_v1_t;
 typedef struct { unsigned pid; u64 usedGpuMemory; unsigned gpuInstanceId, computeInstanceId; } nvmlProcessInfo_t;
@@ -56,15 +55,6 @@ int nvmlDeviceGetHandleByPciBusId_v2(const char *slot, nvmlDevice_t *device) {
 }
 static int known(nvmlDevice_t d) { return started && d == (nvmlDevice_t)&card; }
 
-#ifndef NO_MEMORY_V2
-int nvmlDeviceGetMemoryInfo_v2(nvmlDevice_t d, nvmlMemory_v2_t *m) {
-    if (!known(d)) return 2;
-    if (m->version != (sizeof *m | 2 << 24)) return 25;
-    m->total = 12288ull << 20; m->reserved = 300ull << 20; m->used = 1000ull << 20;
-    m->free = m->total - m->reserved - m->used;
-    return 0;
-}
-#endif
 int nvmlDeviceGetMemoryInfo(nvmlDevice_t d, nvmlMemory_t *m) {
     if (!known(d)) return 2;
     m->total = 12288ull << 20; m->used = 1300ull << 20; m->free = m->total - m->used;

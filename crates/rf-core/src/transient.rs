@@ -173,17 +173,6 @@ impl Bounce {
         }
         out
     }
-
-    /// Largest |V| a plot must hold.
-    pub fn v_bound(&self, t_max: f64) -> f64 {
-        let mut hi = self.vg.abs().max(self.v_first().abs());
-        let n = (t_max * 8.0).ceil() as usize;
-        for k in 0..=n {
-            let t = k as f64 / 8.0 + 1e-9;
-            hi = hi.max(self.v(0.0, t).abs()).max(self.v(1.0, t).abs());
-        }
-        hi
-    }
 }
 
 #[cfg(test)]

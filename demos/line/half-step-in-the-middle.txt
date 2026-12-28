@@ -1,5 +1,6 @@
 # The series resistor and its trap
-# See: Driver 15 Ω plus 35 Ω in series make 50 Ω: half a step, 1.65 V, runs out, doubles at the open end to a clean 3.3 V and dies in the resistor. But a second gate halfway (yellow) waits at 1.65 V for a whole T, right at the switching level.
+# See: A 3.3 V step through 50 Ω, a 15 Ω driver plus 35 Ω in series, into an open line. The open end (dashed) gets one clean step to 3.3 V. The probe in the middle (yellow) waits at 1.65 V for a whole T, the time that the wave takes one way.
+# Why: To the first wave the line is a resistor of Z₀ = 50 Ω, so half the voltage starts out, 1.65 V. The open end reflects all of it, and 1.65 + 1.65 = 3.3 V. The echo ends in the 50 Ω at the driver, and at rest no current flows. This is a series termination. A second gate on the way sees half the supply until the echo passes, right at the switching level of many inputs. Use it for one receiver at the far end.
 # Try: `set probe 0.1` moves that gate close to the driver, where the half level lasts 1.8 T.
 new
 theme dark

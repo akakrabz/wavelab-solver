@@ -1,0 +1,63 @@
+# One transducer: wavelength and beam
+# About: You can tell from the size of a transducer and the wavelength how wide its beam is and where the beam begins.
+new
+tab ultrasound
+set array.layout line
+set array.elements 1
+set array.pitch 40mm
+set array.diameter 10mm
+set drive.law flat
+set beam.show wave
+set beam.map_height 50mm
+
+## The way round the window
+# On the left are the controls. The group Array is the hardware, Drive the signals it gets, Scan the motion of the beam, Medium what the sound runs through. The last group, Beam, says what the pictures show. The pictures are in the middle, their numbers on the right.
+# A slow drag on a slider changes its number a little, a long, fast one a lot; a click beside the handle brings it there. Click the number to type it.
+# Point: Array
+
+## One disc sends a tone
+# The bar under the large map is one transducer, a disc 10 mm wide that moves in and out at 40 kHz. The map is a cut through the air in front of it. Orange is more pressure than at rest, blue is less.
+# From one orange ring to the next is one wavelength λ. It follows from the speed of sound c and the frequency f: λ = c / f = 343.9 / 40000 m = 8.6 mm.
+# Point: Wavelength λ
+
+## Your turn: half the wavelength
+# In the same air the speed of sound stays the same, so the frequency alone decides how long the wave is.
+# Click the number beside freq. in the group Array, type 80 kHz and press Enter. The rings move together until there are twice as many, and the readout Wavelength λ shows 4.30 mm.
+# Point: freq.
+set array.frequency 40kHz
+# Goal: ultrasound.array.frequency 78000..82000
+# Answer: set ultrasound.array.frequency 80kHz
+
+## The width of the beam
+# The colours now show how loud it is, in dB; 6 dB less is half the pressure. The curve below the map is the pattern: the level far away against the angle.
+# The width of a beam is counted between the two angles where the level is 6 dB below the peak. Here that is 75°. A disc of only 1.2 wavelengths sends almost everywhere.
+# Point: −6 dB beam width
+set array.frequency 40kHz
+set array.diameter 10mm
+set beam.show db
+set beam.map_height auto
+
+## Your turn: a narrow beam
+# To the side, the sound from the near edge of the disc has a shorter path than that from the far edge. Where the difference is a little more than a wavelength, the parts of the disc cancel. A wide disc gets there at a small angle.
+# Drag diameter until the −6 dB beam width is about 17°. The rule for a wide disc of diameter D is 80° · λ / D.
+# Point: diameter
+# Goal: ultrasound.array.diameter 0.038..0.044
+# Answer: set ultrasound.array.diameter 40mm
+
+## Close to the disc
+# Near a wide disc there is no clean beam yet. Where the rim is one or two whole wavelengths further away than the middle, the parts of the disc cancel. These are the quiet spots on the middle line of the map and the notches in the curve Along the beam.
+# The last loud place on the axis is the end of the near field, at about D² / (4 · λ) = 46.5 mm. The dashed line marks it.
+# Point: Near-field length
+set array.frequency 40kHz
+set array.diameter 40mm
+
+## Your turn: move the near field
+# A shorter wave makes the beam narrower, but it also begins further away. For a near field of 100 mm and D = 40 mm, D² / (4 · λ) asks for λ = 4.0 mm.
+# Work out the frequency from f = c / λ, type it beside freq., and check Near-field length.
+# Point: freq.
+# Goal: ultrasound.array.frequency 82000..90000
+# Answer: set ultrasound.array.frequency 86kHz
+
+## What you have learnt
+# The size of a source counts in wavelengths. Many wavelengths across give a narrow beam, about 80° · λ / D, and this beam begins far away, at D² / (4 · λ).
+# `demo piston-lobes` shows the rings beside such a beam, `demo near-field-peaks` the silent spot in front of the disc. The next lesson puts many small sources side by side.

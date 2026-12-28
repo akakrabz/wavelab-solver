@@ -1,6 +1,7 @@
 # Wi-Fi meets 20 cm of concrete
-# See: 5.5 GHz goes into a concrete wall (εr = 5.24, σ = 0.175 S/m), and 84 % of the power gets through the surface. The way through costs the rest: 125 dB/m, so 25 dB after 20 cm, where the picture ends.
-# Try: `set frequency 2.45GHz` and then `set medium.conductivity 0.093` is the old band: 66 dB/m, only 13 dB for the same wall.
+# See: 5.5 GHz goes from the air (left) into concrete (right). The picture ends 20 cm inside. 84.5 % of the power crosses the surface, and at the right edge 0.3 % of that is left.
+# Why: A wall weakens a wave in two ways. At the surface a part is reflected, |Γ|² = 15.5 %, which costs only 0.7 dB. Inside, the power falls as e^(−2z/δ), and with the skin depth δ = 69 mm that is 125 dB per metre, or 25 dB for 20 cm. In a thick wall the way through decides. Concrete conducts better at higher frequencies, so a wall takes more from the 5 GHz band than from the 2.4 GHz band.
+# Try: `set frequency 2.45GHz` and then `set medium.conductivity 0.093`: the older band. It loses 66 dB per metre, only 13 dB for the same 20 cm. The picture now ends at 45 cm.
 new
 theme dark
 tab media

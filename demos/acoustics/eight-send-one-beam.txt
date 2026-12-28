@@ -1,5 +1,6 @@
 # Eight small senders, one slanted beam
-# See: eight openings of 1 mm, half a wavelength apart at 40 kHz, each a little later than its neighbour. One alone would send round waves; together they send a straight front towards 30°. For microphones it is the same picture backwards.
+# See: Eight openings in a row, each 1 mm wide, 4.29 mm from middle to middle. All send at 40 kHz, each a little later than its neighbour. Close to the board each makes round waves; farther up these join into one straight front that runs towards 30°. Orange is pressure above the mean, blue below.
+# Why: Waves add where they arrive in step. Towards the angle θ the sound of one opening has d·sin θ less path than that of its neighbour, so it must start later by Δt = d·sin θ / c. With d = 4.29 mm, θ = 30° and c = 343 m/s that is 6.25 µs, a quarter of the 25 µs that one wave takes, or 90° of phase. Microphones do the same backwards: delay what each one hears, add it up, and the array listens towards 30°.
 # Try: `set acoustics.array.echo_deg -45`: the beam swings to the other side at once, without a new solve.
 new
 theme dark

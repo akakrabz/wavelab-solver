@@ -8,7 +8,7 @@ use crate::{Mesh, Part, Port, Scene, Shape, V3};
 use std::collections::HashMap;
 use std::f64::consts::PI;
 
-/// Most triangles, unless `Detail::limit` says otherwise.
+/// Most triangles.
 pub const LIMIT: usize = 200_000;
 /// A part with less air than this under it stands on the board.
 const STANDS: f64 = 0.05e-3;
@@ -35,8 +35,6 @@ pub struct Detail {
     /// Longest edge at the sharp outer edges of the board and its parts, where sound varies
     /// fastest. None for `size`.
     pub edges: Option<f64>,
-    /// Give up beyond this many triangles.
-    pub limit: usize,
 }
 
 /// Edges at most `size` long within `radius` of `at`, growing outside of it.
@@ -54,7 +52,6 @@ impl Detail {
             spots: Vec::new(),
             growth: 1.4,
             edges: None,
-            limit: LIMIT,
         }
     }
 
@@ -84,30 +81,46 @@ impl Detail {
 }
 
 /// An upright solid with the same outline at every height.
-pub struct Solid {
-    pub part: usize,
+struct Solid {
+    part: usize,
     foot: Loop,
     /// Radius and centre of a round one.
-    pub round: Option<(f64, P2)>,
+    round: Option<(f64, P2)>,
     /// Heights of the end near the board and of the far one.
-    pub z: [f64; 2],
+    z: [f64; 2],
     stands: bool,
     /// Where its outline meets that of the board, if it stands over the edge or flush with it:
     /// places on its own outline and on the board's.
-    pub over: Option<Vec<(Place, Place)>>,
+    over: Option<Vec<(Place, Place)>>,
     /// Air round it on the face it stands on.
     room: f64,
 }
 
 impl Solid {
-    pub fn centre(&self) -> P2 {
-        self.round.map_or([0.0; 2], |r| r.1)
+    fn height(&self) -> f64 {
+        (self.z[1] - self.z[0]).abs()
+    }
+
+    /// It hangs under the board.
+    fn below(&self) -> bool {
+        self.z[1] < self.z[0]
+    }
+
+    /// How much wider than the true circle a round one must be, so that the triangles that make up
+    /// its surface hold the true volume. They may be open at the near end, where heights begin.
+    fn wider(&self, mesh: &Mesh, radius: f64, own: impl Iterator<Item = usize>) -> f64 {
+        let slice = |t| {
+            let [a, b, c] = mesh.corners(t).map(|p| [p[0], p[1], p[2] - self.z[0]]);
+            crate::dot(a, crate::cross(b, c)) / 6.0
+        };
+        let volume: f64 = own.map(slice).sum();
+        (PI * radius * radius * self.height() / volume).sqrt()
     }
 }
 
-pub struct Plate {
-    pub part: usize,
-    pub outline: Loop,
+struct Plate {
+    part: usize,
+    outline: Loop,
     thickness: f64,
 }
 
@@ -195,7 +208,7 @@ fn check_sizes(scene: &Scene) -> Result<(), String> {
     Ok(())
 }
 
-pub fn plate(scene: &Scene) -> Result<Option<Plate>, String> {
+fn plate(scene: &Scene) -> Result<Option<Plate>, String> {
     let mut found: Option<Plate> = None;
     for (part, p) in scene.parts.iter().enumerate().filter(|(_, p)| p.on) {
         let Shape::Board {
@@ -256,7 +269,7 @@ pub fn plate(scene: &Scene) -> Result<Option<Plate>, String> {
     Ok(found)
 }
 
-pub fn solids(scene: &Scene, plate: Option<&Plate>) -> Result<Vec<Solid>, String> {
+fn solids(scene: &Scene, plate: Option<&Plate>) -> Result<Vec<Solid>, String> {
     let mut out = Vec::new();
     let t = plate.map_or(0.0, |p| p.thickness);
     for (part, p) in scene.parts.iter().enumerate().filter(|(_, p)| p.on) {
@@ -471,7 +484,7 @@ fn sizes(detail: &Detail, plate: Option<&Plate>, solids: &[Solid]) -> Sizes {
         for bottom in [false, true] {
             let z = if bottom { -p.thickness } else { 0.0 };
             let mut loops = vec![&p.outline];
-            let here = |s: &&Solid| s.stands && (s.z[1] < s.z[0]) == bottom;
+            let here = |s: &&Solid| s.stands && s.below() == bottom;
             loops.extend(solids.iter().filter(here).map(|s| &s.foot));
             let mut cross = Vec::new();
             for s in solids.iter().filter(here) {
@@ -490,7 +503,7 @@ fn sizes(detail: &Detail, plate: Option<&Plate>, solids: &[Solid]) -> Sizes {
         }
     }
     for s in solids {
-        let height = (s.z[1] - s.z[0]).abs();
+        let height = s.height();
         if let Some((r, _)) = s.round {
             let narrow = (2.0 * height).min(r * TURN).min(narrowest(r, s.room));
             for (z, sharp) in [(s.z[0], !s.stands || s.over.is_some()), (s.z[1], true)] {
@@ -517,6 +530,13 @@ fn sizes(detail: &Detail, plate: Option<&Plate>, solids: &[Solid]) -> Sizes {
         }
     }
     out
+}
+
+/// Moves a node away from an upright axis.
+fn widen(p: &mut V3, centre: P2, by: f64) {
+    for k in 0..2 {
+        p[k] = centre[k] + by * (p[k] - centre[k]);
+    }
 }
 
 /// Longest edge on a can of radius r with a neighbour at distance `room`. Sectors of angle a have
@@ -668,13 +688,12 @@ impl Work<'_> {
         let name = &self.scene.parts[part].name;
         match t {
             Trouble::TooMany => {
-                let limit = self.detail.limit;
                 let mut least = self.detail.edges.unwrap_or(self.detail.size);
                 for s in &self.detail.spots {
                     least = least.min(s.size);
                 }
                 format!(
-                    "the mesh needs more than {limit} triangles, reached at {name}: use longer \
+                    "the mesh needs more than {LIMIT} triangles, reached at {name}: use longer \
                      edges (now {} in the open, {} at the finest)",
                     mm(self.detail.size),
                     mm(least.min(self.detail.size))
@@ -687,7 +706,7 @@ impl Work<'_> {
     }
 
     fn room(&self) -> usize {
-        self.detail.limit.saturating_sub(self.out.triangles.len())
+        LIMIT.saturating_sub(self.out.triangles.len())
     }
 
     fn node(&mut self, p: V3) -> u32 {
@@ -702,7 +721,7 @@ impl Work<'_> {
             let known: Vec<_> = fixed.nodes.iter().filter(here).collect();
             let mut cuts: Vec<f64> = known.iter().map(|f| f.0.s).collect();
             cuts.sort_by(f64::total_cmp);
-            let s = self.sizes.along(chain, z, &cuts, self.detail.limit);
+            let s = self.sizes.along(chain, z, &cuts);
             let s = s.map_err(|t| self.trouble(part, t))?;
             let last = s.len() - 1;
             let mut ids = Vec::with_capacity(s.len());
@@ -745,7 +764,7 @@ impl Work<'_> {
         let mut posts = Vec::new();
         for chain in &outline.chains {
             let p = chain.at(0.0);
-            let heights = self.sizes.upright_nodes(p, z, self.most, self.detail.limit);
+            let heights = self.sizes.upright_nodes(p, z, self.most);
             let heights = heights.map_err(|t| self.trouble(part, t))?;
             let ids: Vec<(f64, u32)> = heights
                 .into_iter()
@@ -857,7 +876,7 @@ impl Work<'_> {
         };
         let near = self.ring(s.part, &s.foot, s.z[0], &fixed)?;
         let far = self.ring(s.part, &s.foot, s.z[1], &Fixed::default())?;
-        let up = s.z[1] > s.z[0];
+        let up = !s.below();
         if up {
             self.walls(s.part, &s.foot, s.z, &near, &far)?;
         } else {
@@ -869,18 +888,9 @@ impl Work<'_> {
         }
         // Over the edge of the board its nodes stay on the true circle, where the outlines cross.
         if let (Some((r, centre)), None) = (s.round, &s.over) {
-            // Heights over the near end, where the open side adds nothing.
-            let mut volume = 0.0;
-            for t in first..self.out.triangles.len() {
-                let [a, b, c] = self.out.corners(t).map(|p| [p[0], p[1], p[2] - s.z[0]]);
-                volume += crate::dot(a, crate::cross(b, c)) / 6.0;
-            }
-            let true_volume = PI * r * r * (s.z[1] - s.z[0]).abs();
-            let wider = (true_volume / volume).sqrt();
+            let wider = s.wider(&self.out, r, first..self.out.triangles.len());
             for p in &mut self.out.nodes[first_node..] {
-                for k in 0..2 {
-                    p[k] = centre[k] + wider * (p[k] - centre[k]);
-                }
+                widen(p, centre, wider);
             }
         }
         self.wider = 1.0;
@@ -893,9 +903,8 @@ impl Work<'_> {
         let mut rims = Vec::new();
         for (z, down) in [(bottom, true), (0.0, false)] {
             let mut fixed = Fixed::default();
-            let here = |s: &&(&Solid, &Ring)| s.0.stands && (s.0.z[1] < s.0.z[0]) == down;
-            let all: Vec<_> = solids.iter().zip(feet).collect();
-            let all: Vec<_> = all.iter().filter(here).collect();
+            let here = |s: &(&Solid, &Ring)| s.0.stands && s.0.below() == down;
+            let all: Vec<_> = solids.iter().zip(feet).filter(here).collect();
             for (s, foot) in &all {
                 share(s, foot, &p.outline, &mut fixed);
             }
@@ -962,33 +971,5 @@ impl Work<'_> {
             self.out.part.push(i as u16);
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Smallest angle in degrees, and the share of triangles with one below 20.
-    fn angles(m: &Mesh) -> (f64, f64) {
-        let all: Vec<f64> = (0..m.triangles.len()).map(|t| m.least_angle(t)).collect();
-        let few = all.iter().filter(|a| a.to_degrees() < 20.0).count();
-        let least = all.iter().copied().fold(f64::INFINITY, f64::min);
-        (least.to_degrees(), few as f64 / all.len() as f64)
-    }
-
-    #[test]
-    fn bat16_is_closed_and_has_the_right_volume() {
-        let start = std::time::Instant::now();
-        let m = mesh(&Scene::bat16(), &Detail::even(1e-3)).unwrap();
-        let took = start.elapsed();
-        let (least, few) = angles(&m);
-        let (count, nodes) = (m.triangles.len(), m.nodes.len());
-        eprintln!("{count} triangles, {nodes} nodes in {took:?}, angles {least} {few}");
-        let board = (0.13 * 0.085 - (4.0 - PI) * 4e-6) * 1.6e-3;
-        let cans = 3.0 * PI * 6.25e-3f64.powi(2) * 20e-3;
-        assert!((m.volume() / (board + cans) - 1.0).abs() < 1e-4);
-        assert!(m.longest() <= 1e-3, "{}", m.longest());
-        assert!(least > 20.0 && few == 0.0);
     }
 }

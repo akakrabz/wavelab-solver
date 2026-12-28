@@ -1,6 +1,7 @@
-# Hansen and Woodyard: 2.5 dB for nothing?
-# See: The same ten end-fire sources with 108° per step instead of 90° never add up fully, yet the beam shrinks from 69° to 39° and the gain rises from 10 to 12.5 dBi. The bill is the side lobes: -9.1 dB instead of -13.
-# Try: `set phase_deg -120` is too much of a good thing: the lobe at 41° beats the beam and the gain falls to 6.7 dBi.
+# Hansen and Woodyard: 2.5 dB more gain
+# See: Ten end-fire sources λ/4 apart, each 108° behind the one before instead of 90°. The beam is 39° wide with 12.5 dBi. With 90° it would be 69° wide with 10.0 dBi. The first side lobe (yellow) is higher, −9.1 dB instead of −13.0 dB.
+# Why: With 90° per step all ten waves add fully along the row. Hansen and Woodyard delay each source by 180° / N more, here 18°. Now the waves add to only 64 % even along the row, but beside it they add to much less, so the beam is narrower. Directivity compares the beam with the average over all directions, and that average has fallen more than the beam. In the plot below, the shaded part, which holds all real directions, stops short of the peak at ψ = 0.
+# Try: `set phase_deg -120` is too much: the lobe at 41° is now stronger than the beam along the row, and the gain falls to 6.7 dBi.
 new
 theme dark
 tab antenna

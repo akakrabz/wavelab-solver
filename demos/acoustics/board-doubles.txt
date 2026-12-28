@@ -1,6 +1,7 @@
 # A board doubles the sound, almost
-# See: one microphone in the middle of a bare 60 × 50 mm board, 30 kHz. An endless plate would give +6.0 dB over open air everywhere in front (dashed line); the edges send sound back and make it ripple between about +5.1 and +7.3 dB up to 60° along the board. Below the board it stays under 0 dB.
-# Try: `set acoustics.frequency 10kHz`, then `solve`: the board is now less than 2 λ wide, and straight up the +6.3 dB shrink to +1.6 dB.
+# See: One microphone in the middle of a bare 60 × 50 mm board at 30 kHz. The lower left plot is its level over direction; 0 dB is the same microphone in open air. An endless plate would give +6.0 dB from everywhere in front (dashed line). The board ripples about that, from +5.1 to +7.3 dB between −60° and 60°. From below the board the level stays under 0 dB.
+# Why: At a rigid wall a wave and its reflection add in step: twice the pressure, 20·log₁₀(2) = 6.0 dB. A real board ends. Its edges send weaker waves of their own back to the microphone, in step with the direct sound from some directions and out of step from others: that is the ripple. Here λ = c / f = 11.4 mm, so the board is 5 λ wide and nearly acts like the endless plate. The smaller it is against λ, the more the edges change.
+# Try: `set acoustics.frequency 10kHz`, then `solve`: the board is now less than 2 λ wide. Straight up the level falls from +6.3 to +1.6 dB, and at ±38° it rises to +8.9 dB.
 new
 theme dark
 tab acoustics

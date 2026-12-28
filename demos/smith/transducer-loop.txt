@@ -1,5 +1,6 @@
 # A 40 kHz transducer draws a loop
-# See: Model of an ultrasonic speaker, 500 Ω, 86 mH and 0.18 nF in series beside its own 2.4 nF, one bead every 100 Hz on a 500 Ω chart. Red: the 2.4 nF pull the loop down, to 458 − j138 Ω at 40 kHz; green: a coil of 6.6 mH in parallel takes them away, and 40 kHz lands in the centre.
+# See: Model of an ultrasonic speaker on a 500 Ω chart, one bead every 100 Hz from 38 to 43 kHz. Red is the speaker alone, 458 − j138 Ω at 40 kHz. Green has a coil of 6.6 mH in parallel: its loop lies evenly about the axis, and 40 kHz is in the centre.
+# Why: The moving part acts like 500 Ω, 86 mH and 0.184 nF in series, resonant at 40 kHz. The electrodes add a capacitor of 2.4 nF beside it, −1 / (2πfC) = −1658 Ω at 40 kHz, which pulls the red loop down. A coil with the same reactance in parallel, L = 1 / ((2πf)² · C) = 6.6 mH, supplies the capacitor's current, and only the 500 Ω remain. The amplifier then gives only the current that does work.
 # Try: `set z0 50` shows why 50 Ω equipment is no use here: both loops hang at the open end, and even with the coil the SWR at 40 kHz is 10.
 # Picture: 1200x800 dark 1.8
 new

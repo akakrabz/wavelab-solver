@@ -68,22 +68,14 @@ fn count(n: usize, one: &str, many: &str) -> String {
 /// A bar `width` characters wide, such as `███▌░░░░` for 0.44.
 pub fn bar(fraction: f32, width: usize) -> String {
     const PARTS: [char; 7] = ['▏', '▎', '▍', '▌', '▋', '▊', '▉'];
-    let fraction = if fraction.is_nan() {
-        0.0
-    } else {
-        fraction.clamp(0.0, 1.0)
-    };
-    let eighths = (f64::from(fraction) * width as f64 * 8.0).round() as usize;
+    // not a number is an empty bar
+    let eighths = (f64::from(fraction.clamp(0.0, 1.0)) * width as f64 * 8.0).round() as usize;
     let full = eighths / 8;
     let part = (eighths % 8).checked_sub(1).map(|i| PARTS[i]);
     let empty = width - full - usize::from(part.is_some());
-    "█"
-        .chars()
-        .cycle()
-        .take(full)
-        .chain(part)
-        .chain("░".chars().cycle().take(empty))
-        .collect()
+    let mut text = "█".repeat(full);
+    text.extend(part);
+    text + &"░".repeat(empty)
 }
 
 /// Lines of a label and what is known, joined by commas.

@@ -115,24 +115,12 @@ impl MediaState {
         self.medium.wave(self.freq_hz)
     }
 
-    pub fn interface(&self) -> Interface {
+    pub(crate) fn interface(&self) -> Interface {
         Interface::new(&self.medium1, &self.medium, self.freq_hz)
     }
 
-    /// Switch conduction off or back on.
-    pub fn set_lossless(&mut self, lossless: bool) {
-        if lossless {
-            if self.medium.sigma > 0.0 {
-                self.sigma_memory = self.medium.sigma;
-            }
-            self.medium.sigma = 0.0;
-        } else if self.medium.sigma == 0.0 {
-            self.medium.sigma = self.sigma_memory.max(1e-6);
-        }
-    }
-
     /// Window length in metres.
-    pub fn span(&self) -> f64 {
+    pub(crate) fn span(&self) -> f64 {
         let w = self.wave();
         let wl = w.wavelength();
         if !self.auto_span {
@@ -152,7 +140,7 @@ impl MediaState {
     }
 
     /// Windows left and right of a boundary.
-    pub fn boundary_spans(&self) -> (f64, f64) {
+    pub(crate) fn boundary_spans(&self) -> (f64, f64) {
         let i = self.interface();
         let left = (2.0 * i.w1.wavelength()).min(1.5 * i.w1.depth());
         let right = if self.auto_span {
@@ -164,7 +152,7 @@ impl MediaState {
     }
 
     /// The synthesized pulse, rebuilt on change.
-    pub fn pulse(&mut self) -> &Pulse {
+    pub(crate) fn pulse(&mut self) -> &Pulse {
         let key = PulseKey {
             medium: self.medium,
             spec: PulseSpec {
@@ -173,9 +161,10 @@ impl MediaState {
             },
             span: self.span(),
         };
-        if self.pulse.as_ref().map(|(k, _)| *k) != Some(key) {
-            self.pulse = Some((key, Pulse::new(&key.medium, key.spec, key.span)));
+        if self.pulse.as_ref().is_some_and(|(k, _)| *k != key) {
+            self.pulse = None;
         }
-        &self.pulse.as_ref().unwrap().1
+        let build = || (key, Pulse::new(&key.medium, key.spec, key.span));
+        &self.pulse.get_or_insert_with(build).1
     }
 }

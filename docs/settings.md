@@ -383,10 +383,10 @@ set smith.points '[{ name = "A", gamma = [0.2, 0.1] }, { name = "B", gamma = [0.
 | `ultrasound.array.columns` | Elements along x. Only with layout = grid | whole number, 1 to 20 | 8 |
 | `ultrasound.array.dead_elements` | Elements switched off, counted from 0 | a list of at most 400, each whole number, 0 to 399 | none |
 | `ultrasound.array.diameter` | Radiating face of one element | 10 nm to 3 m | 9 mm |
-| `ultrasound.array.frequency` | Frequency | 20 kHz to 20 MHz | 40 kHz |
+| `ultrasound.array.frequency` | Frequency | 20 kHz to 1 GHz | 40 kHz |
 | `ultrasound.array.layout` | Arrangement of the elements | `line`, `grid`, `hex`, `spiral` | `grid` |
 | `ultrasound.array.output` | Pressure amplitude of one element at 1 m on its axis, without absorption | 1 µPa to 10 MPa | 2.7 Pa |
-| `ultrasound.array.pitch` | Distance between centres of neighbours | 1 µm to 2 m | 10 mm |
+| `ultrasound.array.pitch` | Distance between centres of neighbours | 100 nm to 2 m | 10 mm |
 | `ultrasound.array.rows` | Elements along y. Only with layout = grid | whole number, 1 to 20 | 8 |
 | `ultrasound.array.elements` | Number of elements. Only with layout = line or spiral | whole number, 1 to 128 in a line, to 256 in a spiral | 64 |
 | `ultrasound.array.rings` | Rings round the middle element. Only with layout = hex | whole number, 0 to 10 | 4 |
@@ -401,7 +401,7 @@ set smith.points '[{ name = "A", gamma = [0.2, 0.1] }, { name = "B", gamma = [0.
 | `ultrasound.beam.contrast` | Raise it to see weak waves | 1 to 20 | 2 |
 | `ultrasound.beam.full_colour` | Pressure at full colour | `auto` or 1 µPa to 1 TPa | `auto` |
 | `ultrasound.beam.low_picture` | Picture below | `pattern`, `along-the-beam` | `pattern` |
-| `ultrasound.beam.map_height` | How far the map reaches | `auto` or 100 µm to 100 m | `auto` |
+| `ultrasound.beam.map_height` | How far the map reaches | `auto` or 1 µm to 100 m | `auto` |
 | `ultrasound.beam.near_field_end` | End of the near field | on, off | on |
 | `ultrasound.beam.outline` | −6 dB outline | on, off | on |
 | `ultrasound.beam.pattern_far_away` | Pattern far away instead of at the target's range | on, off | off |

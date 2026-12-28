@@ -1,18 +1,21 @@
 //! An emitter's fields in a 3-D box.
 //!
 //! [`show`] draws; [`panels`] holds controls.
-//! Layers live in [`layers`], one per file.
+//! Layers live in `layers`, one per file.
 
-pub mod layers;
-pub mod model;
+mod layers;
+mod model;
 pub mod panels;
-pub mod presets;
+mod presets;
 mod settings;
-pub mod source;
-pub mod state;
-pub mod view;
+mod source;
+mod state;
+mod vec3;
+mod view;
 
-pub use model::{describe, ElementGeom, FieldSource, Phasor3, Pose};
-pub use presets::{Preset, PRESETS};
+#[cfg(test)]
+mod frame_tests;
+
+pub use presets::PRESETS;
 pub use state::FieldState;
 pub use view::show;

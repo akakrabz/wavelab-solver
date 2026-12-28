@@ -1,6 +1,7 @@
 # The shadow of a can
-# See: sound goes the same way back, so the microphone sends here: 30 kHz, λ = 11.4 mm, beside a can 12.5 mm wide. The near side of the can is bright; behind it the board lies in a shadow, with a streak more than 30 dB down.
-# Try: `set acoustics.slice.plane x-y`, then `set acoustics.slice.at 10mm`: the slice lies flat, 10 mm over the board, and shows the shadow from above.
+# See: The microphone m1 sends at 30 kHz beside a can 12.5 mm wide. The near side of the can is bright. Behind it the board lies in shadow, with a dark streak more than 30 dB down. A second streak on the other side is hidden by the can.
+# Why: Sound takes the same way in both directions: where the microphone is loud as a sender, it also hears well. A sharp shadow needs an obstacle many wavelengths wide. Here λ = c / f = 11.4 mm and the can is only 1.1 λ wide, so sound bends round it on both sides (diffraction). Straight behind the can both paths are equally long and the waves add. A little to each side one path is λ/2 = 5.7 mm longer, and they cancel: the dark streaks.
+# Try: `set acoustics.slice.plane x-y`, then `set acoustics.slice.at 10mm`: the slice lies flat, 10 mm over the board, and shows the shadow from above with both streaks.
 new
 theme dark
 tab acoustics

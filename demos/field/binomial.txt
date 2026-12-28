@@ -1,6 +1,7 @@
 # Five dipoles without side lobes
-# See: currents 1:4:6:4:1 at λ/2 spacing. The pattern factor is cos⁴, which has one beam to each side and nothing else: the walls fade evenly to dark. D = 7.85.
-# Try: `set field.taper uniform`: a side lobe 12 dB down appears beside the beam, which gets narrower, 21° instead of 30°, and D rises to 10.6.
+# See: Five upright dipoles, λ/2 apart, and the power that arrives at the walls. The wall in front of the row has one bright band that fades to dark on both sides, with no second one. Directivity 7.85.
+# Why: The dipoles carry currents of 1 : 4 : 6 : 4 : 1, the coefficients of (1 + x)⁴. Let ψ be the phase between the waves of two neighbours in some direction. The five waves then add up to cos⁴(ψ/2), which has one maximum and falls to zero without rising again. So there are no side lobes, the weaker beams beside the main one. The price is a wider beam: the outer dipoles do little, and the row acts as a shorter one.
+# Try: `set field.taper uniform`: with five equal currents the beam gets narrower, 21° instead of 30°, and the directivity rises to 10.6, but side lobes 12 dB below the beam appear beside it.
 new
 theme dark
 tab field

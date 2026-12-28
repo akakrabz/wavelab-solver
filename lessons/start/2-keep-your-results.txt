@@ -1,0 +1,54 @@
+# Keep your results
+# About: You can save a project, make a picture for a report, write the numbers to a file, and repeat all of it with one command.
+new
+tab line
+set line.z0 70.71
+set line.load_r 100
+set line.load_x 0
+set line.length_wl 0.1
+set line.probe 0
+
+## A result to keep
+# A line of 70.71 Ω joins a generator of 50 Ω to a load of 100 Ω. A quarter wavelength long, it turns the load into Z₀² / 100 Ω = 50 Ω, and the generator gives all it can. Set λ long to 0.250: drag its slider to the right, or click the number and type. On the right Z in is then 50.00 Ω, and delivered / available is 100.0 %.
+# Point: λ long
+# Goal: line.length_wl 0.249..0.251
+# Answer: set line.length_wl 0.25
+
+## Save the project
+set line.length_wl 0.25
+# In the menu File, Save as… writes a project: every setting of every tab, as plain text in a file that ends in .wavelab. In the console “save quarter-wave” does the same, and “load quarter-wave” opens it again. The title of the window then names the file.
+# To compare two projects side by side, start the app twice.
+# Point: File
+
+## From one tab to the next
+set smith.z0 70.71
+set smith.points '[{ name = "L", impedance = [100, 0] }, { name = "probe", gamma = [-0.17157752914299107, 0] }]'
+set smith.selected 1
+set smith.construction.kind move
+set smith.construction.from [0.17157752914299107, 0]
+set smith.construction.distance_wl 0.25
+# Some buttons carry a result to another tab. Click Show on Smith chart in the second row. The Smith chart opens with this load, L, and the path along the line to the probe, half a turn. Its Z₀ is that of the line, 70.71 Ω, and the readout says Z = 50.00 Ω at the probe, which stands at the generator.
+# Point: Show on Smith chart
+# Goal: open smith
+# Answer: tab smith
+
+## White paper
+tab line
+# For a report a white page is better than a dark one. Click Render at the right of the top row. In the window that opens, choose paper: white background and thin ink, in all tabs. Escape closes the window.
+# Point: Render
+# Goal: look.style paper
+# Answer: set look.style paper
+
+## The picture
+set look.style paper
+# Save picture… in the menu File saves the open tab without its panels, as a PNG. In the console you also choose the size: “picture quarter-wave.png 900x600 3” makes 900 × 600 points with 3 pixels for each, so 2700 × 1800 pixels. Files go to the folder that `folder` shows, and `files` lists what is in it.
+
+## The numbers
+# `report` prints the right panel as text in the console, where you can copy it. “log session.txt” writes all that the console has printed so far into a file. The commands save, picture, log and record keep a file that exists already; add --replace to write over it.
+
+## Once more, from a file
+set look.style default
+# In the console “record steps.txt” writes down what you click and type, until “record stop”. The result is a command file with one command on each line, which any text editor opens. “run steps.txt” does it all again. In a terminal, “wavelab-solver --run steps.txt” does it without a window. With a picture command in the file, change one number and you have the next picture.
+
+## What you know now
+# A project keeps the settings, a picture and a report keep the result, and a command file keeps the way to it. All three are plain files that you can hand in. Go on with `demo match-at-three-f`, a quarter-wave line at three times its frequency, and `demo quarter-wave-two-places`, two such lines on the Smith chart.

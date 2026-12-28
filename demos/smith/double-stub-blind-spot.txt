@@ -1,5 +1,6 @@
 # The blind spot of a double stub
-# See: Two shorted stubs of λ/8, set λ/8 apart, match 12.5 − j37.5 Ω: stub 1 moves it to the grey ring, the line turns that ring onto g = 1, and stub 2 goes to the centre. The circles of the red field, g > 2, never meet the grey ring, so no load in there can be matched.
+# See: Two shorted stubs match 12.5 − j37.5 Ω. Blue: stub 1 moves the load to the grey ring. Yellow: λ/8 of line turns it onto the circle g = 1. Green: stub 2 takes it to the centre. The grey ring never enters the red field, g > 2.
+# Why: A stub is a short piece of line beside the main one. It changes only b in the admittance y = g + jb. The grey ring holds all points that the line between the stubs turns onto g = 1. Its largest g is 1 / sin²(360° · d / λ), 2 for d = λ/8. Here y goes from 0.4 + j1.2 to 0.4 + j0.2, 1 + j1 and 1. More than g = 2 needs another spacing.
 # Try: `set points.159.impedance [15, 10]` puts the load into the red field, at g = 2.31, where stub 1 can only push it round inside.
 # Picture: 1200x800 dark 1.8
 new

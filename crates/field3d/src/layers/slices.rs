@@ -8,14 +8,16 @@ use lab_ui::knobs::Slider;
 use lab_ui::scene3d::{seg_line, ColourBar, Scene, V3};
 use lab_ui::settings::{Fields, Flag, Num, OneOf};
 use lab_ui::theme::mix;
-use lab_ui::{NumberBox, Palette, Reads};
-use rf_core::C64;
+use lab_ui::widgets::line;
+use lab_ui::{fmt, NumberBox, Palette};
+use rf_core::{magnitude, poynting, CVec3, C64};
 use std::f64::consts::TAU;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use super::{Layer, LayerCtx, OFFSET_WL};
-use crate::model::{segment_distance, ElementGeom, Phasor3};
+use super::{Layer, LayerCtx, Rows, OFFSET_WL};
+use crate::model::ElementGeom;
+use crate::vec3::{dot, len, segment_distance, sub, P3};
 
 /// Normal of the plane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +83,8 @@ const QUANTITIES: [(Quantity, &str); 10] = [
     (Quantity::Scalar, "scalar"),
 ];
 
+const XYZ: [&str; 3] = ["x", "y", "z"];
+
 /// Pixels per side.
 const DETAIL: [(usize, &str); 3] = [(96, "low"), (144, "mid"), (208, "high")];
 const OPACITY: RangeInclusive<f32> = 0.2..=1.0;
@@ -89,21 +93,7 @@ const OPACITY: RangeInclusive<f32> = 0.2..=1.0;
 const DB_RANGE: f32 = 40.0;
 
 impl Quantity {
-    const ALL: [Quantity; 10] = [
-        Quantity::E(0),
-        Quantity::E(1),
-        Quantity::E(2),
-        Quantity::H(0),
-        Quantity::H(1),
-        Quantity::H(2),
-        Quantity::Amplitude,
-        Quantity::Power,
-        Quantity::Energy,
-        Quantity::Scalar,
-    ];
-
     fn name(self) -> String {
-        const XYZ: [&str; 3] = ["x", "y", "z"];
         match self {
             Quantity::E(i) => format!("E{}", XYZ[i]),
             Quantity::H(i) => format!("ηH{}", XYZ[i]),
@@ -134,15 +124,14 @@ const LUT: usize = 256;
 const COARSE: usize = 48;
 
 pub struct Slices {
-    on: bool,
     pub normal: Normal,
     /// Offset from the emitter, wavelengths.
-    pub offset: f64,
+    offset: f64,
     pub quantity: Quantity,
-    pub res: usize,
-    pub opacity: f32,
+    res: usize,
+    opacity: f32,
     /// Weak field fades to clear.
-    pub glow: bool,
+    glow: bool,
     /// Multiply by distance r.
     pub compensate: bool,
     // caches below
@@ -200,7 +189,6 @@ impl Samples {
 impl Default for Slices {
     fn default() -> Self {
         Self {
-            on: true,
             normal: Normal::Y,
             offset: 0.0,
             quantity: Quantity::E(2),
@@ -224,16 +212,8 @@ impl Default for Slices {
 }
 
 impl Slices {
-    /// Show this layer on a plane.
-    pub fn set_enabled_plane(&mut self, normal: Normal) {
-        self.on = true;
-        self.normal = normal;
-        self.offset = 0.0;
-        self.painted = None;
-    }
-
     /// World point of a pixel centre.
-    fn point(&self, n: usize, col: usize, row: usize) -> [f64; 3] {
+    fn point(&self, n: usize, col: usize, row: usize) -> P3 {
         let step = 2.0 * self.half / n as f64;
         let (a, b) = self.normal.spans();
         let mut p = [0.0; 3];
@@ -253,19 +233,14 @@ impl Slices {
     }
 
     fn build_lut(&mut self, pal: &Palette) {
-        let key = (
-            pal.key(),
-            self.glow,
-            self.opacity.to_bits(),
-            self.effective().signed(),
-        );
+        let signed = self.effective().signed();
+        let key = (pal.key(), self.glow, self.opacity.to_bits(), signed);
         if self.lut_key == Some(key) {
             return;
         }
         self.lut_key = Some(key);
         // paused pictures need it too
         self.painted = None;
-        let animated = key.3; // signed map
         let white = if pal.dark {
             Color32::from_rgb(255, 246, 225)
         } else {
@@ -274,19 +249,19 @@ impl Slices {
         self.lut = (0..LUT)
             .map(|i| {
                 let x = i as f32 / (LUT - 1) as f32;
-                let (m, base) = if animated {
+                let (m, base) = if signed {
                     let v = 2.0 * x - 1.0;
                     (v.abs(), if v < 0.0 { pal.e } else { pal.h })
                 } else {
                     (x, pal.level(x))
                 };
                 let hot = ((m - 0.75) / 0.25).clamp(0.0, 1.0) * 0.45;
-                let c = mix(base, white, if animated { hot } else { 0.0 });
+                let c = mix(base, white, if signed { hot } else { 0.0 });
                 let (c, a) = if self.glow {
                     (c, self.opacity * (0.12 + 0.88 * m.powf(0.85)))
                 } else {
-                    let floor = if animated { pal.bg } else { pal.level(0.0) };
-                    (mix(floor, c, if animated { m } else { 1.0 }), self.opacity)
+                    let floor = if signed { pal.bg } else { pal.level(0.0) };
+                    (mix(floor, c, if signed { m } else { 1.0 }), self.opacity)
                 };
                 Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (a * 255.0) as u8)
             })
@@ -347,7 +322,7 @@ impl Slices {
         let zero = C64::new(0.0, 0.0);
         let mut pts = vec![[0.0; 3]; n];
         let (mut e, mut h) = (vec![[zero; 3]; n], vec![[zero; 3]; n]);
-        let src = ctx.source;
+        let src = &ctx.source;
         let end = (g.rows + rows).min(n);
         for row in g.rows..end {
             for (col, p) in pts.iter_mut().enumerate() {
@@ -362,8 +337,8 @@ impl Slices {
                 let (v, dc) = match q {
                     Quantity::E(k) => (e[i][k], 0.0),
                     Quantity::H(k) => (h[i][k], 0.0),
-                    Quantity::Amplitude => (C64::new(size(&e[i]), 0.0), 0.0),
-                    Quantity::Power => (C64::new(power(&e[i], &h[i]), 0.0), 0.0),
+                    Quantity::Amplitude => (C64::new(magnitude(&e[i]), 0.0), 0.0),
+                    Quantity::Power => (C64::new(len(poynting(&e[i], &h[i])), 0.0), 0.0),
                     Quantity::Energy => energy(&e[i], &h[i]),
                     Quantity::Scalar => (src.scalar(pts[i]), 0.0),
                 };
@@ -383,7 +358,7 @@ impl Slices {
         let n = g.n;
         let q = self.effective();
         let tol = 1.2 * 2.0 * self.half / n as f64;
-        g.masked = self.wire_pixels(n, ctx.source.elements(), tol);
+        g.masked = self.wire_pixels(n, &ctx.source.elements, tol);
         for i in &g.masked {
             g.re[*i as usize] = 0.0;
             g.im[*i as usize] = 0.0;
@@ -391,11 +366,8 @@ impl Slices {
         if self.compensate {
             let squared = matches!(q, Quantity::Power | Quantity::Energy);
             for i in 0..n * n {
-                let d = {
-                    let p = self.point(n, i % n, i / n);
-                    [0, 1, 2].map(|k| p[k] - ctx.emitter[k])
-                };
-                let r2 = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) as f32;
+                let d = sub(self.point(n, i % n, i / n), ctx.emitter);
+                let r2 = dot(d, d) as f32;
                 let k = if squared { r2 } else { r2.sqrt() };
                 g.re[i] *= k;
                 g.im[i] *= k;
@@ -422,8 +394,7 @@ impl Slices {
         let step = 2.0 * self.half / n as f64;
         let mut hit = Vec::new();
         for g in wires {
-            let end = |s: f64| [0, 1, 2].map(|k| g.centre[k] + s * g.half_len * g.axis[k]);
-            let (p, q) = (end(-1.0), end(1.0));
+            let [p, q] = g.ends();
             // pixel range of the wire's box
             let range = |k: usize| {
                 let (lo, hi) = (p[k].min(q[k]) - tol, p[k].max(q[k]) + tol);
@@ -446,10 +417,9 @@ impl Slices {
     }
 
     fn caption_text(&self) -> String {
-        const XYZ: [&str; 3] = ["x", "y", "z"];
         let q = self.effective();
         let what = match q {
-            Quantity::Amplitude => "|E| peak".to_owned(),
+            Quantity::Amplitude => q.name(),
             Quantity::Power => "<S> dB".to_owned(),
             Quantity::Energy => "energy density u(t)".to_owned(),
             Quantity::Scalar => "Re{ψ e^{jωt}}".to_owned(),
@@ -458,7 +428,7 @@ impl Slices {
         format!(
             "{what} on {} = {} λ",
             XYZ[self.normal.index()],
-            lab_ui::fmt::fixed(self.at, 2)
+            fmt::fixed(self.at, 2)
         )
     }
 }
@@ -469,29 +439,13 @@ fn soft(v: f32) -> f32 {
     v / (1.0 + v * v).sqrt()
 }
 
-/// |½Re(E × (ηH)*)|, i.e. η|<S>|.
-fn power(e: &[C64; 3], h: &[C64; 3]) -> f64 {
-    let hc = h.map(|c| c.conj());
-    let s = [
-        (e[1] * hc[2] - e[2] * hc[1]).re,
-        (e[2] * hc[0] - e[0] * hc[2]).re,
-        (e[0] * hc[1] - e[1] * hc[0]).re,
-    ];
-    0.5 * (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt()
-}
-
 /// u/ε = A + Re{B·e^{2jωt}}, gives (B,A).
 ///
 /// u = ½ε|E(t)|² + ½μ|H(t)|².
-fn energy(e: &[C64; 3], h: &[C64; 3]) -> (C64, f64) {
-    let sq = |v: &[C64; 3]| v.iter().map(|c| c * c).sum::<C64>();
-    let n2 = |v: &[C64; 3]| v.iter().map(|c| c.norm_sqr()).sum::<f64>();
+fn energy(e: &CVec3, h: &CVec3) -> (C64, f64) {
+    let sq = |v: &CVec3| v.iter().map(|c| c * c).sum::<C64>();
+    let n2 = |v: &CVec3| v.iter().map(|c| c.norm_sqr()).sum::<f64>();
     (0.25 * (sq(e) + sq(h)), 0.25 * (n2(e) + n2(h)))
-}
-
-/// Peak magnitude over a cycle.
-fn size(v: &Phasor3) -> f64 {
-    v.iter().map(|c| c.norm_sqr()).sum::<f64>().sqrt()
 }
 
 /// Power to 0…1 over `DB_RANGE` dB.
@@ -521,6 +475,13 @@ fn brightness(g: &Samples) -> f32 {
     *mags.select_nth_unstable_by(at, f32::total_cmp).1
 }
 
+/// Slider for the place of a plane; also for glyphs.
+pub fn offset(ui: &mut Ui, offset: &mut f64, half: f64) {
+    line(ui, "offset", offset, -2.0 * half..=2.0 * half, "λ", 2)
+        .inner
+        .on_hover_text("From the emitter centre, along the plane normal");
+}
+
 impl Layer for Slices {
     fn name(&self) -> &'static str {
         "Field slice"
@@ -532,7 +493,6 @@ impl Layer for Slices {
 
     fn settings(&self, s: &mut Fields) -> Box<dyn Layer> {
         Box::new(Self {
-            on: s.get("on", self.on, Flag),
             normal: s.get("plane", self.normal, OneOf(&Normal::WORDS)),
             offset: s.get("offset_wl", self.offset, Num(OFFSET_WL, "wavelengths")),
             quantity: s.get("quantity", self.quantity, OneOf(&QUANTITIES)),
@@ -542,14 +502,6 @@ impl Layer for Slices {
             compensate: s.get("times_r", self.compensate, Flag),
             ..Self::default()
         })
-    }
-
-    fn enabled(&self) -> bool {
-        self.on
-    }
-
-    fn set_enabled(&mut self, on: bool) {
-        self.on = on;
     }
 
     fn controls(&mut self, ui: &mut Ui, ctx: &LayerCtx) -> bool {
@@ -562,26 +514,16 @@ impl Layer for Slices {
         );
         ui.horizontal(|ui| {
             ui.label("plane");
-            for (n, label) in [(Normal::X, "y–z"), (Normal::Y, "x–z"), (Normal::Z, "x–y")] {
-                ui.selectable_value(&mut self.normal, n, label);
+            for (n, _) in Normal::WORDS {
+                ui.selectable_value(&mut self.normal, n, n.plane_name());
             }
         });
-        ui.horizontal(|ui| {
-            ui.label("offset");
-            let h = ctx.half;
-            ui.add(
-                Slider::new(&mut self.offset, -2.0 * h..=2.0 * h)
-                    .clamping(egui::SliderClamping::Edits)
-                    .suffix(" λ")
-                    .reads(Reads::new("λ", -2.0 * h..=2.0 * h).fixed(2)),
-            )
-            .on_hover_text("From the emitter centre, along the plane normal");
-        });
-        let vector = ctx.source.eh(ctx.emitter).is_some();
+        offset(ui, &mut self.offset, ctx.half);
+        let vector = ctx.source.has_vectors();
         ComboBox::from_id_salt("field3d_slice_q")
             .selected_text(self.quantity.name())
             .show_ui(ui, |ui| {
-                for q in Quantity::ALL {
+                for (q, _) in QUANTITIES {
                     let ok = vector || q == Quantity::Scalar;
                     ui.add_enabled_ui(ok, |ui| {
                         ui.selectable_value(&mut self.quantity, q, q.name());
@@ -603,7 +545,6 @@ impl Layer for Slices {
         });
         ui.add(
             Slider::new(&mut self.opacity, OPACITY)
-                .clamping(egui::SliderClamping::Edits)
                 .text("opacity")
                 .unit("", OPACITY),
         );
@@ -633,8 +574,8 @@ impl Layer for Slices {
     fn rebuild(&mut self, ctx: &LayerCtx) {
         self.half = ctx.half;
         let k = self.normal.index();
-        self.at = (ctx.emitter[k] + self.offset).clamp(ctx.min[k], ctx.max[k]);
-        self.scalar_only = ctx.source.eh(ctx.emitter).is_none();
+        self.at = (ctx.emitter[k] + self.offset).clamp(-ctx.half, ctx.half);
+        self.scalar_only = !ctx.source.has_vectors();
         // coarse now, full detail over frames
         let n = self.coarse_side(ctx);
         let mut g = Samples::new(n);
@@ -733,7 +674,6 @@ impl Layer for Slices {
             })
             .collect();
         let title = match q {
-            Quantity::Amplitude => "|E| peak".to_owned(),
             Quantity::Power => "<S>".to_owned(),
             Quantity::Energy => "u(t)".to_owned(),
             Quantity::Scalar => "ψ (scalar)".to_owned(),
@@ -755,73 +695,49 @@ impl Layer for Slices {
         })
     }
 
-    fn readout(&self, _ctx: &LayerCtx) -> Vec<(String, String)> {
+    fn readout(&self, _ctx: &LayerCtx) -> Rows {
         let plane = format!("{} plane, {}² px", self.normal.plane_name(), self.res);
         let scale = match self.effective() {
             Quantity::Power => "dB below plane max",
             _ => "relative, soft clip",
         };
-        vec![
-            ("Slice".into(), plane),
-            ("Colour scale".into(), scale.into()),
-        ]
+        vec![("Slice", plane), ("Colour scale", scale.into())]
     }
 
     fn caption(&self) -> Option<String> {
         Some(self.caption_text())
     }
-
-    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::ctx_for;
     use super::*;
-    use crate::model::Pose;
-    use crate::source::make_source;
-    use lab_ui::scene3d::Camera;
     use rf_core::{Antenna, Element};
+
+    fn built(mut s: Slices) -> Slices {
+        let ctx = ctx_for(Antenna::single(Element::Dipole { len_wl: 0.5 }), 2.0);
+        s.rebuild(&ctx);
+        s.build_lut(&ctx.pal);
+        s
+    }
 
     #[test]
     fn rebuild_fills_and_masks_the_wire() {
-        let src = make_source(
-            &Antenna::single(Element::Dipole { len_wl: 0.5 }),
-            &Pose::default(),
-        );
-        let cam = Camera::new(V3::ZERO, 0.0, 0.3, 10.0);
-        let ctx = LayerCtx {
-            source: src.as_ref(),
-            half: 2.0,
-            min: [-2.0; 3],
-            max: [2.0; 3],
-            wavelength_m: 1.0,
-            pal: Palette::new(true),
-            generation: 1,
-            camera: &cam,
-            emitter: [0.0; 3],
-            interacting: false,
-            beam: None,
-            budget: std::cell::Cell::new(LayerCtx::BUDGET),
-        };
-        let mut s = Slices {
+        let s = built(Slices {
             res: 64,
             ..Default::default()
-        };
-        s.rebuild(&ctx);
+        });
         assert_eq!(s.grid.re.len(), 64 * 64);
         assert!(!s.grid.masked.is_empty(), "wire crosses the x–z plane");
         // same pixels as the point test
-        let tol = 1.2 * 4.0 / 64.0;
-        let slow: Vec<u32> = (0..64 * 64)
-            .filter(|i| {
-                let p = s.point(64, *i as usize % 64, *i as usize / 64);
-                src.near_wire(p, tol)
-            })
-            .collect();
+        let ctx = ctx_for(Antenna::single(Element::Dipole { len_wl: 0.5 }), 2.0);
+        let near = |i: &u32| {
+            let p = s.point(64, *i as usize % 64, *i as usize / 64);
+            ctx.source.near_wire(p, 1.2 * 4.0 / 64.0)
+        };
+        let slow: Vec<u32> = (0..64 * 64).filter(near).collect();
         assert_eq!(s.grid.masked, slow);
-        s.build_lut(&ctx.pal);
         let mut img = ColorImage::default();
         s.paint_image(0.3, &mut img);
         assert_eq!(img.size, [64, 64]);
@@ -837,54 +753,29 @@ mod tests {
         let (b, a) = energy(&e, &h);
         for wt in [0.0, 0.4, 1.3, 2.9] {
             let rot = C64::from_polar(1.0, wt);
-            let inst = |v: &[C64; 3]| v.iter().map(|c| (c * rot).re.powi(2)).sum::<f64>();
+            let inst = |v: &CVec3| v.iter().map(|c| (c * rot).re.powi(2)).sum::<f64>();
             let direct = 0.5 * (inst(&e) + inst(&h));
             let split = a + (b * C64::from_polar(1.0, 2.0 * wt)).re;
             assert!((direct - split).abs() < 1e-12);
         }
-        // plane wave: ⟨S⟩ = |E|²/2η
-        let e = [C64::new(2.0, 0.0), C64::new(0.0, 0.0), C64::new(0.0, 0.0)];
-        let h = [C64::new(0.0, 0.0), C64::new(2.0, 0.0), C64::new(0.0, 0.0)];
-        assert!((power(&e, &h) - 2.0).abs() < 1e-12);
     }
 
     #[test]
     fn power_slice_maps_decibels() {
-        let src = make_source(
-            &Antenna::single(Element::Dipole { len_wl: 0.5 }),
-            &Pose::default(),
-        );
-        let cam = Camera::new(V3::ZERO, 0.0, 0.3, 10.0);
-        let ctx = LayerCtx {
-            source: src.as_ref(),
-            half: 2.0,
-            min: [-2.0; 3],
-            max: [2.0; 3],
-            wavelength_m: 1.0,
-            pal: Palette::new(false),
-            generation: 1,
-            camera: &cam,
-            emitter: [0.0; 3],
-            interacting: false,
-            beam: None,
-            budget: std::cell::Cell::new(LayerCtx::BUDGET),
-        };
-        let mut s = Slices {
+        let mut s = built(Slices {
             res: 48,
             quantity: Quantity::Power,
             compensate: true,
             ..Default::default()
-        };
-        s.rebuild(&ctx);
-        let top = s.grid.re.iter().cloned().fold(0.0, f32::max);
+        });
+        let top = s.grid.re.iter().copied().fold(0.0, f32::max);
         assert!((top - 1.0).abs() < 1e-6);
         assert!(s.grid.re.iter().all(|v| (0.0..=1.0).contains(v)));
         // r²·S: broadside beats near-axis
         let px = |c: usize, r: usize| s.grid.re[r * 48 + c];
         assert!(px(2, 24) > px(26, 2));
         s.quantity = Quantity::Energy;
-        s.rebuild(&ctx);
-        s.build_lut(&ctx.pal);
+        let s = built(s);
         let mut img = ColorImage::default();
         s.paint_image(0.7, &mut img);
         assert_eq!((img.size, img.pixels.len()), ([48, 48], 48 * 48));
@@ -896,53 +787,5 @@ mod tests {
         assert_eq!(soft(0.0), 0.0);
         assert!(soft(1e9) <= 1.0 && soft(-1e9) >= -1.0);
         assert!((soft(0.5) + soft(-0.5)).abs() < 1e-7);
-    }
-}
-
-#[cfg(test)]
-mod timing {
-    use super::*;
-    use crate::model::Pose;
-    use crate::source::make_source;
-    use lab_ui::scene3d::Camera;
-    use rf_core::{Antenna, ArrayAxis, Element, LinearArray, Taper};
-
-    #[test]
-    fn rebuild_time_for_8_dipoles() {
-        let ant = Antenna {
-            element: Element::Dipole { len_wl: 0.5 },
-            array: LinearArray {
-                n: 8,
-                spacing_wl: 0.5,
-                phase: -1.5,
-                axis: ArrayAxis::X,
-                taper: Taper::Uniform,
-            },
-        };
-        let src = make_source(&ant, &Pose::default());
-        let cam = Camera::new(V3::ZERO, 0.0, 0.3, 10.0);
-        let ctx = LayerCtx {
-            source: src.as_ref(),
-            half: 5.0,
-            min: [-5.0; 3],
-            max: [5.0; 3],
-            wavelength_m: 1.0,
-            pal: Palette::new(true),
-            generation: 1,
-            camera: &cam,
-            emitter: [0.0; 3],
-            interacting: false,
-            beam: None,
-            budget: std::cell::Cell::new(LayerCtx::BUDGET),
-        };
-        let mut s = Slices::default();
-        let t0 = std::time::Instant::now();
-        s.rebuild(&ctx);
-        let ms = t0.elapsed().as_secs_f64() * 1e3;
-        s.build_lut(&ctx.pal);
-        let t1 = std::time::Instant::now();
-        s.paint_image(0.2, &mut ColorImage::default());
-        let frame = t1.elapsed().as_secs_f64() * 1e3;
-        println!("slice rebuild {ms:.0} ms, frame image {frame:.2} ms");
     }
 }

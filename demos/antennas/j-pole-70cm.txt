@@ -1,6 +1,7 @@
 # The same rod makes a broader J-pole
-# See: A J-pole of 6 mm rod for 435 MHz, only 50 cm tall. Counted in wavelengths the rod is three times as thick as at 146 MHz, so its end has 2.1 kΩ instead of 3.4 and the band under SWR 2 is 5.1 % wide instead of 3.5 %.
-# Try: `set j_pole.wire_diameter 2mm` moves the best match to 444 MHz and the SWR at 435 MHz to 2.1: every thickness needs its own lengths.
+# See: A J-pole of 6 mm rod for 435 MHz, 50 cm tall. In the plot at the bottom right the SWR stays below 2 from 424 to 446 MHz, 5.1 % of the frequency. The same rod at 146 MHz gives 3.5 %.
+# Why: What counts is the thickness in wavelengths. At 435 MHz λ is a third of that at 146 MHz, so the same rod is three times as thick. A thicker wire has more capacitance and less inductance per metre, so its voltage is lower for the same current: the resistance at its end is 2.1 kΩ instead of 3.4 kΩ. It also stores less energy for the power it radiates. A resonance with less stored energy is broader, and so is the match.
+# Try: `set j_pole.wire_diameter 2mm` moves the best match to 444 MHz, and the SWR at 435 MHz rises to 2.1: every thickness needs its own lengths.
 new
 theme dark
 tab antenna

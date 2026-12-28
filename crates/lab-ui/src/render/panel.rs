@@ -1,9 +1,9 @@
 //! Controls of the render style.
 
 use egui::{
-    vec2, Align2, Color32, CursorIcon, FontId, Pos2, Response, Sense, Shape, SliderClamping,
-    Stroke, Ui,
+    vec2, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Response, Sense, Shape, Stroke, Ui,
 };
+use std::ops::RangeInclusive;
 
 use super::{Background, Look, RenderStyle, Sun};
 use crate::boxes::{NumberBox, Reads};
@@ -11,9 +11,16 @@ use crate::drag::Scale;
 use crate::knobs::{under, DragValue, Slider};
 use crate::theme::{mix, Palette};
 
-/// Slider that leaves its value alone; egui's default rounds it on every draw.
-fn slider(v: &mut f32, range: std::ops::RangeInclusive<f32>) -> Slider<'_> {
-    Slider::new(v, range).clamping(SliderClamping::Edits)
+/// Slider for a number without a unit, with at most `decimals`.
+fn row(
+    ui: &mut Ui,
+    v: &mut f32,
+    range: RangeInclusive<f32>,
+    decimals: usize,
+    name: &str,
+) -> Response {
+    let how = Reads::new("", range.clone()).most(decimals);
+    ui.add(Slider::new(v, range).text(name).reads(how))
 }
 
 /// All settings; true when one changed.
@@ -106,13 +113,8 @@ fn sun(ui: &mut Ui, s: &mut Sun) {
             });
             ui.horizontal(|ui| {
                 ui.weak("elevation");
-                let range = 0.0..=90.0;
-                ui.add(
-                    DragValue::new(&mut s.elevation)
-                        .speed(0.5)
-                        .suffix("°")
-                        .unit("°", range),
-                );
+                let rise = DragValue::new(&mut s.elevation).speed(0.5).suffix("°");
+                ui.add(rise.unit("°", 0.0..=90.0));
             });
             if was != (s.azimuth, s.elevation) {
                 s.azimuth = wrap(s.azimuth);
@@ -120,28 +122,23 @@ fn sun(ui: &mut Ui, s: &mut Sun) {
             }
         });
     });
-    let mut row = |v: &mut f32, top: f32, name: &str, tip: &str| {
-        let how = Reads::new("", 0.0..=top).most(2);
-        ui.add(slider(v, 0.0..=top).text(name).reads(how))
-            .on_hover_text(tip);
-    };
-    row(&mut s.power, 2.0, "sun", "Direct light");
-    row(&mut s.ambient, 1.0, "ambient", "Light from everywhere");
-    row(&mut s.specular, 3.0, "shine", "Highlight strength");
-    row(
-        &mut s.rim,
-        1.0,
-        "rim",
-        "Bright edges against the background",
-    );
-    row(
-        &mut s.haze,
-        3.0,
-        "haze",
-        "Air turbidity: reddens a low, fixed sun",
-    );
+    let haze = "Air turbidity: reddens a low, fixed sun";
+    for (v, top, name, tip) in [
+        (&mut s.power, 2.0, "sun", "Direct light"),
+        (&mut s.ambient, 1.0, "ambient", "Light from everywhere"),
+        (&mut s.specular, 3.0, "shine", "Highlight strength"),
+        (
+            &mut s.rim,
+            1.0,
+            "rim",
+            "Bright edges against the background",
+        ),
+        (&mut s.haze, 3.0, "haze", haze),
+    ] {
+        row(ui, v, 0.0..=top, 2, name).on_hover_text(tip);
+    }
     ui.add(
-        slider(&mut s.gloss, 4.0..=120.0)
+        Slider::new(&mut s.gloss, 4.0..=120.0)
             .logarithmic(true)
             .text("gloss")
             .reads(Reads::new("", 4.0..=120.0).most(0)),
@@ -150,25 +147,12 @@ fn sun(ui: &mut Ui, s: &mut Sun) {
 }
 
 fn ink(ui: &mut Ui, s: &mut RenderStyle) {
-    ui.add(
-        slider(&mut s.shadow, 0.0..=1.0)
-            .text("shadow")
-            .reads(Reads::new("", 0.0..=1.0).most(2)),
-    )
-    .on_hover_text("Cast on the ground; needs a fixed sun");
-    let how = Reads::new("", 0.0..=1.0).most(2);
-    ui.add(slider(&mut s.fog, 0.0..=1.0).text("fog").reads(how));
-    ui.add(
-        slider(&mut s.edges, 0.0..=3.0)
-            .text("ink edges")
-            .reads(Reads::new("", 0.0..=3.0).most(1)),
-    );
-    ui.add(
-        slider(&mut s.glass, -1.0..=1.0)
-            .text("glass")
-            .reads(Reads::new("", -1.0..=1.0).most(2)),
-    )
-    .on_hover_text("−1 solid surfaces, 0 usual, 1 only their rims");
+    row(ui, &mut s.shadow, 0.0..=1.0, 2, "shadow")
+        .on_hover_text("Cast on the ground; needs a fixed sun");
+    row(ui, &mut s.fog, 0.0..=1.0, 2, "fog");
+    row(ui, &mut s.edges, 0.0..=3.0, 1, "ink edges");
+    row(ui, &mut s.glass, -1.0..=1.0, 2, "glass")
+        .on_hover_text("−1 solid surfaces, 0 usual, 1 only their rims");
     ui.horizontal_wrapped(|ui| {
         ui.checkbox(&mut s.rings, "height rings")
             .on_hover_text("Contours on the pressure surfaces, whole wavelengths apart");
@@ -195,7 +179,7 @@ fn place(centre: Pos2, azimuth: f32, elevation: f32) -> Pos2 {
 /// Sky seen from below the zenith.
 ///
 /// x to the right, y up; drag the sun.
-fn dial(ui: &mut Ui, s: &mut Sun) -> Response {
+fn dial(ui: &mut Ui, s: &mut Sun) {
     let (rect, resp) =
         ui.allocate_exact_size(vec2(2.0, 2.0) * (SKY + 12.0), Sense::click_and_drag());
     let mid = rect.center();
@@ -212,6 +196,14 @@ fn dial(ui: &mut Ui, s: &mut Sun) -> Response {
         }
         s.follow = false;
     }
+    draw_sky(ui, rect, s);
+    resp.on_hover_cursor(CursorIcon::Grab)
+        .on_hover_text("Drag the sun: centre is overhead, rim is the horizon");
+}
+
+/// The map, the sun on it, and a gnomon with its shadow.
+fn draw_sky(ui: &Ui, rect: Rect, s: &Sun) {
+    let mid = rect.center();
     let v = ui.visuals();
     let (line, text) = (v.weak_text_color(), v.text_color());
     let p = ui.painter();
@@ -236,7 +228,6 @@ fn dial(ui: &mut Ui, s: &mut Sun) -> Response {
     p.text(up, Align2::CENTER_CENTER, "y", font, line);
     let alpha = if s.follow { 0.35 } else { 1.0 };
     let at = place(mid, s.azimuth, s.elevation);
-    // a gnomon and its shadow
     let d = mid - at;
     let long = SKY * 0.9 * (1.0 - s.elevation / 90.0);
     if d.length() > 1.0 {
@@ -257,8 +248,6 @@ fn dial(ui: &mut Ui, s: &mut Sun) -> Response {
     }
     p.circle_filled(at, 5.0, light.gamma_multiply(alpha));
     p.circle_stroke(at, 5.0, Stroke::new(1.0, text.gamma_multiply(0.5 * alpha)));
-    resp.on_hover_cursor(CursorIcon::Grab)
-        .on_hover_text("Drag the sun: centre is overhead, rim is the horizon")
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 # End-fire: ten sources push one wave
-# See: Ten sources λ/4 apart, each 90° behind the one before, which is just the delay of the passing wave: to the right all ten add up, to the left they cancel. D = 4Nd/λ = 10, so 10 dBi.
-# Try: `set phase_deg 90` turns the wave round, and it leaves to the left.
+# See: The waves of ten sources λ/4 apart, each fed 90° behind the one to its left. To the right they form one strong beam with 10 dBi. To the left (yellow line in the small cuts) there is nothing.
+# Why: A wave needs a quarter of a period for λ/4, and that is 90° of phase. Each source is late by just this much, so the wave that runs to the right passes every source in step with it, and all ten add. To the left the path adds another 90°: neighbours arrive 180° apart and cancel in pairs. For a long row of this kind the directivity is D = 4 · N · d / λ = 4 · 10 · 0.25 = 10, which is 10 dBi.
+# Try: `set phase_deg 90` lets each source lead instead of lag: the beam leaves to the left.
 new
 theme dark
 tab antenna

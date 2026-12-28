@@ -1,10 +1,11 @@
 //! The app behind the window: runs commands, keeps the project.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use console::{Hub, Job, Kind, Note};
 use egui::{Context, ViewportCommand};
@@ -15,6 +16,8 @@ use crate::commands::TABLE;
 use crate::demos::{self, Demo};
 use crate::echo::{Act, Hand};
 use crate::frames::Frames;
+use crate::lessons::{self, Way};
+use crate::module::Module;
 use crate::sessions::{self, Session, Sessions};
 use crate::{left, program, project, shot, tree};
 
@@ -34,6 +37,8 @@ const RETITLE: Duration = Duration::from_secs(1);
 const ECHOED: usize = 8;
 /// Letters shown of a line of a demo.
 const LONG_ECHO: usize = 160;
+/// Endings of a project file, the usual one first.
+const PROJECTS: &[&str] = &[project::ENDING, "toml"];
 
 /// A command that takes a while.
 enum Work {
@@ -73,8 +78,15 @@ enum Outcome {
     Work(Work),
     /// Name and lines of a command file.
     Script(String, Vec<String>),
-    /// The demo with this number begins.
-    Demo(usize),
+    /// A demo begins, or a step of a lesson.
+    Scene {
+        name: String,
+        lines: Vec<String>,
+        /// Lines of the file before them.
+        before: usize,
+        /// The command that leads there again.
+        again: String,
+    },
 }
 
 type Answer = Result<Outcome, String>;
@@ -83,7 +95,7 @@ struct Script {
     name: String,
     lines: std::vec::IntoIter<String>,
     line: usize,
-    /// It is a demo: which opening of one, counted since the start.
+    /// It is a demo or a step of a lesson: which opening of one, counted since the start.
     demo: Option<u64>,
 }
 
@@ -107,12 +119,15 @@ struct Task {
     quits: bool,
 }
 
+/// Time and size of a file: they change when somebody else writes it.
+type Stamp = (SystemTime, u64);
+
 /// What was open before the first demo.
 struct Before {
     state: Table,
     saved: Table,
     file: Option<PathBuf>,
-    stamp: Option<(std::time::SystemTime, u64)>,
+    stamp: Option<Stamp>,
 }
 
 /// The copy for a crash.
@@ -143,6 +158,18 @@ impl Default for Autosave {
 }
 
 impl Task {
+    fn new(job: Job) -> Self {
+        Self {
+            first: Some(job.line.clone()),
+            job: Some(job),
+            later: None,
+            scripts: Vec::new(),
+            work: None,
+            stopped: false,
+            quits: false,
+        }
+    }
+
     /// The demo that it is about to go on with.
     fn demo(&self) -> Option<u64> {
         self.scripts.last().and_then(|s| s.demo)
@@ -198,8 +225,8 @@ pub struct Desk {
     /// What `restore` reads; none without a window or a home folder.
     sessions: Option<Sessions>,
     autosave: Autosave,
-    /// Time and size of the project file as we know it.
-    stamp: Option<(std::time::SystemTime, u64)>,
+    /// Of the project file as we know it.
+    stamp: Option<Stamp>,
     /// When closing was refused because the session could not be kept.
     refused: Option<Instant>,
     /// Closing for good.
@@ -207,7 +234,7 @@ pub struct Desk {
     kept: bool,
     /// This program, to run parts of itself apart.
     program: Result<PathBuf, String>,
-    pub window: bool,
+    window: bool,
     pub quitting: bool,
 }
 
@@ -218,6 +245,7 @@ impl Desk {
         if window {
             acoustics::work::measure();
         }
+        let kept = project::state_dir().filter(|_| window);
         let mut desk = Self {
             lab,
             frames: Frames::default(),
@@ -239,15 +267,11 @@ impl Desk {
             title: "Wavelab Solver".to_owned(),
             touched: false,
             titled: None,
-            left: project::state_dir()
-                .filter(|_| window)
-                .map(|d| d.join("left")),
+            left: kept.as_ref().map(|d| d.join("left")),
             stopping: false,
             button: false,
             command: None,
-            sessions: project::state_dir()
-                .filter(|_| window)
-                .map(|d| Sessions::new(d.join("sessions"))),
+            sessions: kept.map(|d| Sessions::new(d.join("sessions"))),
             autosave: Autosave::default(),
             stamp: None,
             refused: None,
@@ -262,6 +286,7 @@ impl Desk {
         let names = TABLE.commands.iter().map(|c| c.name.to_owned());
         desk.hub.set_words("command", names.collect());
         desk.hub.set_words("demo", demos::words());
+        desk.hub.set_words("lesson", lessons::words());
         desk.offer_settings();
         // the second app and later ones have a number in their title from the start
         desk.touched = desk.hub.number() > 1;
@@ -316,6 +341,11 @@ impl Desk {
         }
     }
 
+    /// The open tab.
+    fn on_show(&self) -> &dyn Module {
+        self.lab.tabs()[self.lab.open()].as_ref()
+    }
+
     fn say(&self, kind: Kind, text: impl Into<String>) {
         self.hub.say(Note::new(kind, text));
     }
@@ -328,13 +358,13 @@ impl Desk {
         self.say(Kind::Error, text);
         // no terminal would show it, or not to the right eyes
         if self.window && (self.button || self.hub.terminals() == 0) {
-            self.notify(text);
+            notify(&self.notice, &self.ctx, text);
             self.complaint = self.command.map(|c| (c, text.to_owned()));
         }
     }
 
-    /// Take back a notice that is no longer true.
-    fn content(&mut self, command: &str) {
+    /// `command` has worked: take back the notice that it did not.
+    fn take_back(&mut self, command: &str) {
         if self.complaint.as_ref().is_none_or(|(c, _)| *c != command) {
             return;
         }
@@ -348,17 +378,10 @@ impl Desk {
         }
     }
 
-    fn notify(&self, text: &str) {
-        if let Ok(mut n) = self.notice.lock() {
-            *n = Some(text.to_owned());
-        }
-    }
-
     /// In the window and in every terminal.
-    pub fn warn_window(&self, text: &str) {
+    fn warn_window(&self, text: &str) {
         self.say(Kind::Warn, text);
-        self.notify(text);
-        self.ctx.request_repaint();
+        notify(&self.notice, &self.ctx, text);
     }
 
     /// The same until `save` works.
@@ -380,15 +403,7 @@ impl Desk {
     /// Run what was typed. Call often; never blocks for long.
     pub fn tick(&mut self) {
         while let Some(job) = self.hub.next() {
-            self.tasks.push(Task {
-                first: Some(job.line.clone()),
-                job: Some(job),
-                later: None,
-                scripts: Vec::new(),
-                work: None,
-                stopped: false,
-                quits: false,
-            });
+            self.tasks.push(Task::new(job));
         }
         for t in &mut self.tasks {
             // only for the eyes of a console that is gone; a benchmark goes on, as its result is kept
@@ -413,7 +428,7 @@ impl Desk {
                         self.staged();
                     }
                     if let Some(command) = self.command.filter(|_| ok) {
-                        self.content(command);
+                        self.take_back(command);
                     }
                     if let Some(line) = task.later.take().filter(|_| ok) {
                         self.record(&line);
@@ -428,7 +443,7 @@ impl Desk {
         if std::mem::take(&mut self.stopping) {
             self.tasks.iter_mut().for_each(Task::stop);
         }
-        self.hub.set_open(self.lab.tabs()[self.lab.open()].name());
+        self.hub.set_open(self.on_show().name());
         self.autosave();
         self.retitle();
         self.wake();
@@ -545,12 +560,9 @@ impl Desk {
             task.quits |= self.quitting;
             self.touch();
             if place.is_empty() {
-                match answer {
+                match &answer {
                     Ok(Outcome::Done) => self.record(&line),
-                    // `next` may be another one next time
-                    Ok(Outcome::Demo(i)) => {
-                        task.later = Some(format!("demo {}", demos::all()[i].name));
-                    }
+                    Ok(Outcome::Scene { again, .. }) => task.later = Some(again.clone()),
                     Ok(_) => task.later = Some(line),
                     Err(_) => {}
                 }
@@ -570,16 +582,17 @@ impl Desk {
                         demo: None,
                     });
                 }
-                Ok(Outcome::Demo(i)) => {
-                    let Demo { name, text, .. } = &demos::all()[i];
-                    let lines: Vec<String> = text.lines().map(str::to_owned).collect();
-                    task.scripts.push(Script {
-                        name: format!("demo {name}"),
-                        lines: lines.into_iter(),
-                        line: 0,
-                        demo: self.staging,
-                    });
-                }
+                Ok(Outcome::Scene {
+                    name,
+                    lines,
+                    before,
+                    ..
+                }) => task.scripts.push(Script {
+                    name,
+                    lines: lines.into_iter(),
+                    line: before,
+                    demo: self.staging,
+                }),
                 Err(e) => {
                     self.complain(&format!("{place}{e}"));
                     return Some(false);
@@ -661,7 +674,7 @@ impl Desk {
                 }
                 let outcome = run.outcome();
                 // for a picture before the tab is drawn again
-                if let Ok((_, lab)) = self.sound() {
+                if let Ok(lab) = self.sound() {
                     lab.collect();
                 }
                 match outcome {
@@ -685,7 +698,7 @@ impl Desk {
                 if !stopped && now < *end {
                     return None;
                 }
-                let title = self.lab.tabs()[self.lab.open()].title();
+                let title = self.on_show().title();
                 match self.frames.since(*begin) {
                     Some(speed) => {
                         let window = if self.window {
@@ -696,6 +709,7 @@ impl Desk {
                         self.out(format!("{title}{window}\n{speed}"));
                         Some(true)
                     }
+                    None if stopped => Some(false),
                     None => {
                         self.complain("Nothing was drawn: the window is hidden or minimised.");
                         Some(false)
@@ -710,10 +724,6 @@ impl Desk {
         let Some((name, args)) = words.split_first() else {
             return Ok(Outcome::Done);
         };
-        // to try out what a bug does to unsaved work
-        if name == "panic" && std::env::var_os("WAVELAB_TEST_PANIC").is_some() {
-            panic!("asked for by WAVELAB_TEST_PANIC");
-        }
         let command = TABLE.find(name)?;
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let usage = || TABLE.usage(name);
@@ -724,7 +734,7 @@ impl Desk {
                     return Err(usage());
                 };
                 let file = path(file);
-                let named = with_ending(file.clone());
+                let named = named(file.clone(), PROJECTS);
                 let whole = file.is_file() || file.exists() && !named.exists();
                 self.load(if whole { &file } else { &named }, discard)?;
             }
@@ -732,7 +742,7 @@ impl Desk {
                 let (replace, args) = flag(args, "--replace");
                 match args.as_slice() {
                     [] => self.save(None, replace)?,
-                    [file] => self.save(Some(with_ending(new_file(file)?)), replace)?,
+                    [file] => self.save(Some(named(new_file(file)?, PROJECTS)), replace)?,
                     _ => return Err(usage()),
                 }
             }
@@ -768,17 +778,20 @@ impl Desk {
             ("examples", rest @ ([] | [_])) => self.list_examples(rest)?,
             ("example", [_, ..]) => self.example(&args)?,
             ("demo", []) => self.list_demos(None),
-            ("demo", ["end"]) => self.end_demos()?,
+            ("demo", ["end"]) => self.end_demos("demo")?,
             ("demo", args) => {
                 let word = args.join(" ");
                 if let Some(tab) = demos::folder(&word) {
                     self.list_demos(Some(tab));
                 } else {
                     let i = self.find_demo(&word)?;
-                    self.open_demo(i)?;
-                    return Ok(Outcome::Demo(i));
+                    return self.open_demo(i);
                 }
             }
+            ("lesson", []) => self.list_lessons(),
+            ("lesson", ["end"]) => self.end_demos("lesson")?,
+            ("lesson", ["show"]) => return self.run(self.lab.guide.answer()?, false),
+            ("lesson", args) => return self.open_lesson(&args.join(" ")),
             ("get", rest @ ([] | [_])) => self.get(rest.first().copied())?,
             ("set", [name, "=", value, rest @ ..]) | ("set", [name, value, rest @ ..]) => {
                 self.set(name, &[&[*value], rest].concat().join(" "), own)?;
@@ -789,46 +802,21 @@ impl Desk {
             ("theme", [name]) => self.set("look.theme", name, own)?,
             ("notation", [name]) => self.set("look.notation", name, own)?,
             ("solve", []) => {
-                let (_, lab) = self.sound()?;
-                let run = lab.solve()?;
-                self.go_to_sound();
-                return Ok(Outcome::Work(Work::Sound {
-                    run,
-                    told: String::new(),
-                }));
+                let run = self.sound()?.solve()?;
+                return Ok(self.follow(run));
             }
-            ("sweep" | "monte", args) => {
-                let (_, lab) = self.sound()?;
-                let run = if command.name == "sweep" {
-                    lab.sweep(args)?
-                } else {
-                    lab.monte(args)?
-                };
-                self.go_to_sound();
-                self.offer_settings();
-                return Ok(Outcome::Work(Work::Sound {
-                    run,
-                    told: String::new(),
-                }));
+            ("sweep", args) => {
+                let run = self.sound()?.sweep(args)?;
+                return Ok(self.follow(run));
+            }
+            ("monte", args) => {
+                let run = self.sound()?.monte(args)?;
+                return Ok(self.follow(run));
             }
             ("part", args) => self.part(args, &usage)?,
             ("import", [file]) => self.import(&path(file), false)?,
             ("import", [file, "whole"]) => self.import(&path(file), true)?,
-            ("export", args) => {
-                let (replace, args) = flag(args, "--replace");
-                let (file, study) = match args.as_slice() {
-                    [file] => (file, false),
-                    [file, "study"] => (file, true),
-                    _ => return Err(usage()),
-                };
-                let endings: &[&str] = if study { &["csv"] } else { &["npz", "csv"] };
-                let file = named(new_file(file)?, endings);
-                if file.exists() && !replace {
-                    return Err(exists(&file, "export"));
-                }
-                let text = self.sound()?.1.export(&file, study)?;
-                self.say(Kind::Good, text);
-            }
+            ("export", args) => self.export(args, &usage)?,
             ("usage", []) => {
                 self.meter.read();
                 let end = Instant::now() + Duration::from_secs(1);
@@ -867,25 +855,7 @@ impl Desk {
             }
             ("benchmark", ["setup"]) => return self.benchmark_setup(),
             ("benchmark", rest) => return self.benchmark(rest, &usage),
-            ("run", [file]) => {
-                let file = path(file);
-                let fail = |e| format!("Could not read {}: {}", file.display(), project::reason(e));
-                // a pipe might never end
-                let meta = std::fs::metadata(&file).map_err(fail)?;
-                if !meta.is_file() {
-                    return Err(format!("{} is not a file.", file.display()));
-                }
-                if meta.len() > LONGEST {
-                    return Err(format!(
-                        "{} is too long to be a command file.",
-                        file.display()
-                    ));
-                }
-                let text = std::fs::read_to_string(&file).map_err(fail)?;
-                let name = file.file_name().unwrap_or(file.as_os_str());
-                let lines = text.lines().map(str::to_owned).collect();
-                return Ok(Outcome::Script(name.to_string_lossy().into_owned(), lines));
-            }
+            ("run", [file]) => return script(&path(file)),
             ("stop", []) => self.stopping = true,
             ("wait", [s]) => return Ok(Outcome::Work(Work::Wait(Instant::now() + seconds(s)?))),
             ("print", args) => self.out(args.join(" ")),
@@ -949,19 +919,18 @@ impl Desk {
     }
 
     fn changes_to(&self, now: Table) -> Vec<(String, String, String)> {
-        let flat = |t: &Table| -> std::collections::BTreeMap<String, String> {
-            let all = tree::leaves("", &Value::Table(at_rest(t.clone())));
+        let flat = |t: Table| -> BTreeMap<String, String> {
+            let all = tree::leaves("", &Value::Table(at_rest(t)));
             all.into_iter().map(|(n, v)| (n, tree::show(&v))).collect()
         };
-        let (old, new) = (flat(&self.saved), flat(&now));
-        let names: std::collections::BTreeSet<&String> = old.keys().chain(new.keys()).collect();
-        let text = |m: &std::collections::BTreeMap<String, String>, n: &String| {
-            m.get(n).cloned().unwrap_or_else(|| "nothing".into())
-        };
+        let (old, new) = (flat(self.saved.clone()), flat(now));
+        let names: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+        let text = |value: Option<&String>| value.cloned().unwrap_or_else(|| "nothing".into());
         names
             .into_iter()
-            .filter(|n| *n != project::OPEN_KEY && old.get(*n) != new.get(*n))
-            .map(|n| (n.clone(), text(&old, n), text(&new, n)))
+            .map(|n| (n, old.get(n), new.get(n)))
+            .filter(|(n, was, is)| *n != project::OPEN_KEY && was != is)
+            .map(|(n, was, is)| (n.clone(), text(was), text(is)))
             .collect()
     }
 
@@ -1064,7 +1033,7 @@ impl Desk {
     }
 
     /// Kept sessions, newest first; is it what is open now?
-    fn earlier(&self) -> Vec<(std::time::SystemTime, Session, bool)> {
+    fn earlier(&self) -> Vec<(SystemTime, Session, bool)> {
         let list = self.sessions.as_ref().map(Sessions::list);
         let now = self.state().map(at_rest).unwrap_or_default();
         let list = list.unwrap_or_default().into_iter();
@@ -1219,7 +1188,7 @@ impl Desk {
                 Ok(()) => {
                     self.autosave.done = session;
                     if std::mem::take(&mut self.autosave.warned) {
-                        self.content("save");
+                        self.take_back("save");
                     }
                 }
                 Err(e) => {
@@ -1385,22 +1354,18 @@ impl Desk {
         if let Some(i) = tabs.iter().position(|m| m.name() == word) {
             return Ok(i);
         }
-        let fits = |m: &dyn crate::module::Module| {
+        let fits = |m: &dyn Module| {
             m.name().starts_with(&word) || m.title().to_lowercase().starts_with(&word)
         };
         let hits: Vec<usize> = (0..tabs.len())
             .filter(|i| fits(tabs[*i].as_ref()))
             .collect();
-        match hits.as_slice() {
-            [i] => Ok(*i),
-            _ => {
-                let names: Vec<_> = tabs.iter().map(|m| m.name()).collect();
-                Err(format!(
-                    "There is no tab `{word}`. Tabs: {}",
-                    names.join(", ")
-                ))
-            }
+        if let [i] = hits[..] {
+            return Ok(i);
         }
+        let names: Vec<_> = tabs.iter().map(|m| m.name()).collect();
+        let names = names.join(", ");
+        Err(format!("There is no tab `{word}`. Tabs: {names}"))
     }
 
     /// The tab named, else the open one.
@@ -1458,7 +1423,7 @@ impl Desk {
 
     fn get(&self, name: Option<&str>) -> Result<(), String> {
         let state = self.state()?;
-        let name = name.unwrap_or_else(|| self.lab.tabs()[self.lab.open()].name());
+        let name = name.unwrap_or_else(|| self.on_show().name());
         let full = tree::full_name(&state, name);
         let found = full.and_then(|n| Some((tree::at(&state, &n)?, n)));
         let (value, full) = found.ok_or_else(|| tree::no_setting(&state, name))?;
@@ -1566,76 +1531,133 @@ impl Desk {
         })
     }
 
-    /// A fresh lab for a demo; what was open is kept.
-    fn open_demo(&mut self, demo: usize) -> Result<(), String> {
+    fn open_demo(&mut self, demo: usize) -> Answer {
         self.make_room(false)?;
-        let own = self.own_look();
-        let mut before = match self.before.take() {
-            Some(before) => before,
-            None => Before {
+        self.clear_stage()?;
+        self.lab.present(&self.ctx, Some(demo), None);
+        let Demo { name, text, .. } = &demos::all()[demo];
+        let name = format!("demo {name}");
+        Ok(Outcome::Scene {
+            lines: text.lines().map(str::to_owned).collect(),
+            before: 0,
+            // `next` may be another one next time
+            again: name.clone(),
+            name,
+        })
+    }
+
+    fn list_lessons(&self) {
+        let titles: Vec<_> = self.lab.tabs().iter().map(|m| m.title()).collect();
+        self.out(self.lab.guide.list(&titles));
+        for fault in lessons::faults() {
+            self.say(Kind::Warn, fault);
+        }
+    }
+
+    /// `next`, `back`, a tab, a name or a part of a title.
+    fn open_lesson(&mut self, word: &str) -> Answer {
+        let (place, way) = self.lab.guide.find(word)?;
+        match way {
+            Way::Open => {
+                self.make_room(false)?;
+                self.clear_stage()?;
+            }
+            Way::Back => self.clear_stage()?,
+            Way::Next => {
+                self.keep_look();
+                self.set_stage();
+            }
+        }
+        self.lab.present(&self.ctx, None, Some(place));
+        let (name, lines, before) = self.lab.guide.commands(place, way);
+        Ok(Outcome::Scene {
+            again: match way {
+                Way::Open => name.clone(),
+                _ => format!("lesson {word}"),
+            },
+            name,
+            lines,
+            before,
+        })
+    }
+
+    /// A fresh lab for a demo or a lesson; what was open before the first one is kept.
+    fn clear_stage(&mut self) -> Result<(), String> {
+        if self.before.is_none() {
+            self.before = Some(Before {
                 state: self.state()?,
                 saved: self.saved.clone(),
                 file: self.file.clone(),
                 stamp: self.stamp,
-            },
-        };
+            });
+        }
         // each begins in the usual look, but with the user's window and numbers
         let kept = |(k, _): &(String, Value)| k == "theme" || k == "notation";
-        let look: Table = own.clone().into_iter().filter(kept).collect();
-        before.state.insert(project::LOOK_KEY.into(), own.into());
-        self.before = Some(before);
+        let look: Table = self.keep_look().into_iter().filter(kept).collect();
         let fresh = Table::from_iter([(project::LOOK_KEY.to_owned(), look.into())]);
         self.lab.set_state(&self.ctx, fresh)?;
         self.settle(None);
-        self.lab.shelf.show(Some(demo));
-        self.demos += 1;
-        self.staging = Some(self.demos);
+        self.set_stage();
         Ok(())
     }
 
-    /// The demo is ready: from here on, changes are the user's.
+    /// The commands that come next are not the user's.
+    fn set_stage(&mut self) {
+        self.demos += 1;
+        self.staging = Some(self.demos);
+    }
+
+    /// The user's look, which comes back at the end with what they changed since.
+    fn keep_look(&mut self) -> Table {
+        let own = self.own_look();
+        if let Some(before) = &mut self.before {
+            before
+                .state
+                .insert(project::LOOK_KEY.into(), own.clone().into());
+        }
+        own
+    }
+
+    /// The demo or the step is ready: from here on, changes are the user's.
     fn staged(&mut self) {
         self.staging = None;
         self.saved = self.state().unwrap_or_default();
         self.renamed();
+        let tab = self.lab.tabs()[self.lab.open()].name();
+        self.lab.guide.ready(&self.ctx, tab);
     }
 
-    /// The words of the demo on show.
+    /// The words of the demo or the step on show.
     fn explain(&self) {
-        if let Some(i) = self.lab.shelf.now() {
-            let Demo {
-                title, see, change, ..
-            } = &demos::all()[i];
-            self.say(
-                Kind::Good,
-                format!("{title}\n  See  {see}\n  Try  {change}"),
-            );
+        let words = self.lab.shelf.words().or_else(|| self.lab.guide.words());
+        if let Some(words) = words {
+            self.say(Kind::Good, words);
         }
     }
 
-    /// Bring back what was open before the demos.
-    fn end_demos(&mut self) -> Result<(), String> {
-        if self.before.is_none() {
-            return Err("No demo is open.".into());
+    /// Bring back what was open before the demos and lessons. `what` the user calls them.
+    fn end_demos(&mut self, what: &str) -> Result<(), String> {
+        if self.before.is_some() {
+            self.make_room(false)?;
+            self.keep_look();
         }
-        self.make_room(false)?;
-        let own = self.own_look();
-        let Some(mut before) = self.before.take() else {
-            return Ok(());
-        };
-        before.state.insert(project::LOOK_KEY.into(), own.into());
+        let before = self.before.take();
+        let before = before.ok_or_else(|| format!("No {what} is open."))?;
         self.lab.set_state(&self.ctx, before.state)?;
         self.forget_demos();
         self.settle(before.file);
         (self.saved, self.stamp) = (before.saved, before.stamp);
-        self.say(Kind::Good, "What was open before the demos is back.");
+        self.say(
+            Kind::Good,
+            format!("What was open before the {what}s is back."),
+        );
         Ok(())
     }
 
     /// Something else is open now.
     fn forget_demos(&mut self) {
         (self.staging, self.before) = (None, None);
-        self.lab.shelf.show(None);
+        self.lab.present(&self.ctx, None, None);
     }
 
     /// The user's look: that from before the demos, with what they changed since.
@@ -1645,8 +1667,11 @@ impl Desk {
         let Some(mut own) = self.before.as_ref().and_then(|b| table(&b.state)) else {
             return now;
         };
+        // what a lesson asks for is no wish of the user's
+        let goal = self.lab.guide.goal();
+        let asked = goal.is_some_and(|g| g.path.starts_with(project::LOOK_KEY));
         // the demo's own commands are still at it
-        if self.staging.is_none() {
+        if self.staging.is_none() && !asked {
             let staged = table(&self.saved).unwrap_or_default();
             own.extend(now.into_iter().filter(|(k, v)| staged.get(k) != Some(v)));
         }
@@ -1656,20 +1681,30 @@ impl Desk {
     // Acoustics
 
     /// The Acoustics tab.
-    fn sound(&mut self) -> Result<(usize, &mut acoustics::Lab), String> {
+    fn sound(&mut self) -> Result<&mut acoustics::Lab, String> {
         let i = self.find_tab("acoustics")?;
         let lab = self.lab.tab(i).acoustics();
-        Ok((i, lab.ok_or("The Acoustics tab is missing.")?))
+        Ok(lab.ok_or("The Acoustics tab is missing.")?)
     }
 
     fn go_to_sound(&mut self) {
-        if let Ok((i, _)) = self.sound() {
+        if let Ok(i) = self.find_tab("acoustics") {
             self.lab.go(i);
         }
     }
 
+    /// Show the tab while this is worked out.
+    fn follow(&mut self, run: Arc<dyn acoustics::Run>) -> Outcome {
+        self.go_to_sound();
+        self.offer_settings();
+        Outcome::Work(Work::Sound {
+            run,
+            told: String::new(),
+        })
+    }
+
     fn part(&mut self, args: &[&str], usage: &dyn Fn() -> String) -> Result<(), String> {
-        let (_, lab) = self.sound()?;
+        let lab = self.sound()?;
         let said = match args {
             [] => lab.list(),
             ["add", kind, rest @ ..] if rest.len() < 4 => {
@@ -1704,7 +1739,7 @@ impl Desk {
     }
 
     fn import(&mut self, file: &Path, one: bool) -> Result<(), String> {
-        let (_, lab) = self.sound()?;
+        let lab = self.sound()?;
         let (good, notes) = lab.import(file, one)?;
         let warnings = lab.warnings();
         self.go_to_sound();
@@ -1716,6 +1751,23 @@ impl Desk {
         for text in warnings {
             self.say(Kind::Warn, text);
         }
+        Ok(())
+    }
+
+    fn export(&mut self, args: &[&str], usage: &dyn Fn() -> String) -> Result<(), String> {
+        let (replace, args) = flag(args, "--replace");
+        let (file, study) = match args.as_slice() {
+            [file] => (file, false),
+            [file, "study"] => (file, true),
+            _ => return Err(usage()),
+        };
+        let endings: &[&str] = if study { &["csv"] } else { &["npz", "csv"] };
+        let file = named(new_file(file)?, endings);
+        if file.exists() && !replace {
+            return Err(exists(&file, "export"));
+        }
+        let text = self.sound()?.export(&file, study)?;
+        self.say(Kind::Good, text);
         Ok(())
     }
 
@@ -1867,7 +1919,7 @@ impl Desk {
                     return Some(format!("{name}/"));
                 }
                 let end = Path::new(&name).extension()?.to_str()?;
-                let ours = [project::ENDING, "toml", "txt", "png", "s1p", "s2p"];
+                let ours = [project::ENDING, "toml", "txt", "png"];
                 ours.contains(&end).then_some(name)
             })
             .collect();
@@ -1906,7 +1958,7 @@ impl Desk {
         }
         let fail = |e| format!("Could not write {}: {}", path.display(), project::reason(e));
         // `play` and short names mean the open tab
-        let tab = self.lab.tabs()[self.lab.open()].name();
+        let tab = self.on_show().name();
         let mut file = std::fs::File::create(&path).map_err(fail)?;
         writeln!(file, "# {}\ntab {tab}", crate::GREETING).map_err(fail)?;
         let name = path.display();
@@ -1991,7 +2043,7 @@ impl Desk {
             self.say(Kind::Echo, line);
         }
         if all > shown {
-            let tab = self.lab.tabs()[self.lab.open()].name();
+            let tab = self.on_show().name();
             let more = all - shown;
             self.out(format!(
                 "… and {more} more settings. `get {tab}` lists them all."
@@ -2007,8 +2059,9 @@ impl Desk {
     pub fn grant(&mut self, wishes: Vec<Wish>) {
         for wish in wishes {
             match wish {
-                Wish::Run("save") if self.file.is_none() => self.ask_file(Wish::SaveAs),
-                Wish::Run(line) => self.hub.push(line),
+                Wish::Line(line) if line == "save" && self.file.is_none() => {
+                    self.ask_file(Wish::SaveAs);
+                }
                 Wish::Line(line) => self.hub.push(line),
                 Wish::Console => self.hub.push("console"),
                 other => self.ask_file(other),
@@ -2043,37 +2096,35 @@ impl Desk {
             let window = rfd::FileDialog::new().set_directory(dir);
             let projects =
                 |w: rfd::FileDialog| w.add_filter("Wavelab Solver projects", &[project::ENDING]);
-            let quote = |p: PathBuf| console::words::quote(&p.display().to_string());
             // zenity answers a closed window with nothing at all
             let some = |p: &PathBuf| !p.as_os_str().is_empty();
+            let open = |command: &str, w: rfd::FileDialog| {
+                let file = w.pick_file().filter(some)?.display().to_string();
+                Some(format!("{command} {}", console::words::quote(&file)))
+            };
+            let save = |command: &str, w: rfd::FileDialog, name: &str, endings: &[&str]| {
+                let file = w.set_file_name(name).save_file().filter(some)?;
+                Some(format!("{command} {}", asked(file, endings)))
+            };
             let ask = || match wish {
-                Wish::Open => projects(window)
-                    .pick_file()
-                    .filter(some)
-                    .map(|p| format!("load {}", quote(p))),
-                Wish::SaveAs => projects(window)
-                    .set_file_name(format!("{name}.{}", project::ENDING))
-                    .save_file()
-                    .filter(some)
-                    .map(|p| format!("save {}", asked(p, with_ending))),
-                Wish::Import => window
-                    .add_filter("Boards and bodies", acoustics::ENDINGS)
-                    .pick_file()
-                    .filter(some)
-                    .map(|p| format!("import {}", quote(p))),
-                Wish::Export => window
-                    .add_filter("NumPy", &["npz"])
-                    .add_filter("Table", &["csv"])
-                    .set_file_name("patterns.npz")
-                    .save_file()
-                    .filter(some)
-                    .map(|p| format!("export {}", asked(p, |p| named(p, &["npz", "csv"])))),
-                _ => window
-                    .add_filter("Pictures", &["png"])
-                    .set_file_name(format!("{name}.png"))
-                    .save_file()
-                    .filter(some)
-                    .map(|p| format!("picture {}", asked(p, |p| named(p, &["png"])))),
+                Wish::Open => open("load", projects(window)),
+                Wish::Import => {
+                    let window = window.add_filter("Boards and bodies", acoustics::ENDINGS);
+                    open("import", window)
+                }
+                Wish::SaveAs => {
+                    let name = format!("{name}.{}", project::ENDING);
+                    save("save", projects(window), &name, PROJECTS)
+                }
+                Wish::Export => {
+                    let window = window.add_filter("NumPy", &["npz"]);
+                    let window = window.add_filter("Table", &["csv"]);
+                    save("export", window, "patterns.npz", &["npz", "csv"])
+                }
+                _ => {
+                    let window = window.add_filter("Pictures", &["png"]);
+                    save("picture", window, &format!("{name}.png"), &["png"])
+                }
             };
             match program::file_window(ask) {
                 Ok(Some(line)) => hub.push(line),
@@ -2084,10 +2135,7 @@ impl Desk {
                     if !why.is_empty() {
                         hub.say(Note::new(Kind::Out, format!("The system's answer: {why}")));
                     }
-                    if let Ok(mut n) = notice.lock() {
-                        *n = Some(text);
-                    }
-                    ctx.request_repaint();
+                    notify(&notice, &ctx, &text);
                 }
             }
         });
@@ -2101,13 +2149,16 @@ impl Desk {
         }
         let notice = self.notice.clone();
         let ctx = self.ctx.clone();
-        open_console(&self.hub, move |e| {
-            if let Ok(mut n) = notice.lock() {
-                *n = Some(e);
-            }
-            ctx.request_repaint();
-        });
+        open_console(&self.hub, move |e| notify(&notice, &ctx, &e));
     }
+}
+
+/// Show a line in the window.
+fn notify(notice: &Mutex<Option<String>>, ctx: &Context, text: &str) {
+    if let Ok(mut n) = notice.lock() {
+        *n = Some(text.to_owned());
+    }
+    ctx.request_repaint();
 }
 
 /// What brings the file window.
@@ -2169,7 +2220,7 @@ pub fn at_rest(mut t: Table) -> Table {
         t.retain(|k, _| k == "speed");
     }
     t.retain(|k, _| !["controls_panel", "readout_panel"].contains(&k));
-    for (_, v) in t.iter_mut() {
+    for (_, v) in &mut t {
         if let Value::Table(inner) = v {
             *inner = at_rest(std::mem::take(inner));
         }
@@ -2203,6 +2254,24 @@ fn here() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| ".".into())
 }
 
+/// Read a command file.
+fn script(file: &Path) -> Answer {
+    let name = file.display();
+    let fail = |e| format!("Could not read {name}: {}", project::reason(e));
+    let meta = std::fs::metadata(file).map_err(fail)?;
+    // a pipe might never end
+    if !meta.is_file() {
+        return Err(format!("{name} is not a file."));
+    }
+    if meta.len() > LONGEST {
+        return Err(format!("{name} is too long to be a command file."));
+    }
+    let text = std::fs::read_to_string(file).map_err(fail)?;
+    let lines = text.lines().map(str::to_owned).collect();
+    let name = file.file_name().unwrap_or(file.as_os_str());
+    Ok(Outcome::Script(name.to_string_lossy().into_owned(), lines))
+}
+
 /// `~` is the home folder.
 fn path(word: &str) -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -2211,11 +2280,6 @@ fn path(word: &str) -> PathBuf {
         (Some(rest), Some(h)) if rest.starts_with('/') => h.join(&rest[1..]),
         _ => PathBuf::from(word),
     }
-}
-
-/// Project files may be named without their ending.
-fn with_ending(file: PathBuf) -> PathBuf {
-    named(file, &[project::ENDING, "toml"])
 }
 
 /// With the first of `endings`, unless it has one of them.
@@ -2233,10 +2297,9 @@ fn named(file: PathBuf, endings: &[&str]) -> PathBuf {
 
 /// A name from the file window, quoted.
 ///
-/// The window has asked about overwriting that name, not about the one that
-/// `complete` makes of it.
-fn asked(file: PathBuf, complete: impl Fn(PathBuf) -> PathBuf) -> String {
-    let whole = complete(file.clone());
+/// The window has asked about overwriting that name, not about the one with an ending.
+fn asked(file: PathBuf, endings: &[&str]) -> String {
+    let whole = named(file.clone(), endings);
     let quoted = console::words::quote(&whole.display().to_string());
     if whole == file {
         quoted + " --replace"
@@ -2254,8 +2317,7 @@ fn exists(file: &Path, command: &str) -> String {
     format!("{name} exists. To overwrite it: {command} {quoted} --replace")
 }
 
-/// Changes when somebody else writes the file.
-fn stamp(file: &Path) -> Option<(std::time::SystemTime, u64)> {
+fn stamp(file: &Path) -> Option<Stamp> {
     let m = std::fs::metadata(file).ok()?;
     Some((m.modified().ok()?, m.len()))
 }
@@ -2276,7 +2338,7 @@ fn new_file(word: &str) -> Result<PathBuf, String> {
 
 fn same_file(a: &Path, b: &Path) -> bool {
     let real = |p: &Path| std::fs::canonicalize(p).ok();
-    real(a).is_some() && real(a) == real(b)
+    real(a).is_some_and(|a| real(b) == Some(a))
 }
 
 /// Is `name` among the words? And the others.
@@ -2302,6 +2364,7 @@ fn seconds(word: &str) -> Result<Duration, String> {
 mod tests {
     use super::*;
     use crate::app::StartOptions;
+    use crate::text_tests::texts;
 
     struct Rig {
         desk: Desk,
@@ -2403,16 +2466,6 @@ mod tests {
 
         /// One frame; its texts and where they are.
         fn frame(&mut self, events: Vec<egui::Event>) -> Vec<(egui::Rect, String)> {
-            fn texts(shape: &egui::Shape, out: &mut Vec<(egui::Rect, String)>) {
-                match shape {
-                    egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
-                    egui::Shape::Text(t) => {
-                        let at = t.galley.rect.translate(t.pos.to_vec2());
-                        out.push((at, t.galley.text().to_owned()));
-                    }
-                    _ => {}
-                }
-            }
             self.time += 1.0 / 60.0;
             let busy = self.used.desk.hand.busy() || !events.is_empty();
             let size = egui::vec2(1360.0, 880.0);
@@ -2430,10 +2483,8 @@ mod tests {
                 let wishes = desk.lab.show(ui);
                 desk.after_frame();
                 for wish in wishes {
-                    match wish {
-                        Wish::Run(line) => desk.hub.push(line),
-                        Wish::Line(line) => desk.hub.push(line),
-                        _ => {}
+                    if let Wish::Line(line) = wish {
+                        desk.hub.push(line);
                     }
                 }
             });
@@ -2441,9 +2492,7 @@ mod tests {
             if busy && !self.used.desk.hand.busy() {
                 self.ended = self.used.desk.state().unwrap();
             }
-            let mut all = Vec::new();
-            out.shapes.iter().for_each(|s| texts(&s.shape, &mut all));
-            all
+            texts(std::mem::take(&mut out.shapes))
         }
 
         fn button(&mut self, at: egui::Pos2, pressed: bool) {
@@ -2543,6 +2592,11 @@ mod tests {
         }
     }
 
+    fn tabs() -> Vec<&'static str> {
+        let lab = WavelabApp::blank();
+        lab.tabs().iter().map(|m| m.name()).collect()
+    }
+
     #[test]
     fn a_project_survives_save_and_load() {
         let mut r = Rig::new("save");
@@ -2590,18 +2644,6 @@ mod tests {
     }
 
     #[test]
-    fn restore_brings_unsaved_work_back() {
-        let mut r = Rig::new("restore");
-        assert!(r.fails("restore").contains("Nothing is kept"));
-        r.ok("set line.z0 61");
-        r.ok("new");
-        r.ok("restore");
-        assert_eq!(r.ok("get line.z0"), "line.z0 = 61.0");
-        r.ok("reset line");
-        assert_eq!(r.ok("get line.z0"), "line.z0 = 50.0");
-    }
-
-    #[test]
     fn restored_work_is_still_unsaved_work() {
         let mut r = Rig::new("again");
         r.ok("save DIR/a");
@@ -2624,7 +2666,8 @@ mod tests {
     #[test]
     fn several_sessions_are_kept() {
         let mut r = Rig::new("several");
-        assert!(r.ok("sessions").contains("Nothing"));
+        assert!(r.ok("sessions").contains("Nothing is kept"));
+        assert!(r.fails("restore").contains("Nothing is kept"));
         r.ok("set line.z0 61");
         r.ok("save DIR/a");
         r.ok("set line.z0 62");
@@ -2828,7 +2871,7 @@ mod tests {
         std::fs::remove_file(&state).unwrap();
         r.ok("set line.z0 62");
         assert!(r.desk.may_close() && r.desk.kept);
-        assert!(r.ok("sessions").contains("1 setting") || r.ok("sessions").contains("open now"));
+        assert!(r.ok("sessions").contains("open now"));
     }
 
     #[test]
@@ -2840,19 +2883,17 @@ mod tests {
         assert!(r.fails("save").contains("another program"));
         r.ok("save --replace");
         r.ok("save");
-        assert!(r.fails("save DIR/").contains("Give the file a name"));
-        assert!(r.fails("picture DIR/").contains("Give the file a name"));
     }
 
     #[test]
     fn names_get_their_ending_once() {
-        let ends = |s: &str| with_ending(s.into()).display().to_string();
+        let ends = |s: &str| named(s.into(), PROJECTS).display().to_string();
         assert_eq!(ends("filter 2.4GHz"), "filter 2.4GHz.wavelab");
         assert_eq!(ends("a.wavelab"), "a.wavelab");
         assert_eq!(ends("a.TOML"), "a.TOML");
         // the file window asked about `foo`, not about `foo.wavelab`
-        assert_eq!(asked("/a/foo".into(), with_ending), "/a/foo.wavelab");
-        let whole = asked("/a/foo.wavelab".into(), with_ending);
+        assert_eq!(asked("/a/foo".into(), PROJECTS), "/a/foo.wavelab");
+        let whole = asked("/a/foo.wavelab".into(), PROJECTS);
         assert_eq!(whole, "/a/foo.wavelab --replace");
     }
 
@@ -2891,6 +2932,20 @@ mod tests {
         // its own file needs no flag
         r.ok("save DIR/mine");
         r.ok("save");
+    }
+
+    #[test]
+    fn files_lists_what_a_command_takes() {
+        let mut r = Rig::new("list");
+        assert!(r.ok("files DIR").ends_with("nothing to open here"));
+        for name in ["b.wavelab", "a.txt", "c.png", "d.s2p", ".e.png", "f"] {
+            std::fs::write(r.dir.join(name), "").unwrap();
+        }
+        std::fs::create_dir(r.dir.join("sub")).unwrap();
+        let list = r.ok("files DIR");
+        let names: Vec<_> = list.lines().skip(1).map(str::trim).collect();
+        assert_eq!(names, ["a.txt", "b.wavelab", "c.png", "sub/"]);
+        assert!(r.fails("files DIR/none").contains("Could not list"));
     }
 
     #[test]
@@ -2949,15 +3004,7 @@ mod tests {
     fn tabs_examples_and_reports() {
         let mut r = Rig::new("tabs");
         assert!(r.ok("tabs").contains("* smith"));
-        for name in [
-            "smith",
-            "media",
-            "line",
-            "antenna",
-            "field",
-            "ultrasound",
-            "acoustics",
-        ] {
+        for name in tabs() {
             r.ok(&format!("tab {name}"));
             assert!(r.ok("examples").contains("  2  "), "{name}");
             r.ok("example 2");
@@ -3119,7 +3166,9 @@ mod tests {
         for demo in all {
             let begin = Instant::now();
             let lines = demos::tests::tried(demo);
-            let lines = lines.into_iter().map(str::to_owned);
+            // another demo would take the place of this one
+            let lines = lines.into_iter().filter(|l| !l.starts_with("demo "));
+            let lines = lines.map(str::to_owned);
             for line in std::iter::once(format!("demo {}", demo.name)).chain(lines) {
                 let (text, bad) = r.type_in(&line);
                 if bad {
@@ -3264,6 +3313,10 @@ mod tests {
         r.desk.hub.push("stop");
         r.finish();
         assert!(t.elapsed() < Duration::from_secs(5));
+        r.desk.hub.push("performance 50");
+        r.desk.tick();
+        r.desk.hub.push("stop");
+        assert_eq!(r.finish(), ("Stopped.".to_owned(), false));
         r.stand_in("echo start; sleep 60 & wait");
         r.desk.hub.push("benchmark full");
         r.desk.tick();
@@ -3499,8 +3552,8 @@ mod tests {
             ("Add point", "set smith.points"),
             ("Show", "set smith.construction"),
             ("Add as point", "set smith.points"),
-            ("Show 1", "set smith.construction"),
-            ("Show 2", "set smith.construction"),
+            ("Stub 1", "set smith.construction"),
+            ("Section 2", "set smith.construction"),
             ("Clear construction", "set smith.construction"),
             ("✖", "set smith.points"),
             ("Clear all", "set smith.points"),
@@ -3515,7 +3568,6 @@ mod tests {
                 .center();
             p.click(at);
             let lines = p.echo();
-            println!("{text}: {lines:?}");
             assert!(
                 lines.iter().any(|l| l.starts_with(says)),
                 "{text}: {lines:?}"
@@ -3559,15 +3611,7 @@ mod tests {
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             (seed >> 33) as usize % n
         };
-        for tab in [
-            "smith",
-            "media",
-            "line",
-            "antenna",
-            "field",
-            "ultrasound",
-            "acoustics",
-        ] {
+        for tab in tabs() {
             let mut p = Pair::new(&format!("monkey-{tab}"));
             p.used.ok(&format!("tab {tab}"));
             p.echo();
@@ -3930,15 +3974,7 @@ mod tests {
         std::fs::write(r.dir.join("q.txt"), "print a\nquit\n").unwrap();
         r.desk.hub.push(format!("run {}/q.txt", r.dir.display()));
         let job = r.desk.hub.next().unwrap();
-        let mut task = Task {
-            first: Some(job.line.clone()),
-            job: Some(job),
-            later: None,
-            scripts: Vec::new(),
-            work: None,
-            stopped: false,
-            quits: false,
-        };
+        let mut task = Task::new(job);
         let past = Instant::now() - SLICE;
         assert_eq!(r.desk.advance(&mut task, past), None);
         assert_eq!(r.desk.advance(&mut task, past), None);

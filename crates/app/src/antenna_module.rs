@@ -2,13 +2,13 @@
 
 use antenna_sim::{panels, AntennaState, ElementKind, View, Which, PRESETS};
 use egui::CollapsingHeader;
-use lab_ui::settings::{self, Fields};
+use lab_ui::settings::{self, Fields, Table};
 use lab_ui::Clock;
 use rf_core::Medium;
 
 use crate::app::StartOptions;
-use crate::module::{Caption, Module, Request};
-use crate::tab_frame::{central, examples, play, section, TabFrame};
+use crate::module::{Module, Request};
+use crate::tab_frame::{central, play, section, TabFrame};
 
 const TITLE: &str = "Antennas";
 const NAME: &str = "antenna";
@@ -34,15 +34,24 @@ const ARRAYS: Option<usize> = Some(7);
 pub struct AntennaModule {
     state: AntennaState,
     pub(crate) frame: TabFrame,
-    caption: Caption,
     /// Last configuration broadcast.
     sent: Option<(rf_core::Antenna, f64)>,
+}
+
+impl Default for AntennaModule {
+    fn default() -> Self {
+        Self {
+            state: AntennaState::default(),
+            frame: TabFrame::new(NAME),
+            sent: None,
+        }
+    }
 }
 
 impl AntennaModule {
     pub fn new(start: &StartOptions) -> Self {
         let mut me = Self::default();
-        me.load(start.preset_for(TITLE).unwrap_or(1));
+        me.open_example(start.preset_for(TITLE).unwrap_or(Self::first()));
         start.apply_clock(&mut me.state.clock);
         if let Some(v) = start.view_for(TITLE) {
             me.state.set_view(v);
@@ -50,13 +59,10 @@ impl AntennaModule {
         me
     }
 
-    fn load(&mut self, i: usize) -> bool {
-        let Some(p) = PRESETS.get(i) else {
-            return false;
-        };
-        (p.apply)(&mut self.state);
-        self.frame.about = p.about;
-        true
+    /// List every setting; returns them as read.
+    fn settings(&self, s: &mut Fields) -> (AntennaState, TabFrame) {
+        let frame = self.frame.settings(s, &self.presets());
+        (self.state.settings(s), frame)
     }
 
     /// Broadcast the configuration if it changed.
@@ -68,30 +74,6 @@ impl AntennaModule {
                 antenna: now.0,
                 freq_hz: now.1,
             });
-        }
-    }
-}
-
-impl Default for AntennaModule {
-    fn default() -> Self {
-        Self {
-            state: AntennaState::default(),
-            frame: TabFrame::new("antenna"),
-            caption: Caption::default(),
-            sent: None,
-        }
-    }
-}
-
-impl AntennaModule {
-    /// List every setting; returns them as read.
-    pub fn settings(&self, s: &mut Fields) -> Self {
-        let list = PRESETS.iter().map(|p| (p.title, p.about));
-        Self {
-            frame: self.frame.settings(s, list),
-            state: self.state.settings(s),
-            caption: Caption::default(),
-            sent: None,
         }
     }
 }
@@ -130,35 +112,36 @@ impl Module for AntennaModule {
         NAME
     }
 
-    fn examples(&self) -> Vec<&'static str> {
-        PRESETS.iter().map(|e| e.title).collect()
+    fn presets(&self) -> Vec<(&'static str, &'static str)> {
+        PRESETS.iter().map(|p| (p.title, p.about)).collect()
+    }
+
+    fn first() -> usize {
+        1
     }
 
     fn open_example(&mut self, i: usize) -> bool {
-        self.load(i)
-    }
-
-    fn state(&self) -> Result<toml::Table, String> {
-        Ok(settings::save(NAME, |s| self.settings(s)))
-    }
-
-    fn known(&self, state: toml::Table) -> (toml::Table, Vec<String>) {
-        let before = Module::state(self).unwrap_or_default();
-        settings::known(NAME, before, |s| Self::default().settings(s), state)
-    }
-
-    fn take(&mut self, state: toml::Table, by_hand: bool) -> Result<(), String> {
-        let blank = |s: &mut Fields| Self::default().settings(s);
-        let new = settings::load(NAME, self.state()?, blank, state, by_hand)?;
-        *self = Self {
-            sent: self.sent,
-            ..new
+        let Some(p) = PRESETS.get(i) else {
+            return false;
         };
-        Ok(())
+        (p.apply)(&mut self.state);
+        self.frame.about = p.about;
+        true
     }
 
-    fn rests(&self, setting: &str) -> Option<String> {
-        settings::resting(setting, |s| self.settings(s))
+    fn list(&self, s: &mut Fields) {
+        self.settings(s);
+    }
+
+    fn list_defaults(&self, s: &mut Fields) {
+        Self::default().settings(s);
+    }
+
+    fn take(&mut self, state: Table, by_hand: bool) -> Result<(), String> {
+        let blank = Self::default();
+        (self.state, self.frame) =
+            settings::load(NAME, self.state()?, |s| blank.settings(s), state, by_hand)?;
+        Ok(())
     }
 
     /// Only the wave view moves.
@@ -167,13 +150,12 @@ impl Module for AntennaModule {
     }
 
     fn caption(&mut self) -> String {
-        let list = PRESETS.iter().map(|p| (p.title, p.about));
-        let now = Module::state(self).unwrap_or_default();
+        let (now, list) = (self.state().unwrap_or_default(), self.presets());
         let view = match self.state.kind {
             ElementKind::JPole => &VIEW[1..],
             _ => VIEW,
         };
-        self.caption.text::<Self>(now, self.frame.about, list, view)
+        self.frame.caption::<Self>(now, &list, view)
     }
 
     fn report(&mut self) -> Vec<(String, String)> {
@@ -185,9 +167,9 @@ impl Module for AntennaModule {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, out: &mut Vec<Request>) {
+        let list = self.presets();
         let st = &mut self.state;
-        let pick = self.frame.bar(ui, |frame, ui| {
-            let pick = examples(ui, PRESETS.iter().map(|p| (p.title, p.about)), ARRAYS);
+        let pick = self.frame.bar(ui, &list, ARRAYS, |frame, ui| {
             panels::mode(ui, st);
             ui.separator();
             if st.view == View::Wave {
@@ -199,10 +181,9 @@ impl Module for AntennaModule {
                 ui.separator();
             }
             frame.toggles(ui);
-            pick
         });
         if let Some(i) = pick {
-            self.load(i);
+            self.open_example(i);
         }
         let about = self.caption();
         let Self {
@@ -243,7 +224,9 @@ impl Module for AntennaModule {
             CollapsingHeader::new(format!("Elevation cut, φ = {phi}°"))
                 .id_salt("antenna_elev_head")
                 .default_open(true)
-                .show(ui, |ui| panels::cut_readout(ui, st, Which::Elevation));
+                .show(ui, |ui| panels::cut_readout(ui, st, Which::Elevation))
+                .header_response
+                .on_hover_text("θ counts from the z axis, not from the horizon");
             section(ui, "Azimuth cut, θ = 90°", |ui| {
                 panels::cut_readout(ui, st, Which::Azimuth);
             });
@@ -255,8 +238,7 @@ impl Module for AntennaModule {
             });
             section(ui, "At the cursors", |ui| panels::cursor_readout(ui, st));
         });
-        let page = egui::Frame::central_panel(ui.style());
-        central(ui, page, |ui| antenna_sim::show(ui, st));
+        central(ui, |ui| antenna_sim::show(ui, st));
         self.announce(out);
     }
 }

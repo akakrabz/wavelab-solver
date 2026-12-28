@@ -1,5 +1,6 @@
 # Two places for a quarter-wave section
-# See: A λ/4 section matches only a pure resistance, so first go along the 50 Ω line (yellow) to the real axis: 150 Ω after λ/8, 16.7 Ω after 3λ/8. There a section of 86.6 Ω (blue) or 28.9 Ω (green) leads to 50 Ω, each on a circle that is not round the chart's centre.
+# See: Yellow is the way along a 50 Ω line, away from 30 + j40 Ω. It crosses the axis at 150 Ω after λ/8 and at 16.7 Ω after 3λ/8. From there a λ/4 section of 86.6 Ω (blue) or 28.9 Ω (green) leads to 50 Ω.
+# Why: A λ/4 section of line with the characteristic impedance Z₁ turns a resistance R into Z₁² / R. For 50 Ω it needs Z₁ = √(50 · R): √(50 · 150) = 86.6 Ω or √(50 · 16.7) = 28.9 Ω. R must be a pure resistance, so the 50 Ω line first carries the point to the axis. The arcs of the sections are not centred on the chart, because their impedance is not 50 Ω. On a board, take the one whose width you can make.
 # Try: `set construction.kind quarter-wave` lets the app work out the first way: z = 3.00, section 86.60 Ω.
 # Picture: 1200x800 dark 1.8
 new

@@ -1,6 +1,7 @@
 # Exam: d = λ, opposite phases
-# See: Two dipoles 1 λ apart, one driven the other way round, cancel broadside, and also along the row, because 360° of path keeps them opposite. At 60° the path adds the missing 180°: four equal lobes.
-# Try: `set phase_deg 0` turns the lobes into nulls, and the beams now lie broadside and along the row.
+# See: Two dipoles 1 λ apart, driven in opposite phase. The azimuth cut has four equal lobes, at 60°, 120°, 240° and 300°. There are nulls along the row (0°) and at right angles to it (90°).
+# Why: The phase between the two waves is ψ = kd · cos φ + α, with kd = 360° · d/λ = 360° from the path and α = 180° from the feed. At φ = 90° the path adds nothing and 180° remain: a null. Along the row the path adds a full turn, which changes nothing: again a null. The waves add when ψ = 360°, so the path must give 180°: cos φ = 0.5 and φ = 60°. The other lobes follow by symmetry.
+# Try: `set phase_deg 0` turns the lobes into nulls, and the beams now lie at 0°, 90°, 180° and 270°.
 new
 theme dark
 tab antenna

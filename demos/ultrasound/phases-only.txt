@@ -1,5 +1,6 @@
 # Phases alone cannot steer short bursts
-# See: bat16 as a sender aimed at 30° with 3-cycle bursts. All elements fire at once with the right phases, so the bursts arrive one after the other: no beam, only a smear along the dashed line.
+# See: The row is aimed at 30° and sends bursts of 3 cycles. All elements start at the same time, with the right phases. Along the dashed line there is no short burst but a long smear, more than twice as long.
+# Why: To send at an angle, the far end of the row has to make up a path of D · sin θ, here 64 mm · 0.5 = 32 mm or 3.7 λ. A phase can shift a wave only within one period. In a steady tone nobody notices that whole periods are missing, but the burst from the far end arrives 3.7 periods after the one from the near end. The bursts are 3 periods long, so the two do not even overlap. Short bursts need true time delays.
 # Try: `set ultrasound.time.true_delays on`: now the elements also start one after the other, and the burst flies along the line in one piece.
 new
 theme dark

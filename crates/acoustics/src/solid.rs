@@ -4,7 +4,7 @@ use egui::{Color32, Pos2};
 use lab_ui::scene3d::{v3, Camera, Light, V3};
 use lab_ui::theme::mix;
 use lab_ui::Palette;
-use parts::{Part, Port, Scene, Shape};
+use parts::{Mesh, Part, Port, Scene, Shape};
 use std::f32::consts::TAU;
 
 use crate::setup::{ground, seen, VIEW};
@@ -146,15 +146,13 @@ pub fn rim(stage: &mut Stage, p: &Part, paints: &Paints, light: &Light) {
     }
 }
 
-/// A part in the colours of its kind. `lit`: chosen or under the mouse.
-pub fn part(
-    stage: &mut Stage,
-    scene: &Scene,
-    p: &Part,
-    paints: &Paints,
-    light: &Light,
-    lit: Option<Color32>,
-) {
+/// How far a body reaches from its own centre along x and y, metres.
+pub fn reach(surface: &Mesh, scale: f64) -> [f64; 2] {
+    [0, 1].map(|k| scale * surface.nodes.iter().map(|q| q[k].abs()).fold(0.0, f64::max))
+}
+
+/// A part in the colours of its kind.
+pub fn part(stage: &mut Stage, scene: &Scene, p: &Part, paints: &Paints, light: &Light) {
     let [lo, hi] = heights(scene, p);
     match &p.shape {
         Shape::Board { .. } => {}
@@ -183,9 +181,6 @@ pub fn part(
                 }
             }
         }
-    }
-    if let Some(c) = lit {
-        frame(stage, p, [lo, hi], c);
     }
 }
 
@@ -342,13 +337,9 @@ pub fn pieces(stage: &mut Stage, a: V3, b: V3, width: f32, c: Color32) {
     }
 }
 
-/// Only the lines around a part.
-pub fn outline_only(stage: &mut Stage, scene: &Scene, p: &Part, c: Color32) {
-    frame(stage, p, heights(scene, p), c);
-}
-
-/// Lines around a chosen part.
-fn frame(stage: &mut Stage, p: &Part, [lo, hi]: [f32; 2], c: Color32) {
+/// Lines around a part that is chosen or under the mouse.
+pub fn frame(stage: &mut Stage, scene: &Scene, p: &Part, c: Color32) {
+    let [lo, hi] = heights(scene, p);
     let ring: Vec<V3> = match &p.shape {
         Shape::Can { diameter, .. } => {
             let (r, at) = (0.5 * *diameter as f32 * VIEW + 0.05, seen([p.x, p.y, 0.0]));
@@ -363,10 +354,7 @@ fn frame(stage: &mut Stage, p: &Part, [lo, hi]: [f32; 2], c: Color32) {
             footprint(p, half).into()
         }
         Shape::Body { surface, scale, .. } => {
-            let half = [0, 1].map(|k| {
-                let far = surface.nodes.iter().map(|q| q[k].abs()).fold(0.0, f64::max);
-                (far * scale) as f32 * VIEW
-            });
+            let half = reach(surface, *scale).map(|x| x as f32 * VIEW);
             footprint(p, half).into()
         }
         Shape::Board { .. } => return,
@@ -414,7 +402,7 @@ impl Ray {
     /// Where it meets the height `z`, before the eye.
     pub fn meets(&self, z: f32) -> Option<V3> {
         let t = (z - self.from.z) / self.to.z;
-        (t.is_finite() && t > 0.0).then(|| self.from + self.to * t)
+        (t.is_finite() && t > 0.0).then_some(self.from + self.to * t)
     }
 
     /// How far it goes until it meets a box that stands on the board, turned by `turn`.
@@ -474,8 +462,7 @@ impl Ray {
                 self.box_at(at, p.turn as f32, [half(*width), half(*depth)], z)
             }
             Shape::Body { surface, scale, .. } => {
-                let far = |k: usize| surface.nodes.iter().map(|q| q[k].abs()).fold(0.0, f64::max);
-                let half = [0, 1].map(|k| (far(k) * scale) as f32 * VIEW);
+                let half = reach(surface, *scale).map(|x| x as f32 * VIEW);
                 self.box_at(at, p.turn as f32, half, z)
             }
         }

@@ -1,6 +1,7 @@
 # A dish makes circles flat
-# See: one element sends a short burst from the focus of a parabolic dish, 90 mm in front of it. It went out as a circle and comes back as a flat front as wide as the dish.
-# Try: `set ultrasound.array.dead_elements []`: all 23 elements send a flat wave, and the dish gathers it at the middle of the board.
+# See: The middle element of the row sends a short burst. A dish in the shape of a parabola stands 90 mm in front of it. The burst goes out as a circle and comes back as a flat front, as wide as the dish.
+# Why: The element sits in the focus of the parabola. From there every path to the dish and straight back to the row has the same length, 2 · 90 mm = 180 mm. So all parts of the wave come back at the same time, and that is a flat front, a beam that hardly spreads. It works backwards too: a flat wave that falls into a dish meets in the focus. A dish antenna sends in the first way and receives in the second.
+# Try: `set ultrasound.array.dead_elements []`: all 23 elements send a flat wave, and the dish gathers it at the middle of the row.
 new
 theme dark
 tab ultrasound

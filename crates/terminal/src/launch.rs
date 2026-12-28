@@ -110,7 +110,7 @@ fn launch(env: &Env, terminal: &Terminal, args: &[OsString]) -> Result<(), Strin
     while start.elapsed() < SETTLED {
         match child.try_wait().map_err(|e| e.to_string())? {
             Some(status) => {
-                let said = said.as_mut().map(first_words).unwrap_or_default();
+                let said = said.as_mut().map(last_words).unwrap_or_default();
                 return if opened(terminal, status, &said) {
                     Ok(())
                 } else {
@@ -184,7 +184,7 @@ fn unnamed_file(env: &Env) -> Option<File> {
 }
 
 /// The last lines of what the terminal said, on one line.
-fn first_words(file: &mut File) -> String {
+fn last_words(file: &mut File) -> String {
     let mut text = Vec::new();
     let _ = file.rewind();
     let _ = file.take(64 * 1024).read_to_end(&mut text);

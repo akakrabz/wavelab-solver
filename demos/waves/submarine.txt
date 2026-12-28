@@ -1,6 +1,7 @@
 # Radio for a submarine: 20 kHz
-# See: The wave is 15 km long in the air (left, in km) and 11 m in the sea (right, in m), and the surface throws back all but 0.15 % of its power. What gets in is nearly all H and loses 4.9 dB per metre, so such stations need a megawatt.
-# Try: `set frequency 1MHz` shrinks δ from 1.8 m to 0.25 m: a metre now costs 34.5 dB, and no submarine hears AM radio.
+# See: 20 kHz comes from the air (left, axis in km) into the sea (right, axis in m). H (orange) goes into the water and is down to 37 % at 1.8 m. E (blue) is almost zero there.
+# Why: Sea water conducts, σ = 4 S/m, and its impedance at 20 kHz is only 0.2 Ω against 377 Ω in air. So all but 0.15 % of the power is reflected, and what enters has almost no E. The skin depth δ = √(2 / (ωμσ)) is 1.8 m, a loss of 4.9 dB per metre. It grows as 1/√f, so a low frequency reaches deeper. Stations for submarines work near 20 kHz for this reason, the largest with a megawatt or more.
+# Try: `set frequency 1MHz`: δ shrinks from 1.8 m to 0.25 m. A metre of water now costs 34.5 dB, so no submarine hears AM radio.
 new
 theme dark
 tab media

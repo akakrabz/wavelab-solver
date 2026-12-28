@@ -120,15 +120,8 @@ fn no_opengl_among(
     if failed.len() < DRIVERS.len() {
         return None;
     }
-    let packages = match Family::of(release) {
-        Some(Family::Arch) => "mesa",
-        Some(Family::Debian) => "libgl1-mesa-dri libglx-mesa0 libegl-mesa0",
-        Some(Family::Fedora) => "mesa-dri-drivers mesa-libGL mesa-libEGL",
-        Some(Family::Suse) => "Mesa-dri Mesa-libGL1 Mesa-libEGL1",
-        None => "",
-    };
     let how = match Family::of(release) {
-        Some(family) => format!("Install one with: {} {packages}", family.command()),
+        Some(family) => format!("Install one with: {} {}", family.command(), family.mesa()),
         None => "Install Mesa with your package manager".to_owned(),
     };
     Some(Missing {
@@ -198,6 +191,16 @@ impl Family {
             Self::Debian => "sudo apt install",
             Self::Fedora => "sudo dnf install",
             Self::Suse => "sudo zypper install",
+        }
+    }
+
+    /// The free OpenGL drivers.
+    fn mesa(self) -> &'static str {
+        match self {
+            Self::Arch => "mesa",
+            Self::Debian => "libgl1-mesa-dri libglx-mesa0 libegl-mesa0",
+            Self::Fedora => "mesa-dri-drivers mesa-libGL mesa-libEGL",
+            Self::Suse => "Mesa-dri Mesa-libGL1 Mesa-libEGL1",
         }
     }
 

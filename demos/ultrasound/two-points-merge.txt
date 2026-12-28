@@ -1,5 +1,6 @@
 # Two points, just not resolved
-# See: bat16 looks at two points 52 mm apart, half a metre away. That is 0.8 λR/D, less than the beam is wide, and they melt into one spot.
+# See: The row of 16 looks at two points, 52 mm apart and half a metre away, marked with rings. The image shows one spot.
+# Why: A beam from a row of length D is about λ · R / D wide at the range R, here 8.6 mm · 516 / 68.6 = 65 mm. Two points that are closer together than this are in the beam at the same time, and their echoes come back as one. Here they are 0.8 of the beam apart. A longer row, a shorter wave or less distance makes the beam narrower. More elements on the same length do not.
 # Try: `set ultrasound.imaging.pair_gap 1.2`: at 78 mm a valley opens between them, and one can count to two.
 new
 theme dark

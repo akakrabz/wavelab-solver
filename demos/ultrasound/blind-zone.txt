@@ -1,5 +1,6 @@
 # Why a sensor is blind up close
-# See: a transducer with Q = 20 goes on ringing after its burst, as long as sound needs for 21 cm and back. The echo of the rod at 10 cm lies on top of that ringing.
+# See: One transducer with Q = 20 and a rod 10 cm in front of it. In the signal below, the transducer is still ringing when the echo of the rod comes in at 10 cm. The whole strip is grey, because this sensor is blind up to 20.7 cm.
+# Why: A transducer is a resonator, like a bell. After the burst its swing falls to 37 % every Q/π periods, here 6.4 periods. The scale below shows range, r = c · t / 2, because the sound goes there and back; 6.4 periods are 27 mm on it. A near echo comes back while the ringing is still loud, and is lost in it. Every sensor that sends and listens with one part has such a blind zone. A lower Q makes it shorter.
 # Try: `set ultrasound.time.q 5`: now it is quiet after 6.5 cm, and the echo stands alone.
 new
 theme dark

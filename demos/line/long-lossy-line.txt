@@ -1,5 +1,6 @@
 # Long lossy lines always look matched
-# See: Near the open end R and X swing off the scale, but farther back the echo has lost more and the swing dies out: after 3 λ and 12 dB (one way) the generator sees 56.7 Ω. A long cheap cable matches anything, by burning the power.
+# See: Near the open end, right, R swings up to 221 Ω and X off the scale. Toward the generator, left, the swing dies out round 50 Ω: after 3 λ and 12 dB of loss, one way, the generator sees 56.7 Ω.
+# Why: The echo passes the loss twice, 24 dB in all, so at the input only |Γ| = 10^(−24 / 20) = 0.063 of the voltage comes back, whatever hangs at the end. The impedance there is Z₀ · (1 + Γ) / (1 − Γ) = 56.7 Ω. The generator delivers 2.49 of the 2.5 mW that it can give, and all of it heats the cable, because an open end takes none. A cable that looks matched may only be long.
 # Try: `set load short` puts the opposite at the end, and the generator still sees 44.1 Ω.
 new
 theme dark

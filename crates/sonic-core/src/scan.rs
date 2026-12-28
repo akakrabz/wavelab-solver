@@ -66,7 +66,7 @@ impl Scan {
     /// Distance driven per pass, metres.
     ///
     /// Raster line steps are jumps.
-    pub fn path_length(&self, centre: V3) -> f64 {
+    fn path_length(&self, centre: V3) -> f64 {
         match *self {
             Scan::Off => 0.0,
             Scan::Sector { half_angle } => {

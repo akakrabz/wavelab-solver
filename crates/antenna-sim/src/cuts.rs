@@ -1,6 +1,6 @@
 //! Polar cuts of the pattern.
 
-use egui::{vec2, Align2, FontId, Pos2, Rect, Sense, Stroke, Ui};
+use egui::{vec2, Align2, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, Ui};
 use lab_ui::drag;
 use lab_ui::knobs::under;
 use lab_ui::polar::{corner, Polar, Zero};
@@ -34,7 +34,7 @@ pub fn angle_text(cut: &Cut, t: f64) -> String {
 
 /// True if the cut is a circle.
 pub fn flat(rep: &CutReport) -> bool {
-    let low = rep.values.iter().cloned().fold(f64::INFINITY, f64::min);
+    let low = rep.values.iter().copied().fold(f64::INFINITY, f64::min);
     rep.peak - low <= 1e-6 * rep.peak
 }
 
@@ -48,7 +48,7 @@ fn side_name(phi_deg: f64) -> Option<&'static str> {
 }
 
 /// Title of a cut.
-pub fn title(st: &AntennaState, which: Which, short: bool) -> String {
+fn title(st: &AntennaState, which: Which, short: bool) -> String {
     match which {
         Which::Elevation => {
             let phi = fmt::fixed(st.cut_phi_deg, 0);
@@ -100,74 +100,38 @@ pub fn draw(
         Which::Elevation => Zero::Top,
         Which::Azimuth => Zero::Right,
     };
-    let pad = if compact {
-        vec2(30.0, 17.0)
+    // the rim labels, then title and cursor above, the summary below
+    let (pad, head, foot) = if compact {
+        (vec2(30.0, 17.0), 15.0, 0.0)
     } else {
-        vec2(36.0, 19.0)
+        (vec2(36.0, 19.0), 32.0, 16.0)
     };
-    let head = if compact { 15.0 } else { 32.0 };
-    let foot = if compact { 0.0 } else { 16.0 };
     let area = Rect::from_min_max(
         rect.min + vec2(pad.x, pad.y + head),
         rect.max - vec2(pad.x, pad.y + foot),
     );
     let polar = Polar::new(ui, area, zero);
+    follow(ui, st, &polar, rect, which);
 
-    let id = ui.scope_id().with(("antenna_cut", which == Which::Azimuth));
-    let resp = ui
-        .interact(rect, id, Sense::click_and_drag())
-        .on_hover_cursor(egui::CursorIcon::Crosshair);
-    if resp.dragged() || resp.clicked() {
-        if let Some(p) = resp.interact_pointer_pos() {
-            let away = f64::from(p.distance(polar.center)).max(1.0);
-            let turn = drag::Scale::new(0.0, 360.0, false, 0.1, 360.0).unit("°");
-            let a = polar.angle_at(p).to_degrees().rem_euclid(360.0);
-            let a = under(ui, &resp, "angle", a, (1.0 / away).to_degrees(), &turn);
-            match which {
-                Which::Elevation => st.cursor_el = a % 360.0,
-                Which::Azimuth => st.cursor_az = a % 360.0,
-            }
-            st.active = which;
-        }
-    }
-
-    // grid
     let grid = rings(st.scale, st.floor_db);
     let radii: Vec<f64> = grid.iter().map(|g| g.0).collect();
     polar.rings(&radii);
     polar.spokes(30.0);
     polar.border();
-    let side = side_name(st.cut_phi_deg);
-    let far = side_name(st.cut_phi_deg + 180.0);
-    let step = if compact { 90.0 } else { 30.0 };
-    polar.rim_labels(step, |d| {
-        let d = d.round() as i32;
-        match (which, d) {
-            (Which::Elevation, 0) => "z  0°".into(),
-            (Which::Elevation, 90) => side.map_or("90°".into(), |s| format!("90° {s}")),
-            (Which::Elevation, 270) => far.map_or("90°".into(), |s| format!("{s} 90°")),
-            (Which::Elevation, d) if d > 180 => format!("{}°", 360 - d),
-            (Which::Azimuth, 0) => "0° x".into(),
-            (Which::Azimuth, 90) => "y  90°".into(),
-            (_, d) => format!("{d}°"),
-        }
-    });
+    rim(&polar, st.cut_phi_deg, which, compact);
 
     let peak = sol.rad.peak;
     let map = |v: f64| st.scale.map(v / peak, st.floor_db);
-    let m = rep.values.len();
     let dead = rep.peak <= 1e-7 * peak;
-    let color = pal.e;
     let mut width = None;
     if !dead {
+        let m = rep.values.len() as f64;
         let pts = || {
-            rep.values
-                .iter()
-                .enumerate()
-                .map(|(k, v)| (TAU * k as f64 / m as f64, map(*v)))
+            let values = rep.values.iter().enumerate();
+            values.map(|(k, v)| (TAU * k as f64 / m, map(*v)))
         };
-        polar.fill(pts(), Palette::fade(color, 0.14));
-        polar.curve(pts(), Stroke::new(1.8, color));
+        polar.fill(pts(), Palette::fade(pal.e, 0.14));
+        polar.curve(pts(), Stroke::new(1.8, pal.e));
         if st.show.marks {
             width = marks(&polar, rep, &map);
         }
@@ -180,8 +144,7 @@ pub fn draw(
     }
     .to_radians();
     let value = sol.level(cut.direction(t));
-    let lit = st.active == which;
-    let ink = if lit {
+    let ink = if st.active == which {
         pal.mark
     } else {
         Palette::fade(pal.mark, 0.55)
@@ -196,68 +159,82 @@ pub fn draw(
         let text = "this whole cut is a null";
         polar.boxed_text(at, Align2::CENTER_CENTER, text, pal.weak, 12.0);
     } else if !compact {
-        let inner: Vec<_> = grid.iter().filter(|g| g.0 < 0.999).cloned().collect();
+        let inner: Vec<_> = grid.into_iter().filter(|g| g.0 < 0.999).collect();
         polar.ring_labels(-98.0, &inner);
         if let Some((at, text)) = width {
             polar.boxed_text(at, Align2::CENTER_CENTER, &text, pal.ink, 11.0);
         }
     }
 
-    // corner texts
-    let font = FontId::proportional(if compact { 11.0 } else { 12.0 });
-    painter.text(
-        corner(rect, Align2::LEFT_TOP),
+    let text = |anchor: Align2, down: f32, text: String, size: f32, color| {
+        let at = corner(rect, anchor) + vec2(0.0, down);
+        painter.text(at, anchor, text, FontId::proportional(size), color);
+    };
+    let size = if compact { 11.0 } else { 12.0 };
+    text(
         Align2::LEFT_TOP,
+        0.0,
         title(st, which, compact),
-        font,
+        size,
         pal.ink,
     );
     if compact {
         return;
     }
-    let small = FontId::proportional(11.0);
     let scale = match st.scale {
         Scale::Db => format!("dB, floor {}", fmt::fixed(st.floor_db, 0)),
         s => s.name().to_owned(),
     };
-    painter.text(
-        corner(rect, Align2::RIGHT_TOP),
-        Align2::RIGHT_TOP,
-        scale,
-        small.clone(),
-        pal.weak,
-    );
-    // cursor value under the title
-    let at_cursor = format!(
-        "cursor  {}:  {}",
-        angle_text(&cut, t),
-        cursor_value(st.scale, value)
-    );
-    painter.text(
-        corner(rect, Align2::LEFT_TOP) + vec2(0.0, 16.0),
-        Align2::LEFT_TOP,
-        at_cursor,
-        small.clone(),
-        pal.mark,
-    );
-    if dead {
+    text(Align2::RIGHT_TOP, 0.0, scale, 11.0, pal.weak);
+    let value = cursor_value(st.scale, value);
+    let at_cursor = format!("cursor  {}:  {value}", angle_text(&cut, t));
+    text(Align2::LEFT_TOP, 16.0, at_cursor, 11.0, pal.mark);
+    if !dead {
+        let (left, right) = summary(sol, which);
+        text(Align2::LEFT_BOTTOM, 0.0, left, 11.0, pal.ink);
+        text(Align2::RIGHT_BOTTOM, 0.0, right, 11.0, pal.ink);
+    }
+}
+
+/// Turn the cursor of this cut with the pointer.
+fn follow(ui: &Ui, st: &mut AntennaState, polar: &Polar, rect: Rect, which: Which) {
+    let id = ui.scope_id().with(("antenna_cut", which == Which::Azimuth));
+    let resp = ui
+        .interact(rect, id, Sense::click_and_drag())
+        .on_hover_cursor(CursorIcon::Crosshair);
+    if !(resp.dragged() || resp.clicked()) {
         return;
     }
-    let (left, right) = summary(sol, which);
-    painter.text(
-        corner(rect, Align2::LEFT_BOTTOM),
-        Align2::LEFT_BOTTOM,
-        left,
-        small.clone(),
-        pal.ink,
-    );
-    painter.text(
-        corner(rect, Align2::RIGHT_BOTTOM),
-        Align2::RIGHT_BOTTOM,
-        right,
-        small,
-        pal.ink,
-    );
+    let Some(p) = resp.interact_pointer_pos() else {
+        return;
+    };
+    let away = f64::from(p.distance(polar.center)).max(1.0);
+    let turn = drag::Scale::new(0.0, 360.0, false, 0.1, 360.0).unit("°");
+    let a = polar.angle_at(p).to_degrees().rem_euclid(360.0);
+    let a = under(ui, &resp, "angle", a, (1.0 / away).to_degrees(), &turn);
+    match which {
+        Which::Elevation => st.cursor_el = a % 360.0,
+        Which::Azimuth => st.cursor_az = a % 360.0,
+    }
+    st.active = which;
+}
+
+/// Angles round the rim, with the names of the axes.
+fn rim(polar: &Polar, phi_deg: f64, which: Which, compact: bool) {
+    let (side, far) = (side_name(phi_deg), side_name(phi_deg + 180.0));
+    let step = if compact { 90.0 } else { 30.0 };
+    polar.rim_labels(step, |d| {
+        let d = d.round() as i32;
+        match (which, d) {
+            (Which::Elevation, 0) => "z  0°".into(),
+            (Which::Elevation, 90) => side.map_or("90°".into(), |s| format!("90° {s}")),
+            (Which::Elevation, 270) => far.map_or("90°".into(), |s| format!("{s} 90°")),
+            (Which::Elevation, d) if d > 180 => format!("{}°", 360 - d),
+            (Which::Azimuth, 0) => "0° x".into(),
+            (Which::Azimuth, 90) => "y  90°".into(),
+            (_, d) => format!("{d}°"),
+        }
+    });
 }
 
 /// Value under the cursor, two ways.

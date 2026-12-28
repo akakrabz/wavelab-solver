@@ -48,14 +48,11 @@ fn fold(front: &str, text: &str, hang: usize, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut front = front.to_owned();
     let mut rest = text;
-    while cells(rest) > room {
-        let cut = cut(rest, room);
-        lines.push(front + rest[..cut].trim_end());
-        rest = rest[cut..].trim_start_matches(' ');
+    while !rest.is_empty() {
+        let (line, more) = rest.split_at(cut(rest, room));
+        lines.push(front + line.trim_end());
+        rest = more.trim_start_matches(' ');
         front = " ".repeat(hang);
-    }
-    if !rest.is_empty() {
-        lines.push(front + rest);
     }
     lines
 }
@@ -209,6 +206,13 @@ mod tests {
             let words: String = wrap(line, width).concat();
             assert_eq!(words.replace(' ', ""), line.replace(' ', ""), "{width}");
         }
+    }
+
+    #[test]
+    fn a_very_long_line() {
+        let start = std::time::Instant::now();
+        assert_eq!(wrap(&"x".repeat(4_000_000), 80).len(), 50_000);
+        assert!(start.elapsed().as_secs() < 5);
     }
 
     #[test]

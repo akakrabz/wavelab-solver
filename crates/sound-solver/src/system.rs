@@ -2,10 +2,9 @@
 
 mod blend;
 
-use crate::card;
 use crate::dense::{Dense, Factor};
-use crate::emit::{self, Sheet};
-use crate::matrix::{self, Shape, Times};
+use crate::emit::{self, Corners, Sheet};
+use crate::matrix::{self, Shape};
 use crate::near::Near;
 use crate::panel::{Disc, Panel};
 use crate::rules::gauss;
@@ -78,7 +77,7 @@ pub struct Options {
 /// Total pressure on the surface, at the mesh nodes.
 ///
 /// Right to about (kh)²/12 of the pressure for edges h: 3 % at 9 points per wavelength. [`System::field`]
-/// at the same places is about twice as good, [`System::far`] ten times.
+/// at the same places is about twice as good, [`System::far_many`] ten times.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Surface {
     pub source: Source,
@@ -97,7 +96,6 @@ pub struct System {
     note: Option<String>,
     /// Why the processor worked out the sources.
     late: OnceLock<String>,
-    times: Times,
 }
 
 /// Bytes that a mesh of so many nodes needs: one full matrix in single precision, and what 8,000 nodes
@@ -122,11 +120,21 @@ fn enough(nodes: usize, free: usize) -> Result<(), String> {
 }
 
 /// What the machine can still give, in bytes. `None` where it does not say.
-pub(crate) fn free_memory() -> Option<usize> {
+pub fn free_memory() -> Option<usize> {
     let text = std::fs::read_to_string("/proc/meminfo").ok()?;
     let line = text.lines().find(|l| l.starts_with("MemAvailable:"))?;
     let kb: usize = line.split_whitespace().nth(1)?.parse().ok()?;
     Some(kb * 1024)
+}
+
+fn finite(v: V3) -> bool {
+    v.iter().all(|c| c.is_finite())
+}
+
+/// For an error: `at 1.00, 2.00, 0.00 mm`.
+fn place(at: V3) -> String {
+    let [x, y, z] = at.map(|v| v * 1e3);
+    format!("at {x:.2}, {y:.2}, {z:.2} mm")
 }
 
 impl System {
@@ -169,11 +177,10 @@ impl System {
             options: options.clone(),
             note,
             late: OnceLock::new(),
-            times: filled.times,
         })
     }
 
-    pub fn wavenumber(&self) -> f64 {
+    pub(crate) fn wavenumber(&self) -> f64 {
         2.0 * PI * self.frequency / self.air.c
     }
 
@@ -187,43 +194,9 @@ impl System {
         self.note.as_deref().or(self.late.get().map(String::as_str))
     }
 
-    /// Time to fill the matrix.
-    #[doc(hidden)]
-    pub fn times(&self) -> Times {
-        self.times
-    }
-
     /// ωρ.
     fn wrho(&self) -> f64 {
         2.0 * PI * self.frequency * self.air.rho
-    }
-
-    /// The sound of `source` alone, without any body.
-    pub fn free(&self, source: &Source, x: V3) -> C64 {
-        let k = self.wavenumber();
-        let what = match *source {
-            Source::Plane { from, pressure } => What::Plane { from, pressure },
-            Source::Point { at, flow } => What::Points(vec![(at, J * self.wrho() * flow)]),
-            Source::Piston {
-                at,
-                facing,
-                radius,
-                velocity,
-            } => What::Piston {
-                disc: Disc {
-                    at,
-                    normal: facing,
-                    radius,
-                },
-                drive: J * self.wrho() * velocity,
-            },
-        };
-        Known {
-            what,
-            k,
-            split: false,
-        }
-        .value(x)
     }
 
     /// The triangle nearest to x, the nearest point on it, and how far that is.
@@ -231,7 +204,7 @@ impl System {
         let mut best = (0, x, f64::MAX);
         for (t, p) in self.shape.panels.iter().enumerate() {
             if norm(sub(p.centre, x)) - p.radius < best.2 {
-                let foot = p.nearest(x).0;
+                let foot = p.nearest(x);
                 let gap = norm(sub(foot, x));
                 if gap < best.2 {
                     best = (t, foot, gap);
@@ -241,6 +214,7 @@ impl System {
         best
     }
 
+    /// Whether x is inside a body; not if it is on the surface.
     fn is_inside(&self, x: V3) -> bool {
         let (t, _, gap) = self.nearest(x);
         if gap < 1e-6 * self.shape.panels[t].radius {
@@ -250,27 +224,17 @@ impl System {
         sum < -2.0 * PI
     }
 
-    /// Whether each point is inside a body; not if it is on the surface.
-    pub fn inside(&self, points: &[V3]) -> Vec<bool> {
-        points.par_iter().map(|&x| self.is_inside(x)).collect()
-    }
-
     /// Split a source into the part that is known and how to get the rest.
     fn known(&self, source: &Source) -> Result<Known, String> {
-        let k = self.wavenumber();
-        let finite = |v: V3| v.iter().all(|c| c.is_finite());
-        match *source {
+        let drive = J * self.wrho();
+        let (what, split) = match *source {
             Source::Plane { from, pressure } => {
                 let long = norm(from);
                 if !(finite(from) && long > 0.0) {
                     return Err("a plane wave needs a direction".into());
                 }
                 let from = scale(from, 1.0 / long);
-                Ok(Known {
-                    what: What::Plane { from, pressure },
-                    k,
-                    split: false,
-                })
+                (What::Plane { from, pressure }, false)
             }
             Source::Piston {
                 at,
@@ -278,88 +242,74 @@ impl System {
                 radius,
                 velocity,
             } => {
-                if !(finite(at) && finite(facing) && norm(facing) > 0.0 && radius > 0.0) {
-                    return Err("a piston needs a place, a direction and a radius above 0".into());
-                }
-                let facing = scale(facing, 1.0 / norm(facing));
-                let (t, foot, gap) = self.nearest(at);
-                let p = &self.shape.panels[t];
-                let place = || {
-                    format!(
-                        "at {:.2}, {:.2}, {:.2} mm",
-                        at[0] * 1e3,
-                        at[1] * 1e3,
-                        at[2] * 1e3
-                    )
-                };
-                if gap > 0.1 * radius || dot(facing, p.normal) < 0.99 {
-                    return Err(format!(
-                        "the piston {} is not in a face of a body, or faces into it",
-                        place()
-                    ));
-                }
-                let normal = p.normal;
-                let disc = Disc {
-                    at: foot,
-                    normal,
-                    radius,
-                };
-                let (side, up) = disc.axes();
-                let over = (0..12).any(|i| {
-                    let (s, c) = (PI * f64::from(i) / 6.0).sin_cos();
-                    let rim = add(foot, scale(add(scale(side, c), scale(up, s)), radius));
-                    self.nearest(rim).2 > 0.1 * radius
-                });
-                if over {
-                    return Err(format!(
-                        "the piston {} reaches over the edge of its face",
-                        place()
-                    ));
-                }
-                Ok(Known {
-                    what: What::Piston {
-                        disc,
-                        drive: 2.0 * J * self.wrho() * velocity,
-                    },
-                    k,
-                    split: true,
-                })
+                let disc = self.opening(at, facing, radius)?;
+                let drive = 2.0 * drive * velocity;
+                (What::Piston { disc, drive }, true)
             }
             Source::Point { at, flow } => {
-                if !finite(at) {
-                    return Err("a point source needs a place".into());
-                }
-                let drive = J * self.wrho() * flow;
-                let (t, foot, gap) = self.nearest(at);
-                let p = &self.shape.panels[t];
-                let points = |all, split| {
-                    Ok(Known {
-                        what: What::Points(all),
-                        k,
-                        split,
-                    })
-                };
-                if gap < 1e-3 * p.radius {
-                    return points(vec![(foot, 2.0 * drive)], true);
-                }
-                if self.is_inside(at) {
-                    return Err(format!(
-                        "the source at {:.2}, {:.2}, {:.2} mm is inside a body",
-                        at[0] * 1e3,
-                        at[1] * 1e3,
-                        at[2] * 1e3
-                    ));
-                }
-                if gap < 2.0 * p.radius {
-                    // so close that the mesh cannot follow the pressure below it: add the mirror image
-                    let image = sub(scale(foot, 2.0), at);
-                    if self.is_inside(image) && self.nearest(image).2 > 0.5 * gap {
-                        return points(vec![(at, drive), (image, drive)], true);
-                    }
-                }
-                points(vec![(at, drive)], false)
+                let (points, split) = self.points(at, drive * flow)?;
+                (What::Points(points), split)
+            }
+        };
+        let k = self.wavenumber();
+        Ok(Known { what, k, split })
+    }
+
+    /// The disc of a piston, moved into the face that it belongs to.
+    fn opening(&self, at: V3, facing: V3, radius: f64) -> Result<Disc, String> {
+        if !(finite(at) && finite(facing) && norm(facing) > 0.0 && radius > 0.0) {
+            return Err("a piston needs a place, a direction and a radius above 0".into());
+        }
+        let facing = scale(facing, 1.0 / norm(facing));
+        let (t, foot, gap) = self.nearest(at);
+        let normal = self.shape.panels[t].normal;
+        if gap > 0.1 * radius || dot(facing, normal) < 0.99 {
+            return Err(format!(
+                "the piston {} is not in a face of a body, or faces into it",
+                place(at)
+            ));
+        }
+        let disc = Disc {
+            at: foot,
+            normal,
+            radius,
+        };
+        let (side, up) = disc.axes();
+        let over = (0..12).any(|i| {
+            let (s, c) = (PI * f64::from(i) / 6.0).sin_cos();
+            let rim = add(foot, scale(add(scale(side, c), scale(up, s)), radius));
+            self.nearest(rim).2 > 0.1 * radius
+        });
+        if over {
+            return Err(format!(
+                "the piston {} reaches over the edge of its face",
+                place(at)
+            ));
+        }
+        Ok(disc)
+    }
+
+    /// The point sources that stand for one at `at`, and whether they are taken out of what is solved for.
+    fn points(&self, at: V3, drive: C64) -> Result<(Vec<(V3, C64)>, bool), String> {
+        if !finite(at) {
+            return Err("a point source needs a place".into());
+        }
+        let (t, foot, gap) = self.nearest(at);
+        let radius = self.shape.panels[t].radius;
+        if gap < 1e-3 * radius {
+            return Ok((vec![(foot, 2.0 * drive)], true));
+        }
+        if self.is_inside(at) {
+            return Err(format!("the source {} is inside a body", place(at)));
+        }
+        if gap < 2.0 * radius {
+            // so close that the mesh cannot follow the pressure below it: add the mirror image
+            let image = sub(scale(foot, 2.0), at);
+            if self.is_inside(image) && self.nearest(image).2 > 0.5 * gap {
+                return Ok((vec![(at, drive), (image, drive)], true));
             }
         }
+        Ok((vec![(at, drive)], false))
     }
 
     /// ∫ φᵢ (p_inc + α ∂p_inc/∂n), α = −j/k.
@@ -447,8 +397,8 @@ impl System {
             .collect()
     }
 
-    /// What the surface sends.
-    fn sheet(&self, on: &Surface) -> Option<Sheet> {
+    /// The known part of a sound, and the rest on the surface. `None` if it is not of this shape.
+    fn parted(&self, on: &Surface) -> Option<(Known, Vec<Corners>)> {
         let known = self.known(&on.source).ok()?;
         if on.p.len() != self.mesh.nodes.len() {
             return None;
@@ -465,68 +415,33 @@ impl System {
             vec![[ZERO; 3]; self.mesh.triangles.len()]
         };
         let corners = self.mesh.triangles.iter().zip(flux);
-        let all = corners
-            .map(|(t, g)| (t.map(|i| rest[i as usize]), g))
-            .collect();
-        Some(Sheet::new(&self.shape, known, all))
+        let all = corners.map(|(t, g)| (t.map(|i| rest[i as usize]), g));
+        Some((known, all.collect()))
     }
 
     /// Total pressure in the air at `points`: p(x) = known(x) + ∫ (p ∂G/∂n − G ∂p/∂n) dS, with exact
-    /// integrals over the triangles close to x. 0 at points inside a body, see [`System::inside`]; on
-    /// the surface, the value just outside.
+    /// integrals over the triangles close to x. 0 at points inside a body; on the surface, the value just
+    /// outside.
     pub fn field(&self, on: &Surface, points: &[V3]) -> Vec<C64> {
-        self.field_until(on, points, &Stop::default())
-            .unwrap_or_else(|_| vec![ZERO; points.len()])
-    }
-
-    /// The same, and it can be stopped. Many points go to the card if there is one.
-    pub fn field_until(
-        &self,
-        on: &Surface,
-        points: &[V3],
-        stop: &Stop,
-    ) -> Result<Vec<C64>, String> {
-        let sheet = self
-            .sheet(on)
-            .ok_or("this sound does not belong to this surface")?;
-        let k = self.wavenumber();
-        let whole = |rest: Option<C64>, x: V3| match rest {
-            Some(p) => p + sheet.known.value(x),
-            None => ZERO,
+        let Some(on) = self.blend(&[(C64::new(1.0, 0.0), on)]) else {
+            return vec![ZERO; points.len()];
         };
-        let count = points.len().saturating_mul(self.shape.panels.len());
-        // farther away the phase loses digits in single precision
-        let close = points.iter().all(|&x| k * norm(x) < 2000.0);
-        if self.options.method != Method::Processor && count > card::WAVES_FROM && close {
-            let patches = emit::patches(&self.shape, &sheet);
-            let far = card::waves(&self.options, k, &patches, points, stop);
-            stop.check()?;
-            if let Ok(far) = far {
-                let one = |(&x, far): (&V3, (C64, f64))| {
-                    whole(emit::complete(&self.shape, &sheet, k, x, far), x)
-                };
-                return Ok(points.par_iter().zip(far).map(one).collect());
-            }
-        }
-        points
-            .par_iter()
-            .map(|&x| {
-                stop.check()?;
-                Ok(whole(emit::at(&self.shape, &sheet, k, x), x))
-            })
+        let some = points.par_chunks(16);
+        some.flat_map_iter(|some| self.field_of(&on, some))
             .collect()
     }
 
     /// Far field F in the unit directions `to`: p → F·e^(−jkr)/r at distance r from the origin.
     ///
-    /// For a plane wave, only what the bodies scatter.
-    pub fn far(&self, on: &Surface, to: &[V3]) -> Vec<C64> {
-        self.far_many(&[on], to).pop().unwrap_or_default()
-    }
-
-    /// The same for many sources, one list each. Faster than one after the other.
+    /// For a plane wave, only what the bodies scatter. One list per source, faster than one source after
+    /// the other.
     pub fn far_many(&self, on: &[&Surface], to: &[V3]) -> Vec<Vec<C64>> {
-        let sheets: Option<Vec<Sheet>> = on.par_iter().map(|s| self.sheet(s)).collect();
+        let sheet = |s: &&Surface| {
+            let (known, corners) = self.parted(s)?;
+            let known = vec![(C64::new(1.0, 0.0), known)];
+            Some(Sheet::new(&self.shape, known, corners))
+        };
+        let sheets: Option<Vec<Sheet>> = on.par_iter().map(sheet).collect();
         let Some(sheets) = sheets else {
             return vec![vec![ZERO; to.len()]; on.len()];
         };
@@ -542,10 +457,13 @@ impl System {
 
     /// Power that the source gives to the air, watts: ½ Re ∫ p v* over it. 0 for a plane wave.
     pub fn power(&self, on: &Surface) -> f64 {
-        let Some(sheet) = self.sheet(on) else {
+        let Some((known, corners)) = self.parted(on) else {
             return 0.0;
         };
-        let (known, k) = (&sheet.known, self.wavenumber());
+        let (sheet, k) = (
+            Sheet::new(&self.shape, Vec::new(), corners),
+            self.wavenumber(),
+        );
         let rest = |x: V3| emit::at(&self.shape, &sheet, k, x).unwrap_or(ZERO);
         match on.source {
             Source::Plane { .. } => 0.0,
@@ -591,76 +509,17 @@ impl System {
             }
         }
     }
-
-    /// Error estimate per triangle, for refining where it is largest. The unit does not matter.
-    ///
-    /// The slope of the pressure jumps from triangle to triangle. Its distance from the mean slope
-    /// around each corner (Zienkiewicz and Zhu, Int. J. Numer. Meth. Eng. 24, 1987) estimates its
-    /// error, times √size for the norm that belongs to the hypersingular operator. The mean leaves out
-    /// triangles beyond a sharp edge, where the slope may jump. The known part of a source does not
-    /// count, and all sources count alike whatever their strength.
-    pub fn doubt(&self, on: &[Surface]) -> Vec<f64> {
-        let panels = &self.shape.panels;
-        let triangles = &self.mesh.triangles;
-        let mut around: Vec<Vec<u32>> = vec![Vec::new(); self.mesh.nodes.len()];
-        for (t, c) in triangles.iter().enumerate() {
-            c.iter().for_each(|&i| around[i as usize].push(t as u32));
-        }
-        let dot3 = |v: &[C64; 3], n: V3| v[0] * n[0] + v[1] * n[1] + v[2] * n[2];
-        let each: Vec<Vec<f64>> = on
-            .par_iter()
-            .filter_map(|s| {
-                let sheet = self.sheet(s)?;
-                let size = sheet.known.strength();
-                let slopes: Vec<[C64; 3]> = panels
-                    .iter()
-                    .zip(&sheet.corners)
-                    .map(|(p, (w, _))| {
-                        let g = [p.slope(0), p.slope(1), p.slope(2)];
-                        std::array::from_fn(|a| (0..3).map(|i| w[i] * g[i][a]).sum())
-                    })
-                    .collect();
-                let one = |t: usize| {
-                    let p = &panels[t];
-                    let off = triangles[t].map(|i| {
-                        let mut mean = [ZERO; 3];
-                        let mut area = 0.0;
-                        for &o in &around[i as usize] {
-                            let q = &panels[o as usize];
-                            if dot(p.normal, q.normal) > SMOOTH {
-                                area += q.area;
-                                for a in 0..3 {
-                                    mean[a] += q.area * slopes[o as usize][a];
-                                }
-                            }
-                        }
-                        let up = dot3(&mean, p.normal) / area;
-                        std::array::from_fn(|a| mean[a] / area - up * p.normal[a] - slopes[t][a])
-                    });
-                    // ∫ of the square of a linear function: area/12·(Σ|eᵢ|² + |Σeᵢ|²)
-                    let mut sum = 0.0;
-                    for a in 0..3 {
-                        let e: [C64; 3] = off.map(|e: [C64; 3]| e[a]);
-                        sum += e.iter().map(|v| v.norm_sqr()).sum::<f64>();
-                        sum += (e[0] + e[1] + e[2]).norm_sqr();
-                    }
-                    p.radius * p.area / 12.0 * sum / (size * size)
-                };
-                Some((0..triangles.len()).map(one).collect())
-            })
-            .collect();
-        (0..triangles.len())
-            .map(|t| each.iter().map(|e| e[t]).sum::<f64>().sqrt())
-            .collect()
-    }
 }
-
-/// Cosine of the largest angle between the normals of triangles on one smooth face.
-const SMOOTH: f64 = 0.77;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::card::Patch;
+
+    fn build(mesh: Mesh, frequency: f64) -> System {
+        let (air, options, stop) = (Air::default(), Options::default(), Stop::default());
+        System::build(Arc::new(mesh), air, frequency, &options, &|_| {}, &stop).unwrap()
+    }
 
     fn driven(s: &System, flux: &[Vec<[C64; 3]>]) -> Vec<C64> {
         let (k, stop) = (s.wavenumber(), Stop::default());
@@ -711,16 +570,7 @@ mod tests {
 
     #[test]
     fn both_ways_to_drive_the_body_agree() {
-        let air = Air::default();
-        let s = System::build(
-            Arc::new(body(4)),
-            air,
-            10e3,
-            &Options::default(),
-            &|_| {},
-            &Stop::default(),
-        )
-        .unwrap();
+        let s = build(body(4), 10e3);
         let n = s.mesh.nodes.len();
         // Kv, Vq and so on of sound that is smooth inside: −V∂v/∂n + (j/k)(½ + K′)∂v/∂n + v + … = 0 turns
         // the load of the whole pressure into that of the scattered one
@@ -759,7 +609,7 @@ mod tests {
     }
 
     /// The kernel of `card::waves`, word for word but in double precision.
-    fn as_the_card_does(patches: &[card::Patch], k: f64, x: V3) -> (C64, f64) {
+    fn as_the_card_does(patches: &[Patch], k: f64, x: V3) -> (C64, f64) {
         let (mut sum, mut angle) = (ZERO, 0.0);
         for p in patches {
             if norm(sub(x, p.centre)) < p.skip {
@@ -780,22 +630,15 @@ mod tests {
 
     #[test]
     fn the_way_over_the_card_gives_the_same_field() {
-        let mesh = Arc::new(body(4));
-        let s = System::build(
-            mesh,
-            Air::default(),
-            40e3,
-            &Options::default(),
-            &|_| {},
-            &Stop::default(),
-        )
-        .unwrap();
+        let s = build(body(4), 40e3);
         let source = Source::Point {
             at: [0.02, 0.01, 0.03],
             flow: C64::new(1e-3, 0.0),
         };
         let on = s.solve(&[source], &Stop::default()).unwrap().remove(0);
-        let sheet = s.sheet(&on).unwrap();
+        let (known, corners) = s.parted(&on).unwrap();
+        let known = vec![(C64::new(1.0, 0.0), known)];
+        let sheet = Sheet::new(&s.shape, known, corners);
         let patches = emit::patches(&s.shape, &sheet);
         let k = s.wavenumber();
         let mut points = Vec::new();
@@ -819,7 +662,7 @@ mod tests {
             let got = emit::complete(&s.shape, &sheet, k, x, as_the_card_does(&patches, k, x));
             assert_eq!(got.is_none(), s.is_inside(x), "{x:?}");
             inside += usize::from(got.is_none());
-            let got = got.map_or(ZERO, |p| p + sheet.known.value(x));
+            let got = got.map_or(ZERO, |p| p + sheet.known(x));
             worst = worst.max((got - want).norm() / loud);
         }
         println!(
@@ -853,16 +696,7 @@ mod tests {
                 radius: 1.5e-3,
                 size: 0.35 * size * 1e-3,
             });
-            let mesh = Arc::new(parts::mesh(&scene, &detail).unwrap());
-            let s = System::build(
-                mesh,
-                Air::default(),
-                40e3,
-                &Options::default(),
-                &|_| {},
-                &Stop::default(),
-            )
-            .unwrap();
+            let s = build(parts::mesh(&scene, &detail).unwrap(), 40e3);
             let k = s.wavenumber();
             let known = Known {
                 what: What::Points(vec![(at, C64::new(1.0, 0.0))]),

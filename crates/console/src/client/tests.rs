@@ -268,6 +268,14 @@ fn job(hub: &Hub) -> Job {
     }
 }
 
+fn until_stopped(job: &Job) {
+    let start = Instant::now();
+    while !job.stopped() {
+        assert!(start.elapsed() < PATIENCE, "nobody said stop");
+        thread::sleep(Duration::from_millis(3));
+    }
+}
+
 fn count(rows: &[String], row: &str) -> usize {
     rows.iter().filter(|line| *line == row).count()
 }
@@ -576,18 +584,12 @@ fn stopping_a_long_job() {
     window.prompt("");
     window.press("bench\r");
     let long = job(&hub);
-    assert!(!hub.take_stop());
+    assert!(!long.stopped());
     window.press("typed ahead\r\x03");
     window.see("Stopping… The line that waited will not run.");
-    let start = Instant::now();
-    while !hub.take_stop() {
-        assert!(start.elapsed() < PATIENCE);
-        thread::sleep(Duration::from_millis(3));
-    }
-    assert!(!hub.take_stop());
+    until_stopped(&long);
     window.press("\x03\x03\x03");
     window.see("Still stopping. Ctrl+D leaves this console; the app goes on.");
-    assert!(!hub.take_stop());
     long.done(false);
     window.prompt("");
     let gone = "Stopping… The line that waited will not run.";
@@ -595,14 +597,13 @@ fn stopping_a_long_job() {
     // what was typed ahead went with it
     assert!(hub.next().is_none());
 
-    // at the prompt it empties the line and stops nothing
+    // at the prompt it empties the line
     window.press("half");
     window.prompt("half");
     window.press("\x03");
     window.prompt("");
     window.press("\x03");
     window.see("Ctrl+D leaves this console.");
-    assert!(!hub.take_stop());
 
     // a job that is dropped gives the prompt back too
     window.press("bench\r");
@@ -634,11 +635,7 @@ fn stop_can_be_typed() {
         assert_eq!(window.cursor().1, 5);
         window.press("p\r");
         window.see("Stopping…");
-        let start = Instant::now();
-        while !long.stopped() {
-            assert!(start.elapsed() < PATIENCE, "nobody said stop");
-            thread::sleep(Duration::from_millis(3));
-        }
+        until_stopped(&long);
         long.done(false);
         window.prompt("");
         assert_eq!(count(&window.rows(), "> stop"), 1);
@@ -673,11 +670,7 @@ fn what_others_left_running() {
     let button = job(&hub);
     window.see("> bench quick");
     window.press("\x03");
-    let start = Instant::now();
-    while !button.stopped() {
-        assert!(start.elapsed() < PATIENCE, "nobody said stop");
-        thread::sleep(Duration::from_millis(3));
-    }
+    until_stopped(&button);
 }
 
 #[test]
@@ -700,11 +693,7 @@ fn quitting_does_not_wait() {
     quit.done(false);
     window.press("\x03");
     window.see("Stopping…");
-    let start = Instant::now();
-    while !live.stopped() {
-        assert!(start.elapsed() < PATIENCE, "nobody said stop");
-        thread::sleep(Duration::from_millis(3));
-    }
+    until_stopped(&live);
     live.done(false);
     window.prompt("");
 
@@ -1061,11 +1050,7 @@ fn a_folder_that_does_not_answer() {
     two.press("bench\r");
     let long = job(&hub);
     two.press("\x03");
-    let start = Instant::now();
-    while !long.stopped() {
-        assert!(start.elapsed() < PATIENCE, "nobody said stop");
-        thread::sleep(Duration::from_millis(3));
-    }
+    until_stopped(&long);
     long.done(false);
     two.prompt("");
     let late = Window::open(hub.path(), 80, None).unwrap();
@@ -1474,6 +1459,25 @@ fn lines_from_a_pipe() {
     let (result, out) = client.join().unwrap();
     assert!(!result.unwrap());
     assert_eq!(out, "saved\n");
+}
+
+/// Such as `/dev/zero`.
+#[test]
+fn a_pipe_that_is_no_text() {
+    let hub = hub();
+    let (input, mut typing) = std::io::pipe().unwrap();
+    let path = hub.path().to_owned();
+    let client = thread::spawn(move || {
+        let from = plain::Source::Input(input.as_fd());
+        let (mut out, mut errors) = (Vec::new(), Vec::new());
+        plain::run(&path, from, &str::to_owned, &mut out, &mut errors)
+    });
+    let taken = (0..1000).take_while(|_| typing.write_all(&[0; 1 << 16]).is_ok());
+    assert!(taken.count() < 1000);
+    drop(typing);
+    let error = client.join().unwrap().unwrap_err().to_string();
+    assert!(error.contains("longer than 1 MB"), "{error}");
+    assert!(hub.next().is_none());
 }
 
 #[test]

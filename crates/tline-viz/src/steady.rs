@@ -1,6 +1,6 @@
 //! Sinusoidal steady state along the line.
 
-use egui::{pos2, Align2, Rect, Sense, Stroke, Ui};
+use egui::{pos2, Align2, Color32, Rect, Sense, Stroke, Ui};
 use lab_ui::drag::Scale;
 use lab_ui::fmt;
 use lab_ui::knobs::Track;
@@ -10,7 +10,7 @@ use rf_core::{dist_to_vmax, dist_to_vmin, LineSolution, Load, C64};
 use std::f64::consts::TAU;
 
 use crate::schematic::{self, Ends, Termination};
-use crate::state::LineState;
+use crate::state::{LineState, Show};
 
 /// Margins leaving room for circuit ends.
 pub(crate) const SIDE: f32 = 74.0;
@@ -67,12 +67,15 @@ pub fn show(ui: &mut Ui, st: &mut LineState) {
     let len = circuit.len_wl;
 
     let mut kinds = vec![Kind::Voltage];
-    // short windows get fewer plots
-    if st.show.current && area.height() > 340.0 {
-        kinds.push(Kind::Current);
-    }
-    if st.show.impedance && area.height() > 520.0 {
-        kinds.push(Kind::Impedance);
+    let more = [
+        (st.show.current, Kind::Current),
+        (st.show.impedance, Kind::Impedance),
+    ];
+    for (on, kind) in more {
+        // short windows get fewer plots
+        if on && area.height() > [340.0, 520.0][kinds.len() - 1] {
+            kinds.push(kind);
+        }
     }
     let rects = frames(area, kinds.len());
     let (x0, x1) = (rects[0].left(), rects[0].right());
@@ -112,7 +115,7 @@ pub fn show(ui: &mut Ui, st: &mut LineState) {
     });
     let strip = Rect::from_min_max(area.min, pos2(area.right(), area.top() + SCHEMATIC_H));
     let probe_px = x0 + (x1 - x0) * st.probe as f32;
-    schematic::draw(ui.painter(), &pal, strip, x0, x1, &ends, Some(probe_px));
+    schematic::draw(ui.painter(), &pal, strip, (x0, x1), &ends, probe_px);
 
     // about one sample per pixel: peaks of R(d) are sharp on a long line
     let n = ((len * 240.0) as usize).clamp(600, 2400);
@@ -134,8 +137,8 @@ pub fn show(ui: &mut Ui, st: &mut LineState) {
             x_label: k == last,
         };
         match kind {
-            Kind::Voltage => voltage(ui, st, *rect, &ctx),
-            Kind::Current => current(ui, st, *rect, &ctx),
+            Kind::Voltage => voltage(ui, &st.show, *rect, &ctx),
+            Kind::Current => current(ui, &st.show, *rect, &ctx),
             Kind::Impedance => impedance(ui, *rect, &ctx),
         }
     }
@@ -172,23 +175,35 @@ fn pairs<'a>(x: &'a [f64], y: &'a [f64]) -> impl Iterator<Item = (f64, f64)> + '
     x.iter().copied().zip(y.iter().copied())
 }
 
-/// Shared drawing of a travelling quantity.
-#[allow(clippy::too_many_arguments)]
+/// A quantity that travels both ways: phasors at a place, 0 generator to 1 load.
+struct Wave<'a> {
+    title: &'a str,
+    unit: &'a str,
+    color: Color32,
+    total: &'a dyn Fn(f64) -> C64,
+    fwd: &'a dyn Fn(f64) -> C64,
+    bwd: &'a dyn Fn(f64) -> C64,
+}
+
+/// Returns the plot, what its values are divided by, and the place of its heading.
 fn wave_plot(
     ui: &Ui,
-    st: &LineState,
+    show: &Show,
     rect: Rect,
     ctx: &Ctx,
-    title: &str,
-    unit: &str,
-    color: egui::Color32,
-    total: &dyn Fn(f64) -> C64,
-    fwd: &dyn Fn(f64) -> C64,
-    bwd: &dyn Fn(f64) -> C64,
+    wave: &Wave,
 ) -> (Plot, f64, Option<Rect>) {
+    let Wave {
+        title,
+        unit,
+        color,
+        total,
+        fwd,
+        bwd,
+    } = *wave;
     let mag: Vec<f64> = ctx.ss.iter().map(|&s| total(s).norm()).collect();
     let mut peak = mag.iter().copied().fold(0.0, f64::max);
-    if st.show.parts {
+    if show.parts {
         peak = peak.max(fwd(0.0).norm()).max(bwd(1.0).norm());
     }
     let (div, prefix) = fmt::si_scale(peak);
@@ -200,7 +215,7 @@ fn wave_plot(
     plot.y_axis(&format!("{title}  [{prefix}{unit}]"));
     plot.zero_line();
     let mut legend = vec![Legend::solid("total, now", color)];
-    if st.show.envelope {
+    if show.envelope {
         let hi: Vec<f64> = mag.iter().map(|m| m / div).collect();
         let lo: Vec<f64> = hi.iter().map(|m| -m).collect();
         plot.fill_between(ctx.xs, &lo, &hi, Palette::fade(color, 0.10));
@@ -212,7 +227,7 @@ fn wave_plot(
     let now = |f: &dyn Fn(f64) -> C64| -> Vec<f64> {
         ctx.ss.iter().map(|&s| (f(s) * ctx.rot).re / div).collect()
     };
-    if st.show.parts {
+    if show.parts {
         plot.dashed(pairs(ctx.xs, &now(fwd)), Stroke::new(1.4, pal.fwd));
         plot.dashed(pairs(ctx.xs, &now(bwd)), Stroke::new(1.4, pal.bwd));
         legend.push(Legend::dashed("forward wave", pal.fwd));
@@ -227,23 +242,20 @@ fn wave_plot(
     (plot, div, heading)
 }
 
-fn voltage(ui: &Ui, st: &LineState, rect: Rect, ctx: &Ctx) {
+fn voltage(ui: &Ui, show: &Show, rect: Rect, ctx: &Ctx) {
     let sol = ctx.sol;
-    let (plot, div, heading) = wave_plot(
-        ui,
-        st,
-        rect,
-        ctx,
-        "voltage",
-        "V",
-        Palette::of(ui).e,
-        &|s| sol.v(s),
-        &|s| sol.v_inc(s),
-        &|s| sol.v_ref(s),
-    );
+    let wave = Wave {
+        title: "voltage",
+        unit: "V",
+        color: Palette::of(ui).e,
+        total: &|s| sol.v(s),
+        fwd: &|s| sol.v_inc(s),
+        bwd: &|s| sol.v_ref(s),
+    };
+    let (plot, div, heading) = wave_plot(ui, show, rect, ctx, &wave);
     // maxima and minima, lossless only
     let g = sol.gamma_load;
-    if !sol.lossless() || g.norm() < 1e-6 || !st.show.envelope {
+    if !sol.lossless() || g.norm() < 1e-6 || !show.envelope {
         return;
     }
     let pal = plot.pal;
@@ -267,20 +279,17 @@ fn voltage(ui: &Ui, st: &LineState, rect: Rect, ctx: &Ctx) {
     }
 }
 
-fn current(ui: &Ui, st: &LineState, rect: Rect, ctx: &Ctx) {
+fn current(ui: &Ui, show: &Show, rect: Rect, ctx: &Ctx) {
     let sol = ctx.sol;
-    wave_plot(
-        ui,
-        st,
-        rect,
-        ctx,
-        "current",
-        "A",
-        Palette::of(ui).h,
-        &|s| sol.i(s),
-        &|s| sol.v_inc(s) / sol.z0,
-        &|s| -sol.v_ref(s) / sol.z0,
-    );
+    let wave = Wave {
+        title: "current",
+        unit: "A",
+        color: Palette::of(ui).h,
+        total: &|s| sol.i(s),
+        fwd: &|s| sol.v_inc(s) / sol.z0,
+        bwd: &|s| -sol.v_ref(s) / sol.z0,
+    };
+    wave_plot(ui, show, rect, ctx, &wave);
 }
 
 fn impedance(ui: &Ui, rect: Rect, ctx: &Ctx) {

@@ -1,6 +1,7 @@
 # A straight wire makes E spin
-# See: the path that the tip of E draws in one period, round a short vertical dipole. About 0.3 λ beside the axis it is a circle: there the radial and the sideways part of E are equal and 90° apart.
-# Try: `set field.element dipole`: a half-wave wire does the same, all along both sides of it.
+# See: Each small loop is the path that the tip of E draws in one period, round a short upright dipole. About 0.3 λ to the left and right of its axis the loops are nearly circles. On the axis and straight beside the dipole they are lines.
+# Why: Near a wire E has two parts: one across the ray from the dipole, which becomes the wave, and one along the ray, which falls faster, as 1/r². The second is about a quarter period late. Two swings at right angles, 90° apart in time, draw an ellipse, or a circle if they are equally large: at kρ = 2, with k = 2π/λ, so ρ = 0.32 λ from the axis. Farther out only the part across the ray is left, and E swings on a line.
+# Try: `set field.element dipole`: a half-wave wire has round loops too, beside its two ends and beyond them. Straight out from its middle E still swings on a line.
 new
 theme dark
 tab field

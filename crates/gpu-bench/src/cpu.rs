@@ -6,6 +6,7 @@
 //! double precision. It does not reorder pivots, so check the residual.
 
 use crate::fem::{Problem, Region};
+use crate::{Method, Timing};
 use faer::linalg::matmul::matmul;
 use faer::linalg::triangular_solve::solve_unit_lower_triangular_in_place;
 use faer::{Accum, MatMut, MatRef, Par};
@@ -18,42 +19,30 @@ const LEAF: usize = 96;
 const PANEL: usize = 96;
 const TILE: usize = 192;
 
-pub struct CpuRun {
-    pub analysis_s: f64,
-    pub factor_s: f64,
-    pub solve_s: f64,
-    pub residual: f64,
-    pub factor_entries: f64,
-    pub flops: f64,
-}
+/// Solves that are timed, after one that warms up.
+const SOLVES: usize = 5;
 
-pub fn threads() -> usize {
-    rayon::current_num_threads()
-}
-
-/// Factor and solve; `solves` solves are timed after one that warms up.
-pub fn run(problem: &Problem, b: &[f64], solves: usize) -> Result<CpuRun, String> {
+/// Factor and solve.
+pub fn run(problem: &Problem, b: &[f64]) -> Result<Timing, String> {
     let n = problem.matrix.n;
     let clock = Instant::now();
     let columns = Columns::new(problem);
     let plan = Plan::new(&problem.tree, &columns);
     let analysis_s = clock.elapsed().as_secs_f64();
-    let (factor_entries, flops) = count(&columns);
 
-    let mut factor_s = f64::INFINITY;
-    let mut factor = None;
-    for _ in 0..2 {
-        drop(factor.take()); // do not hold two factors at once
+    let factorise = || {
         let clock = Instant::now();
-        let (f, _) = factorise(&plan, &columns)?;
-        factor_s = factor_s.min(clock.elapsed().as_secs_f64());
-        factor = Some(f);
-    }
-    let factor = factor.expect("the loop ran");
+        let (factor, _) = factorise(&plan, &columns)?;
+        Ok::<_, String>((factor, clock.elapsed().as_secs_f64()))
+    };
+    // the first one goes before the second is made: two would take much memory
+    let (_, first_s) = factorise()?;
+    let (factor, second_s) = factorise()?;
+    let factor_s = first_s.min(second_s);
 
     let mut x = vec![0f64; n];
     let mut solve_s = 0.0;
-    for i in 0..=solves {
+    for i in 0..=SOLVES {
         x.iter_mut()
             .zip(&problem.order)
             .for_each(|(x, &old)| *x = b[old]);
@@ -61,7 +50,7 @@ pub fn run(problem: &Problem, b: &[f64], solves: usize) -> Result<CpuRun, String
         forward(&plan, &factor, &mut x);
         backward(&plan, &factor, &mut x, &[]);
         if i > 0 {
-            solve_s += clock.elapsed().as_secs_f64() / solves as f64;
+            solve_s += clock.elapsed().as_secs_f64() / SOLVES as f64;
         }
     }
     let mut out = vec![0f64; n];
@@ -70,13 +59,14 @@ pub fn run(problem: &Problem, b: &[f64], solves: usize) -> Result<CpuRun, String
         .iter()
         .zip(&x)
         .for_each(|(&old, &v)| out[old] = v);
-    Ok(CpuRun {
+    Ok(Timing {
+        unknowns: n,
+        method: Method::Cpu,
         analysis_s,
         factor_s,
         solve_s,
         residual: problem.matrix.residual(&out, b),
-        factor_entries,
-        flops,
+        card_gb: None,
     })
 }
 
@@ -406,17 +396,16 @@ fn backward(p: &Plan, f: &Factor, x: &mut [f64], later: &[f64]) {
         all[j] = own[j] / column[j] - sum;
         own[j] = all[j];
     }
-    let mut jobs: Vec<Vec<f64>> = p
+    let jobs: Vec<Vec<f64>> = p
         .maps
         .iter()
         .map(|map| map.iter().map(|&r| all[r as usize]).collect())
         .collect();
     if p.split() {
-        let (b, a) = (jobs.pop().unwrap(), jobs.pop().unwrap());
         let (xa, xb) = inner.split_at_mut(p.children[1].start - p.start);
         rayon::join(
-            || backward(&p.children[0], &f.children[0], xa, &a),
-            || backward(&p.children[1], &f.children[1], xb, &b),
+            || backward(&p.children[0], &f.children[0], xa, &jobs[0]),
+            || backward(&p.children[1], &f.children[1], xb, &jobs[1]),
         );
     } else {
         for ((c, f), later) in p.children.iter().zip(&f.children).zip(&jobs) {
@@ -443,43 +432,6 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
     lanes.iter().sum::<f64>() + tail
 }
 
-/// Entries in the sparse factor and floating-point operations to compute it, without the zeros that
-/// the dense fronts carry along.
-fn count(a: &Columns) -> (f64, f64) {
-    let n = a.ptr.len() - 1;
-    // rows of the lower triangle
-    let mut ptr = vec![0usize; n + 1];
-    a.row.iter().for_each(|&r| ptr[r as usize + 1] += 1);
-    (0..n).for_each(|i| ptr[i + 1] += ptr[i]);
-    let mut next = ptr.clone();
-    let mut col = vec![0u32; ptr[n]];
-    for c in 0..n {
-        for &r in &a.row[a.ptr[c]..a.ptr[c + 1]] {
-            col[next[r as usize]] = c as u32;
-            next[r as usize] += 1;
-        }
-    }
-    let none = u32::MAX;
-    let (mut parent, mut mark, mut entries) = (vec![none; n], vec![none; n], vec![1u64; n]);
-    for i in 0..n {
-        mark[i] = i as u32;
-        for &c in &col[ptr[i]..ptr[i + 1]] {
-            let mut j = c as usize;
-            while mark[j] != i as u32 {
-                if parent[j] == none {
-                    parent[j] = i as u32;
-                }
-                mark[j] = i as u32;
-                entries[j] += 1;
-                j = parent[j] as usize;
-            }
-        }
-    }
-    entries
-        .iter()
-        .fold((0.0, 0.0), |(e, f), &c| (e + c as f64, f + (c * c) as f64))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -488,9 +440,9 @@ mod tests {
     #[test]
     fn solves_the_field_matrix() {
         for t in [1, 3, 4] {
-            let p = fem::board(t, 20.0);
+            let p = fem::board(t);
             let b = fem::right_hand_side(p.matrix.n);
-            let r = run(&p, &b, 1).unwrap();
+            let r = run(&p, &b).unwrap();
             assert!(r.residual < 1e-9, "board {t}: residual {}", r.residual);
         }
     }
@@ -500,24 +452,13 @@ mod tests {
         // a cube has larger fronts than a board
         let p = fem::block([12, 12, 12], 1.0, -0.1);
         let b = fem::right_hand_side(p.matrix.n);
-        let r = run(&p, &b, 1).unwrap();
+        let r = run(&p, &b).unwrap();
         assert!(r.residual < 1e-10, "residual {}", r.residual);
-    }
-
-    #[test]
-    fn factor_size_matches_the_fill_pilot() {
-        // pilots/fill-in/fill_in.csv: 32 x 32 x 4 and 16 x 16 x 16, first order
-        for (cells, entries) in [([32, 32, 4], 4_220_873.0), ([16, 16, 16], 6_225_611.0)] {
-            assert_eq!(
-                count(&Columns::new(&fem::block(cells, 1.0, -0.1))).0,
-                entries
-            );
-        }
     }
 
     #[test]
     fn reports_a_singular_matrix() {
         let p = fem::block([2, 2, 2], 0.0, 0.0);
-        assert!(run(&p, &vec![1.0; p.matrix.n], 1).is_err());
+        assert!(run(&p, &vec![1.0; p.matrix.n]).is_err());
     }
 }

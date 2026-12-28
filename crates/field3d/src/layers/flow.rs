@@ -6,51 +6,18 @@
 use egui::{Color32, RichText, Ui};
 use lab_ui::scene3d::{ColourBar, Scene, V3};
 use lab_ui::settings::{Among, Fields, Flag, OneOf};
-use lab_ui::Palette;
-use rf_core::C64;
+use lab_ui::{fmt, Palette};
+use rf_core::{poynting, CVec3, C64};
 
-use super::{Layer, LayerCtx};
-use crate::model::{FieldSource, Phasor3};
-
-/// Point or vector, wavelengths.
-pub(crate) type P3 = [f64; 3];
-
-pub(crate) fn sub(a: P3, b: P3) -> P3 {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-pub(crate) fn add(a: P3, b: P3, k: f64) -> P3 {
-    [a[0] + k * b[0], a[1] + k * b[1], a[2] + k * b[2]]
-}
-
-pub(crate) fn dot(a: P3, b: P3) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-pub(crate) fn len(a: P3) -> f64 {
-    dot(a, a).sqrt()
-}
-
-pub(crate) fn unit(a: P3) -> P3 {
-    let l = len(a);
-    if l > 0.0 {
-        [a[0] / l, a[1] / l, a[2] / l]
-    } else {
-        [0.0; 3]
-    }
-}
-
-/// Time-average ½Re(E × (ηH)*).
-pub(crate) fn mean_flow(e: &Phasor3, h: &Phasor3) -> P3 {
-    let c = |i: usize, j: usize| (e[i] * h[j].conj() - e[j] * h[i].conj()).re * 0.5;
-    [c(1, 2), c(2, 0), c(0, 1)]
-}
+use super::{Layer, LayerCtx, Rows};
+use crate::source::FieldSource;
+use crate::vec3::{cross, dot, exit_distance, inside, len, step, sub, unit, P3};
 
 /// Small deterministic generator (splitmix64).
-pub(crate) struct Rng(pub u64);
+struct Rng(u64);
 
 impl Rng {
-    pub fn next(&mut self) -> f64 {
+    fn next(&mut self) -> f64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -60,7 +27,7 @@ impl Rng {
 }
 
 /// Equal-area directions on the sphere.
-pub(crate) fn fibonacci(n: usize) -> Vec<P3> {
+fn fibonacci(n: usize) -> Vec<P3> {
     let golden = std::f64::consts::PI * (3.0 - 5f64.sqrt());
     (0..n)
         .map(|i| {
@@ -73,30 +40,14 @@ pub(crate) fn fibonacci(n: usize) -> Vec<P3> {
 }
 
 /// Farthest conductor point from `c`.
-pub(crate) fn extent(src: &dyn FieldSource, c: P3) -> f64 {
-    src.elements()
+pub fn extent(src: &FieldSource, c: P3) -> f64 {
+    src.elements
         .iter()
         .map(|g| len(sub(g.centre, c)) + g.half_len)
         .fold(0.0, f64::max)
 }
 
-pub(crate) fn inside(p: P3, min: P3, max: P3) -> bool {
-    (0..3).all(|k| p[k] >= min[k] && p[k] <= max[k])
-}
-
-/// Distance along unit `d` to the wall.
-pub(crate) fn exit_distance(p: P3, d: P3, min: P3, max: P3) -> f64 {
-    (0..3)
-        .filter(|k| d[*k].abs() > 1e-12)
-        .map(|k| {
-            let wall = if d[k] > 0.0 { max[k] } else { min[k] };
-            (wall - p[k]) / d[k]
-        })
-        .fold(f64::INFINITY, f64::min)
-        .max(0.0)
-}
-
-pub(crate) fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
+pub fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -118,8 +69,8 @@ const PATH_COST: usize = 100;
 #[derive(Default)]
 struct Batch {
     pts: Vec<P3>,
-    e: Vec<Phasor3>,
-    h: Vec<Phasor3>,
+    e: Vec<CVec3>,
+    h: Vec<CVec3>,
     s: Vec<P3>,
     /// Points evaluated so far.
     count: usize,
@@ -129,24 +80,23 @@ impl Batch {
     /// `s[i]` = ½Re(E×(ηH)*) at `pts[i]`.
     ///
     /// False for a scalar-only emitter.
-    fn run(&mut self, src: &dyn FieldSource) -> bool {
+    fn run(&mut self, src: &FieldSource) -> bool {
         let n = self.pts.len();
-        let zero = [C64::new(0.0, 0.0); 3];
-        self.e.resize(n, zero);
-        self.h.resize(n, zero);
+        self.e.resize(n, [C64::ZERO; 3]);
+        self.h.resize(n, [C64::ZERO; 3]);
         self.count += n;
         if !src.fill_eh(&self.pts, &mut self.e, &mut self.h) {
             return false;
         }
         self.s.clear();
         let eh = self.e.iter().zip(&self.h);
-        self.s.extend(eh.map(|(e, h)| mean_flow(e, h)));
+        self.s.extend(eh.map(|(e, h)| poynting(e, h)));
         true
     }
 }
 
 /// Seed radius: just outside the conductors.
-fn seed_radius(src: &dyn FieldSource, c: P3) -> f64 {
+fn seed_radius(src: &FieldSource, c: P3) -> f64 {
     (extent(src, c) + 0.3).max(0.5)
 }
 
@@ -154,11 +104,11 @@ fn seed_radius(src: &dyn FieldSource, c: P3) -> f64 {
 ///
 /// Stratified resampling, fixed seed;
 /// returns directions and the radius used.
-fn seeds(src: &dyn FieldSource, c: P3, m: usize, tries: usize) -> (Vec<P3>, f64) {
+fn seeds(src: &FieldSource, c: P3, m: usize, tries: usize) -> (Vec<P3>, f64) {
     let r0 = seed_radius(src, c);
     let cand = fibonacci(tries);
     let mut at = Batch {
-        pts: cand.iter().map(|d| add(c, *d, r0)).collect(),
+        pts: cand.iter().map(|d| step(c, *d, r0)).collect(),
         ..Default::default()
     };
     let w: Vec<f64> = if at.run(src) {
@@ -166,7 +116,7 @@ fn seeds(src: &dyn FieldSource, c: P3, m: usize, tries: usize) -> (Vec<P3>, f64)
         out.collect()
     } else {
         // scalar model: far |ψ|²
-        let far = |d: &P3| src.scalar(add(c, *d, FAR)).norm_sqr();
+        let far = |d: &P3| src.scalar(step(c, *d, FAR)).norm_sqr();
         cand.iter().map(far).collect()
     };
     (resample(&cand, &w, m), r0)
@@ -196,24 +146,16 @@ fn resample(cand: &[P3], w: &[f64], m: usize) -> Vec<P3> {
         let t1 = unit(cross(d, b));
         let t2 = cross(d, t1);
         let (j1, j2) = (rng.next() - 0.5, rng.next() - 0.5);
-        out.push(unit(add(add(d, t1, j1 * cell), t2, j2 * cell)));
+        out.push(unit(step(step(d, t1, j1 * cell), t2, j2 * cell)));
     }
     out
-}
-
-pub(crate) fn cross(a: P3, b: P3) -> P3 {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 
 /// Box and emitter for tracing.
 #[derive(Clone, Copy)]
 struct Bounds {
-    min: P3,
-    max: P3,
+    /// Half size of the box.
+    half: f64,
     c: P3,
 }
 
@@ -251,7 +193,7 @@ const TOL: f64 = 5e-3;
 /// Bogacki–Shampine 3(2): the last stage is
 /// the next step's first and its colour.
 fn walk(
-    src: &dyn FieldSource,
+    src: &FieldSource,
     b: Bounds,
     way: Way,
     k: f64,
@@ -260,7 +202,7 @@ fn walk(
     at: &mut Batch,
 ) {
     let sign = if way == Way::In { -1.0 } else { 1.0 };
-    let diag = len(sub(b.max, b.min));
+    let diag = 2.0 * b.half * 3f64.sqrt();
     let aim = |s: P3| {
         let l = len(s);
         let ok = l > 0.0 && l.is_finite();
@@ -270,7 +212,7 @@ fn walk(
     while !live.is_empty() {
         at.pts.clear();
         at.pts
-            .extend(live.iter().map(|w| add(w.p, w.dir, 0.5 * w.h)));
+            .extend(live.iter().map(|w| step(w.p, w.dir, 0.5 * w.h)));
         at.run(src);
         mid.clear();
         mid.extend(live.iter().zip(&at.s).map(|(w, s)| {
@@ -280,7 +222,7 @@ fn walk(
         at.pts.clear();
         let third = live.iter().zip(&mid);
         at.pts
-            .extend(third.map(|(w, m)| add(w.p, m[0], 0.75 * w.h)));
+            .extend(third.map(|(w, m)| step(w.p, m[0], 0.75 * w.h)));
         at.run(src);
         for ((w, m), s) in live.iter().zip(&mut mid).zip(&at.s) {
             m[1] = aim(*s).unwrap_or(w.dir);
@@ -288,7 +230,7 @@ fn walk(
         at.pts.clear();
         at.pts.extend(live.iter().zip(&mid).map(|(w, [k2, k3])| {
             let d = [0, 1, 2].map(|i| (2.0 * w.dir[i] + 3.0 * k2[i] + 4.0 * k3[i]) / 9.0);
-            add(w.p, d, w.h)
+            step(w.p, d, w.h)
         }));
         at.run(src);
         let mut i = 0;
@@ -309,11 +251,11 @@ fn walk(
                 return true;
             }
             let path = &mut paths[w.path];
-            if !inside(q, b.min, b.max) {
+            if !inside(q, b.half) {
                 if way == Way::Out {
                     let d = unit(sub(q, w.p));
-                    let t = exit_distance(w.p, d, b.min, b.max).min(w.h);
-                    path.push((add(w.p, d, t), len(s)));
+                    let t = exit_distance(w.p, d, b.half).min(w.h);
+                    path.push((step(w.p, d, t), len(s)));
                 }
                 return false;
             }
@@ -334,7 +276,7 @@ fn walk(
 
 /// Streamlines through `seeds`, wires to wall.
 fn trace(
-    src: &dyn FieldSource,
+    src: &FieldSource,
     seeds: &[P3],
     r0: f64,
     b: Bounds,
@@ -357,7 +299,7 @@ fn trace(
         };
         let seeds = seeds.iter().zip(&first).enumerate();
         seeds
-            .filter(|(_, (p, s))| inside(**p, b.min, b.max) && len(**s) > 0.0)
+            .filter(|(_, (p, s))| inside(**p, b.half) && len(**s) > 0.0)
             .map(|(path, (p, s))| Walk {
                 path,
                 p: *p,
@@ -378,20 +320,20 @@ fn trace(
 }
 
 /// Straight ray from the centre, scalar case.
-fn ray(src: &dyn FieldSource, d: P3, b: Bounds) -> Vec<Bead> {
-    let p0 = add(b.c, d, 0.12);
-    if !inside(p0, b.min, b.max) {
+fn ray(src: &FieldSource, d: P3, b: Bounds) -> Vec<Bead> {
+    let p0 = step(b.c, d, 0.12);
+    if !inside(p0, b.half) {
         return Vec::new();
     }
-    let t = exit_distance(b.c, d, b.min, b.max);
-    [p0, add(b.c, d, t)]
+    let t = exit_distance(b.c, d, b.half);
+    [p0, step(b.c, d, t)]
         .map(|p| (p, src.scalar(p).norm_sqr()))
         .to_vec()
 }
 
 /// How packets are coloured.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Colouring {
+enum Colouring {
     /// |S|·r², dB.
     Power,
     /// One accent colour.
@@ -480,12 +422,11 @@ struct Job {
 }
 
 pub struct Flow {
-    on: bool,
     /// Target packet count.
-    pub count: usize,
-    pub trails: bool,
-    pub lines: bool,
-    pub colouring: Colouring,
+    count: usize,
+    trails: bool,
+    lines: bool,
+    colouring: Colouring,
     // caches below
     lines_now: Lines,
     /// Finer set still being traced.
@@ -503,7 +444,6 @@ pub struct Flow {
 impl Default for Flow {
     fn default() -> Self {
         Self {
-            on: false,
             count: 1500,
             trails: true,
             lines: false,
@@ -526,15 +466,14 @@ impl Flow {
 
     fn bounds(ctx: &LayerCtx) -> Bounds {
         Bounds {
-            min: ctx.min,
-            max: ctx.max,
+            half: ctx.half,
             c: ctx.emitter,
         }
     }
 
     /// Trace `m` streamlines now.
     fn build(&mut self, ctx: &LayerCtx, m: usize, tries: usize, coarse: bool) {
-        let (src, c) = (ctx.source, ctx.emitter);
+        let (src, c) = (&ctx.source, ctx.emitter);
         let b = Self::bounds(ctx);
         let (dirs, r0) = seeds(src, c, m, tries);
         self.r0 = r0;
@@ -544,7 +483,7 @@ impl Flow {
                 lines.store(&ray(src, d, b), c);
             }
         } else {
-            let from: Vec<P3> = dirs.iter().map(|d| add(c, *d, r0)).collect();
+            let from: Vec<P3> = dirs.iter().map(|d| step(c, *d, r0)).collect();
             let mut at = Batch::default();
             for path in trace(src, &from, r0, b, coarse, &mut at) {
                 lines.store(&path, c);
@@ -571,7 +510,7 @@ impl Flow {
             let before = job.at.count;
             let some = &job.seeds[job.done..job.done + room];
             let b = Self::bounds(ctx);
-            for path in trace(ctx.source, some, self.r0, b, false, &mut job.at) {
+            for path in trace(&ctx.source, some, self.r0, b, false, &mut job.at) {
                 job.lines.store(&path, ctx.emitter);
             }
             job.done += room;
@@ -623,21 +562,12 @@ impl Layer for Flow {
     fn settings(&self, s: &mut Fields) -> Box<dyn Layer> {
         let colours = [(Colouring::Power, "power"), (Colouring::Accent, "plain")];
         Box::new(Self {
-            on: s.get("on", self.on, Flag),
             count: s.get("packets", self.count, Among(&PACKETS)),
             colouring: s.get("colour", self.colouring, OneOf(&colours)),
             trails: s.get("trails", self.trails, Flag),
             lines: s.get("streamlines", self.lines, Flag),
             ..Self::default()
         })
-    }
-
-    fn enabled(&self) -> bool {
-        self.on
-    }
-
-    fn set_enabled(&mut self, on: bool) {
-        self.on = on;
     }
 
     fn controls(&mut self, ui: &mut Ui, ctx: &LayerCtx) -> bool {
@@ -661,7 +591,7 @@ impl Layer for Flow {
         ui.checkbox(&mut self.trails, "Trails");
         ui.checkbox(&mut self.lines, "Streamlines")
             .on_hover_text("Bent near the emitter, radial far away");
-        if ctx.source.eh(ctx.emitter).is_none() {
+        if !ctx.source.has_vectors() {
             ui.label(
                 RichText::new("Isotropic: no S; radial rays weighted by the scalar pattern.")
                     .weak()
@@ -672,10 +602,7 @@ impl Layer for Flow {
     }
 
     fn rebuild(&mut self, ctx: &LayerCtx) {
-        self.scalar_only = ctx
-            .source
-            .eh(add(ctx.emitter, [0.3, 0.2, 0.9], 1.0))
-            .is_none();
+        self.scalar_only = !ctx.source.has_vectors();
         self.next = None;
         self.fresh = true;
         let m = self.streamlines();
@@ -713,8 +640,8 @@ impl Layer for Flow {
         }
         if let Some(job) = self.next.as_mut().filter(|j| j.seeds.is_empty()) {
             // first the seeds, a step alone
-            let (dirs, r0) = seeds(ctx.source, ctx.emitter, m, CANDIDATES);
-            job.seeds = dirs.iter().map(|d| add(ctx.emitter, *d, r0)).collect();
+            let (dirs, r0) = seeds(&ctx.source, ctx.emitter, m, CANDIDATES);
+            job.seeds = dirs.iter().map(|d| step(ctx.emitter, *d, r0)).collect();
             ctx.spend(3 * CANDIDATES / 2);
             if job.seeds.is_empty() {
                 self.next = None;
@@ -782,22 +709,16 @@ impl Layer for Flow {
         })
     }
 
-    fn readout(&self, _ctx: &LayerCtx) -> Vec<(String, String)> {
+    fn readout(&self, _ctx: &LayerCtx) -> Rows {
         let seeding = if self.scalar_only {
             "radial, ∝ |ψ|² far".to_owned()
         } else {
-            format!("∝ outward S at r = {} λ", lab_ui::fmt::fixed(self.r0, 2))
+            format!("∝ outward S at r = {} λ", fmt::fixed(self.r0, 2))
         };
+        let (packets, paths) = (self.packets.len(), self.lines_now.paths.len());
         vec![
-            (
-                "Power flow".into(),
-                format!(
-                    "{} packets, {} paths",
-                    self.packets.len(),
-                    self.lines_now.paths.len()
-                ),
-            ),
-            ("Packet seeding".into(), seeding),
+            ("Power flow", format!("{packets} packets, {paths} paths")),
+            ("Packet seeding", seeding),
         ]
     }
 
@@ -808,49 +729,14 @@ impl Layer for Flow {
             "packets along time-avg S, at c".into()
         })
     }
-
-    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::ctx_for;
     use super::*;
-    use crate::model::Pose;
-    use crate::source::make_source;
-    use lab_ui::scene3d::Camera;
-    use rf_core::{Antenna, ArrayAxis, Element, LinearArray, Taper};
-
-    fn row(n: usize, d: f64, deg: f64) -> Antenna {
-        Antenna {
-            element: Element::Dipole { len_wl: 0.5 },
-            array: LinearArray {
-                n,
-                spacing_wl: d,
-                phase: deg.to_radians(),
-                axis: ArrayAxis::X,
-                taper: Taper::Uniform,
-            },
-        }
-    }
-
-    fn ctx_for<'a>(src: &'a dyn FieldSource, cam: &'a Camera, half: f64) -> LayerCtx<'a> {
-        LayerCtx {
-            source: src,
-            half,
-            min: [-half; 3],
-            max: [half; 3],
-            wavelength_m: 1.0,
-            pal: Palette::new(true),
-            generation: 1,
-            camera: cam,
-            emitter: [0.0; 3],
-            interacting: false,
-            beam: None,
-            budget: std::cell::Cell::new(LayerCtx::BUDGET),
-        }
-    }
+    use crate::presets::row;
+    use rf_core::{Antenna, Element};
 
     /// Unit direction where each path ends.
     fn ends(f: &Flow) -> Vec<P3> {
@@ -879,8 +765,8 @@ mod tests {
     #[test]
     fn seeding_follows_the_flux() {
         // Hertzian: S·r̂ ∝ sin²θ at any r
-        let src = make_source(&Antenna::single(Element::Hertzian), &Pose::default());
-        let (d, _) = seeds(src.as_ref(), [0.0; 3], 600, CANDIDATES);
+        let src = ctx_for(Antenna::single(Element::Hertzian), 4.0).source;
+        let (d, _) = seeds(&src, [0.0; 3], 600, CANDIDATES);
         assert_eq!(d.len(), 600);
         let frac = d.iter().filter(|v| v[2].abs() < 0.5).count() as f64 / 600.0;
         // ∫(1−u²) over |u|<½ ÷ 4/3
@@ -891,21 +777,17 @@ mod tests {
 
     #[test]
     fn dipole_streamline_is_meridional_and_radial() {
-        let src = make_source(
-            &Antenna::single(Element::Dipole { len_wl: 0.5 }),
-            &Pose::default(),
-        );
+        let src = ctx_for(Antenna::single(Element::Dipole { len_wl: 0.5 }), 6.0).source;
         let b = Bounds {
-            min: [-6.0; 3],
-            max: [6.0; 3],
+            half: 6.0,
             c: [0.0; 3],
         };
         let phi = 0.7f64;
         let th = 1.0f64;
         let r0 = 0.55;
         let d = [th.sin() * phi.cos(), th.sin() * phi.sin(), th.cos()];
-        let seed = [add([0.0; 3], d, r0)];
-        let path = trace(src.as_ref(), &seed, r0, b, false, &mut Batch::default());
+        let seed = [step([0.0; 3], d, r0)];
+        let path = trace(&src, &seed, r0, b, false, &mut Batch::default());
         let path: Vec<P3> = path[0].iter().map(|b| b.0).collect();
         assert!(path.len() > 10);
         for p in &path {
@@ -926,54 +808,47 @@ mod tests {
     #[test]
     fn traced_paths_match_tiny_steps() {
         // plain RK4 at 0.01 λ as reference
-        let src = make_source(&row(4, 0.5, -70.0), &Pose::default());
-        let src = src.as_ref();
+        let src = &ctx_for(row(4, 0.5, -70.0), 5.0).source;
         let b = Bounds {
-            min: [-5.0; 3],
-            max: [5.0; 3],
+            half: 5.0,
             c: [0.0; 3],
         };
-        let r0 = seed_radius(src, b.c);
-        let (dirs, _) = seeds(src, b.c, 24, FEW);
-        let from: Vec<P3> = dirs.iter().map(|d| add(b.c, *d, r0)).collect();
+        let (dirs, r0) = seeds(src, b.c, 24, FEW);
+        let from: Vec<P3> = dirs.iter().map(|d| step(b.c, *d, r0)).collect();
         let mut at = Batch::default();
         let paths = trace(src, &from, r0, b, false, &mut at);
         let dir = |p: P3| {
             let [e, h] = src.eh(p).unwrap();
-            unit(mean_flow(&e, &h))
+            unit(poynting(&e, &h))
         };
         let mut worst = 0.0f64;
         for (seed, path) in from.iter().zip(&paths) {
             let h = 0.01;
             let mut p = *seed;
-            while inside(p, b.min, b.max) {
+            while inside(p, b.half) {
                 let k1 = dir(p);
-                let k2 = dir(add(p, k1, 0.5 * h));
-                let k3 = dir(add(p, k2, 0.5 * h));
-                let k4 = dir(add(p, k3, h));
+                let k2 = dir(step(p, k1, 0.5 * h));
+                let k3 = dir(step(p, k2, 0.5 * h));
+                let k4 = dir(step(p, k3, h));
                 p = [0, 1, 2].map(|i| p[i] + h / 6.0 * (k1[i] + 2.0 * (k2[i] + k3[i]) + k4[i]));
             }
             worst = worst.max(len(sub(p, path[path.len() - 1].0)));
         }
         let per_path = at.count / from.len();
-        println!("worst end {worst:.3} λ, {per_path} points per path");
         assert!(worst < 0.05, "{worst}");
         assert!(per_path < 90, "{per_path}");
     }
 
     #[test]
     fn steered_beam_and_cardioid_null() {
-        let cam = Camera::new(V3::ZERO, 0.0, 0.3, 10.0);
         // 8 dipoles: cone, cos γ = ½
-        let src = make_source(&row(8, 0.5, -90.0), &Pose::default());
         let mut f = Flow::default();
-        settle(&mut f, &ctx_for(src.as_ref(), &cam, 10.0));
+        settle(&mut f, &ctx_for(row(8, 0.5, -90.0), 10.0));
         let e = ends(&f);
         let hit = e.iter().filter(|v| (v[0] - 0.5).abs() < 0.2).count();
         assert!(hit as f64 > 0.75 * e.len() as f64, "{hit}/{}", e.len());
         // cardioid: nothing toward −x
-        let src = make_source(&row(2, 0.25, -90.0), &Pose::default());
-        settle(&mut f, &ctx_for(src.as_ref(), &cam, 6.0));
+        settle(&mut f, &ctx_for(row(2, 0.25, -90.0), 6.0));
         let e = ends(&f);
         let back = e.iter().filter(|v| v[0] < -0.87).count();
         assert!(back as f64 <= 0.01 * e.len() as f64, "{back}/{}", e.len());
@@ -984,85 +859,20 @@ mod tests {
 
     #[test]
     fn isotropic_gets_radial_rays() {
-        let cam = Camera::new(V3::ZERO, 0.0, 0.3, 10.0);
-        let src = make_source(&Antenna::single(Element::Isotropic), &Pose::default());
         let mut f = Flow::default();
-        f.rebuild(&ctx_for(src.as_ref(), &cam, 3.0));
+        f.rebuild(&ctx_for(Antenna::single(Element::Isotropic), 3.0));
         assert!(f.scalar_only);
         assert!(!f.lines_now.paths.is_empty());
         assert!(f.lines_now.paths.iter().all(|&(a, b)| b - a == 2));
     }
 
     #[test]
-    fn packets_move_at_c() {
-        let mut f = Flow {
-            lines_now: Lines {
-                pts: vec![V3::ZERO, V3::X * 3.0],
-                arc: vec![0.0, 3.0],
-                val: vec![1.0, 1.0],
-                paths: vec![(0, 2)],
-            },
-            ..Default::default()
-        };
-        f.packets = vec![(0, 0.5)];
-        let (p, _) = f.lines_now.at(0, 0.5 + 1.25);
-        assert!((p.x - 1.75).abs() < 1e-5);
-    }
-}
-
-#[cfg(test)]
-mod timing {
-    use super::*;
-    use crate::model::Pose;
-    use crate::source::make_source;
-    use lab_ui::scene3d::Camera;
-    use rf_core::{Antenna, ArrayAxis, Element, LinearArray, Taper};
-
-    #[test]
-    fn flow_rebuild_and_draw_time() {
-        let ant = Antenna {
-            element: Element::Dipole { len_wl: 0.5 },
-            array: LinearArray {
-                n: 8,
-                spacing_wl: 0.5,
-                phase: -1.5,
-                axis: ArrayAxis::X,
-                taper: Taper::Uniform,
-            },
-        };
-        let src = make_source(&ant, &Pose::default());
-        let mut cam = Camera::new(V3::ZERO, 0.6, 0.4, 20.0);
-        cam.set_viewport(egui::Rect::from_min_size(
-            egui::pos2(0.0, 0.0),
-            egui::vec2(900.0, 640.0),
-        ));
-        let ctx = LayerCtx {
-            source: src.as_ref(),
-            half: 5.0,
-            min: [-5.0; 3],
-            max: [5.0; 3],
-            wavelength_m: 1.0,
-            pal: Palette::new(true),
-            generation: 1,
-            camera: &cam,
-            emitter: [0.0; 3],
-            interacting: false,
-            beam: None,
-            budget: std::cell::Cell::new(LayerCtx::BUDGET),
-        };
-        let mut f = Flow::default();
-        let t0 = std::time::Instant::now();
-        f.rebuild(&ctx);
-        let ms = t0.elapsed().as_secs_f64() * 1e3;
-        let mut scene = Scene::new(cam);
-        let t1 = std::time::Instant::now();
-        f.draw(&mut scene, &ctx, 0.3);
-        let draw = t1.elapsed().as_secs_f64() * 1e3;
-        println!(
-            "flow rebuild {ms:.0} ms ({} paths, {} pts), draw {draw:.2} ms, {} items",
-            f.lines_now.paths.len(),
-            f.lines_now.pts.len(),
-            scene.len()
-        );
+    fn a_place_along_a_path() {
+        let mut lines = Lines::default();
+        let corner = [[0.0; 3], [3.0, 0.0, 0.0], [3.0, 4.0, 0.0]];
+        lines.store(&corner.map(|p| (p, 1.0)), [0.0; 3]);
+        assert_eq!(lines.length(0), 7.0);
+        let (p, _) = lines.at(0, 5.0);
+        assert!((p - V3::from_f64([3.0, 2.0, 0.0])).len() < 1e-6, "{p:?}");
     }
 }

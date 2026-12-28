@@ -173,7 +173,6 @@ fn stop_reaches_the_right_job() {
     one.ask(&Ask::Stop);
     one.run("bench");
     let long = job(&hub);
-    assert!(!hub.take_stop());
 
     // two waits behind the long job: its own line goes, the job stays
     two.run("save");
@@ -181,28 +180,16 @@ fn stop_reaches_the_right_job() {
     assert_eq!(two.note(), Note::new(Kind::Echo, "bench"));
     assert!(two.note().text.starts_with("Cancelled"));
     assert_eq!(two.next(), Some(Tell::Done { ok: false }));
-    assert!(hub.next().is_none() && !hub.take_stop());
+    assert!(hub.next().is_none() && !long.stopped());
 
-    one.ask(&Ask::Stop);
-    until("the wish", || hub.take_stop().then_some(()));
-    assert!(!hub.take_stop());
-
-    // a wish that comes too late does not hit the next job
-    one.ask(&Ask::Stop);
-    one.ask(&Ask::Complete {
-        line: "s".into(),
-        at: 1,
-    });
-    assert!(matches!(one.next(), Some(Tell::Words { .. })));
-    long.done(false);
-    assert!(!hub.take_stop());
-
-    // the job of a button
+    // one has a job of its own, so that of a button goes on
     hub.push("solve");
     let button = hub.next().unwrap();
+    one.ask(&Ask::Stop);
+    until("the wish", || long.stopped().then_some(()));
+    assert!(!button.stopped());
     two.ask(&Ask::Stop);
-    until("the wish", || hub.take_stop().then_some(()));
-    button.done(false);
+    until("the wish", || button.stopped().then_some(()));
 }
 
 #[test]
@@ -239,7 +226,7 @@ fn a_terminal_that_leaves_its_job() {
     three.ask(&Ask::Stop);
     let text = "`bench` is running. Type `stop` to end it.";
     assert_eq!(three.note(), out(text));
-    assert!(!hub.take_stop());
+    assert!(!bench.stopped());
     bench.done(true);
     // a button's has no terminal to lose
     hub.push("solve");

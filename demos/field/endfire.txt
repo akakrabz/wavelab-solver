@@ -1,6 +1,7 @@
 # Push the phase too far, on purpose
-# See: ten dipoles λ/4 apart. A phase step of −90° points the beam along the row with D = 12; Hansen and Woodyard take −108° and get D = 22.7 from the same wires, for higher side lobes.
-# Try: `set field.phase_deg -90`: seen from above, the beam widens from 39° to 69° between its half-power points.
+# See: Ten upright dipoles λ/4 apart, with a phase step of −108° from each to the next. The yellow dots, the strongest power, leave along the row to one side; the blue ones go into weaker side lobes. Directivity 22.7.
+# Why: A step of −kd = −360° · d/λ = −90° makes each dipole late by just the time that the wave needs to reach it. Along the row all ten waves are then in step, and the directivity D is 12. Hansen and Woodyard add 180° / 10 = 18°. Straight ahead the waves now reach only 64 % of their full sum, but to the side they fall off sooner, so the beam is narrow and D = 22.7. The side lobes rise from −13 dB to −9 dB.
+# Try: `set field.phase_deg -90`: D falls to 12, and seen from above the beam widens from 39° to 69° between its half-power points.
 new
 theme dark
 tab field

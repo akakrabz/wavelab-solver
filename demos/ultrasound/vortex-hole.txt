@@ -1,5 +1,6 @@
 # More turns, a wider hole
-# See: the phases run three times round the board. On the axis every phase meets its opposite: exact silence, in a ring of sound 24 mm across.
+# See: In the picture of the array the phase runs three times round the board. In the plane 60 mm in front of it, top right, there is a ring of sound, 23 mm across, with silence in the middle.
+# Why: On the axis every wave meets another one from the opposite phase, and they cancel exactly. Beside the axis the phase still has to turn three times on the way round. For that, three whole waves must fit on the circle, each at least one wavelength long, so close to the axis there is no room and it stays quiet. More turns need a larger circle: the hole grows. Such a vortex can hold a small bead in its quiet middle and turn it.
 # Try: `set ultrasound.drive.turns 1`: the ring shrinks to 11 mm and gets 5.5 dB louder.
 # Picture: 1200x800 dark 1.2
 new

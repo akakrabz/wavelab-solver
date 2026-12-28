@@ -75,9 +75,15 @@ const COMMANDS: &[Command] = &[
     command("demo", &["demos"], LAB, "demo [NAME|TAB|next|back|random|end]", "Open a ready scene, or list them all",
         &[Arg::List("demo")],
         "Alone: all demos by tab. With a tab: those of that tab. A part of the title works too.\n\
-         The lines above the scene say what to see and what to try.\n\
+         The lines above the scene say what to see, why it is so, and what to try.\n\
          `demo end` brings back what was open before the demos, and your own theme and look.\n\
          Examples: demo line, demo next, demo random"),
+    command("lesson", &["lessons", "guide"], LAB, "lesson [NAME|TAB|next|back|show|end]", "Open a lesson of the guide, or list them all",
+        &[Arg::List("lesson")],
+        "Alone: all lessons by tab. With a tab: its first lesson. A part of the title works too.\n\
+         The lines above the scene say what to do; `lesson show` does it for you.\n\
+         `lesson end` brings back what was open before, and your own theme and look.\n\
+         Examples: lesson smith, lesson smith/2, lesson next"),
     command("get", &["show"], LAB, "get [SETTING]", "Print settings",
         &[SETTING],
         "Alone: the open tab. With a tab or group: everything in it. The open tab's name may be left out.\n\

@@ -1,7 +1,7 @@
 //! How long an edge may be at each place.
 
 use crate::curve::{Chain, Loop, Piece, TURN};
-use crate::mesher::{Detail, Spot};
+use crate::mesher::{Detail, Spot, LIMIT};
 use crate::plane::{Trouble, AIM, P2};
 use crate::{add, dot, norm, scale, sub, V3};
 use std::collections::HashMap;
@@ -133,14 +133,8 @@ impl Sizes {
     }
 
     /// Nodes along a chain at height z, as arc lengths from 0 to its length, with one at each of
-    /// `cuts`, which are in order. `most` bounds the count.
-    pub fn along(
-        &self,
-        chain: &Chain,
-        z: f64,
-        cuts: &[f64],
-        most: usize,
-    ) -> Result<Vec<f64>, Trouble> {
+    /// `cuts`, which are in order.
+    pub fn along(&self, chain: &Chain, z: f64, cuts: &[f64]) -> Result<Vec<f64>, Trouble> {
         let mut out = vec![0.0];
         let mut start = 0.0;
         for piece in &chain.pieces {
@@ -156,7 +150,7 @@ impl Sizes {
                     let p = piece.at(from - start + s);
                     self.at([p[0], p[1], z])
                 };
-                self.divide(to - from, least, &at, most, |s| out.push(from + s))?;
+                divide(to - from, least, &at, |s| out.push(from + s))?;
                 if let Some(l) = out.last_mut() {
                     *l = to;
                 }
@@ -168,63 +162,55 @@ impl Sizes {
     }
 
     /// Nodes on an upright line between two heights, without its ends, at most `long` apart.
-    pub fn upright_nodes(
-        &self,
-        p: P2,
-        z: [f64; 2],
-        long: f64,
-        most: usize,
-    ) -> Result<Vec<f64>, Trouble> {
+    pub fn upright_nodes(&self, p: P2, z: [f64; 2], long: f64) -> Result<Vec<f64>, Trouble> {
         let l = (z[1] - z[0]).abs();
         let up = (z[1] - z[0]).signum();
         let mut out = Vec::new();
         let at = |s: f64| self.at([p[0], p[1], z[0] + up * s]).min(long);
-        self.divide(l, 1.0, &at, most, |s| out.push(z[0] + up * s))?;
+        divide(l, 1.0, &at, |s| out.push(z[0] + up * s))?;
         out.pop();
         Ok(out)
     }
+}
 
-    /// Cut a length into parts that are each as long as the sizes there allow: equal steps of the
-    /// integral of ds/h.
-    fn divide(
-        &self,
-        l: f64,
-        least: f64,
-        size: &dyn Fn(f64) -> f64,
-        most: usize,
-        mut put: impl FnMut(f64),
-    ) -> Result<(), Trouble> {
-        let mut table = vec![(0.0, 0.0)];
-        let (mut s, mut sum) = (0.0, 0.0);
-        let mut h = size(0.0);
-        while s < l {
-            let step = (0.25 * h).min(l - s);
-            let step = if l - s - step < 0.05 * h { l - s } else { step };
-            let next = size(s + step);
-            // The smaller of the two ends keeps every part within its size.
-            sum += step / (AIM * h.min(next).max(1e-3 * step));
-            s = if step == l - s { l } else { s + step };
-            h = next;
-            table.push((s, sum));
-            if table.len() > 8 * most {
-                return Err(Trouble::TooMany);
-            }
+/// Cut a length into parts that are each as long as the sizes there allow: equal steps of the
+/// integral of ds/h.
+fn divide(
+    l: f64,
+    least: f64,
+    size: &dyn Fn(f64) -> f64,
+    mut put: impl FnMut(f64),
+) -> Result<(), Trouble> {
+    let mut table = vec![(0.0, 0.0)];
+    let (mut s, mut sum) = (0.0, 0.0);
+    let mut h = size(0.0);
+    while s < l {
+        let step = (0.25 * h).min(l - s);
+        let step = if l - s - step < 0.05 * h { l - s } else { step };
+        let next = size(s + step);
+        // The smaller of the two ends keeps every part within its size.
+        sum += step / (AIM * h.min(next).max(1e-3 * step));
+        s = if step == l - s { l } else { s + step };
+        h = next;
+        table.push((s, sum));
+        if table.len() > 8 * LIMIT {
+            return Err(Trouble::TooMany);
         }
-        let n = (AIM * sum - 1e-6)
-            .ceil()
-            .max(sum.round())
-            .max(least)
-            .max(1.0) as usize;
-        let mut i = 1;
-        for k in 1..n {
-            let want = sum * k as f64 / n as f64;
-            while table[i].1 < want {
-                i += 1;
-            }
-            let ((s0, i0), (s1, i1)) = (table[i - 1], table[i]);
-            put(s0 + (s1 - s0) * (want - i0) / (i1 - i0));
-        }
-        put(l);
-        Ok(())
     }
+    let n = (AIM * sum - 1e-6)
+        .ceil()
+        .max(sum.round())
+        .max(least)
+        .max(1.0) as usize;
+    let mut i = 1;
+    for k in 1..n {
+        let want = sum * k as f64 / n as f64;
+        while table[i].1 < want {
+            i += 1;
+        }
+        let ((s0, i0), (s1, i1)) = (table[i - 1], table[i]);
+        put(s0 + (s1 - s0) * (want - i0) / (i1 - i0));
+    }
+    put(l);
+    Ok(())
 }

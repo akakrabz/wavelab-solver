@@ -1,5 +1,6 @@
 # bat16 cannot tell up from down
-# See: a row of 16 microphones, steered to 30°. The beam is no pencil but a piece of a cone round the row: it cuts a plane 10 cm up in a curved band. Along that band everything sounds the same to bat16.
+# See: The beam of bat16, a row of 16 microphones, steered to 30°. It is no pencil but a bent sheet, and it cuts the plane 10 cm in front of the row in a curved band, the yellow one.
+# Why: A row compares arrival times. From one microphone to the next the path differs by d · cos β, where d is the spacing and β the angle between the sound and the row itself. All directions with the same β form a cone round the row, and the row cannot tell them apart. Here β is 90° − 30° = 60°. The picture shows the row sending, but an array listens with the same pattern. To tell up from down, a second row must stand across the first.
 # Try: `set ultrasound.drive.off_axis_deg 0`: the cone opens into a flat fan, and the band becomes straight.
 new
 theme dark

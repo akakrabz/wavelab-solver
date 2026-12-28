@@ -10,9 +10,11 @@ mod stage;
 mod sum;
 
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Sense, Shape, Ui};
-use lab_ui::render::{backdrop, Fog, Scheme};
+use lab_ui::knobs::Slider;
+use lab_ui::render::{backdrop, sky, Fog, Scheme};
 use lab_ui::scene3d::{
-    colour_bar, gizmo, v3, Camera, CameraPreset, ColourBar, Light, Projection, Shadow, ShadowMap,
+    colour_bar, gizmo, mouse_help, v3, Camera, CameraPreset, ColourBar, Light, Projection, Shadow,
+    ShadowMap,
 };
 use lab_ui::settings::{at_least, at_most, fewest, Degrees, Each, Fields, Flag, Num, OneOf, Or};
 use lab_ui::theme::mix;
@@ -27,8 +29,7 @@ use bounds::Bounds;
 use fronts::Fronts;
 use iso::{Iso, Skin};
 use path::Track;
-pub use slices::Quantity;
-use slices::{Slices, Tone};
+use slices::{Quantity, Slices, Tone};
 use stage::Stage;
 use sum::Kernel;
 
@@ -50,32 +51,32 @@ const BACK: f32 = 1.06;
 
 /// Everything the user can switch.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Look {
+pub(crate) struct Look {
     /// Planes by normal: x, y, z.
-    pub planes: [bool; 3],
-    pub quantity: Quantity,
-    pub opacity: f32,
-    pub range_db: f32,
+    pub(crate) planes: [bool; 3],
+    quantity: Quantity,
+    opacity: f32,
+    range_db: f32,
     /// −3, −6 and −12 dB surfaces.
-    pub levels: [bool; 3],
+    pub(crate) levels: [bool; 3],
     /// One more level, dB below peak.
-    pub custom: Option<f32>,
-    pub surface: f32,
+    custom: Option<f32>,
+    surface: f32,
     /// Surfaces coloured by phase, not level.
-    pub by_phase: bool,
-    pub fronts: bool,
+    by_phase: bool,
+    pub(crate) fronts: bool,
     /// Periods between drawn wavefronts.
-    pub gap: f32,
-    pub path: bool,
-    pub bead: bool,
-    pub board: bool,
-    pub frame: bool,
+    gap: f32,
+    path: bool,
+    bead: bool,
+    board: bool,
+    frame: bool,
     /// Target cross or beam axis.
-    pub aim: bool,
+    aim: bool,
     /// Colour key of the drive phase.
-    pub keys: bool,
+    keys: bool,
     /// Pressure scale re peak, not absolute.
-    pub relative: bool,
+    relative: bool,
 }
 
 impl Default for Look {
@@ -216,12 +217,12 @@ impl Seat {
 
 #[derive(Default)]
 pub struct SpaceView {
-    pub look: Look,
+    pub(crate) look: Look,
     camera: Option<Camera>,
     /// Yaw and pitch wanted at the start.
     pose: Option<(f32, f32)>,
-    /// Closer than the whole box; 0 unset.
-    zoom: f32,
+    /// Closer than the whole box, at the start.
+    zoom: Option<f32>,
     /// Camera from settings, until it is made.
     seat: Option<Seat>,
     /// Made for a look without captions.
@@ -409,8 +410,7 @@ impl SpaceView {
         let far = if self.quiet { BACK * FAR } else { FAR } * r;
         let (Some(cam), Some(old)) = (&self.camera, &self.bounds) else {
             let (yaw, pitch) = self.pose.unwrap_or(Seat::TURN);
-            let zoom = if self.zoom > 0.0 { self.zoom } else { 1.0 };
-            let mut cam = Camera::new(mid, yaw, pitch, far / zoom);
+            let mut cam = Camera::new(mid, yaw, pitch, far / self.zoom.unwrap_or(1.0));
             if let Some(seat) = &self.seat {
                 seat.put(&mut cam, b);
             }
@@ -670,7 +670,7 @@ impl SpaceView {
             at.y += 15.0;
         }
         if !quiet {
-            hint(painter, rect, pal);
+            mouse_help(painter, rect, pal);
         }
         if let Some(cam) = self.camera.as_ref().filter(|_| !quiet) {
             let c = rect.right_bottom() + vec2(-46.0, -46.0);
@@ -738,20 +738,6 @@ impl SpaceView {
         }
         out
     }
-}
-
-/// Mouse help in the lower left corner.
-fn hint(painter: &egui::Painter, rect: Rect, pal: &Palette) {
-    let hint = if rect.width() > 560.0 {
-        "drag: rotate  ·  right-drag or shift-drag: pan  ·  scroll: zoom  ·  double-click: reset"
-    } else {
-        "drag rotate · right-drag pan · scroll zoom"
-    };
-    let g = painter.layout_no_wrap(hint.into(), FontId::proportional(11.0), pal.weak);
-    let p = rect.left_bottom() + vec2(10.0, -8.0 - g.size().y);
-    let back = Rect::from_min_size(p, g.size()).expand2(vec2(6.0, 3.0));
-    painter.rect_filled(back, 4.0, Palette::fade(pal.bg, 0.8));
-    painter.galley(p, g, pal.weak);
 }
 
 /// Whole wavelengths between height rings.
@@ -877,10 +863,10 @@ impl View for SpaceView {
                 ui.selectable_value(&mut look.quantity, Quantity::Level, "|p| in dB");
             });
             if look.quantity == Quantity::Level {
-                let range = crate::panels::slider(&mut look.range_db, RANGE_DB);
+                let range = Slider::new(&mut look.range_db, RANGE_DB);
                 ui.add(range.text("range, dB").unit("dB", RANGE_DB));
             }
-            let opacity = crate::panels::slider(&mut look.opacity, OPACITY);
+            let opacity = Slider::new(&mut look.opacity, OPACITY);
             ui.add(opacity.text("slice opacity").unit("", OPACITY));
         }
         ui.separator();
@@ -895,11 +881,11 @@ impl View for SpaceView {
             }
         });
         if let Some(db) = &mut look.custom {
-            let level = crate::panels::slider(db, LEVEL_DB).text("dB re peak");
+            let level = Slider::new(db, LEVEL_DB).text("dB re peak");
             ui.add(level.unit("dB", LEVEL_DB));
         }
         if look.custom.is_some() || look.levels.iter().any(|l| *l) {
-            let opacity = crate::panels::slider(&mut look.surface, OPACITY);
+            let opacity = Slider::new(&mut look.surface, OPACITY);
             ui.add(opacity.text("surface opacity").unit("", OPACITY));
             ui.checkbox(&mut look.by_phase, "Colour surfaces by phase")
                 .on_hover_text("Phase left after a spherical wave from the array centre");
@@ -908,7 +894,7 @@ impl View for SpaceView {
         ui.checkbox(&mut look.fronts, "Element wavefronts")
             .on_hover_text("One crest per element, with its true delay");
         if look.fronts {
-            let gap = crate::panels::slider(&mut look.gap, GAP);
+            let gap = Slider::new(&mut look.gap, GAP);
             ui.add(gap.text("every … periods").unit("periods", GAP));
         }
         if bounds::scanned(ctx.cfg) {
@@ -953,7 +939,7 @@ impl View for SpaceView {
                 .rest(ui, key, &self.kernel, &b, wave, &view, &tone);
         }
         self.slices
-            .paint(ui, slice_geo, wave as f32, true, &tone, ctx.t, &ctx.pal);
+            .paint(ui, slice_geo, wave as f32, &tone, ctx.t, &ctx.pal);
         let mut stage = self.stage.take().unwrap_or_else(|| Stage::new(view));
         let fog = Fog::new(&ctx.pal, view.distance, b.ball().1);
         stage.clear(view, b.world(b.cut), fog);
@@ -963,10 +949,7 @@ impl View for SpaceView {
         let own = if ctx.pal.dark {
             [Color32::from_rgb(27, 32, 46), Color32::from_rgb(9, 10, 15)]
         } else {
-            [
-                Color32::from_rgb(252, 252, 250),
-                Color32::from_rgb(226, 231, 238),
-            ]
+            sky(&ctx.pal)
         };
         backdrop(&painter, rect, &ctx.pal, own);
         if ctx.pal.look.casts() {
@@ -1053,7 +1036,9 @@ impl View for SpaceView {
                     .find(|v| *v > 0.0 && ![3.0, 6.0, 12.0].contains(v))
                     .map(|v| -v as f32);
             }
-            ("range", Some(v), _) => look.range_db = v.clamp(15.0, 70.0) as f32,
+            ("range", Some(v), _) => {
+                look.range_db = (v as f32).clamp(*RANGE_DB.start(), *RANGE_DB.end());
+            }
             ("opacity", Some(v), _) => look.opacity = v.clamp(0.0, 1.0) as f32,
             ("surface", Some(v), _) => look.surface = v.clamp(0.0, 1.0) as f32,
             ("phase", _, Some(v)) => look.by_phase = v,
@@ -1065,13 +1050,12 @@ impl View for SpaceView {
             ("keys", _, Some(v)) => look.keys = v,
             ("bar", ..) => look.relative = value == "rel",
             ("cam", ..) => {
-                if let Some((a, b)) = value.split_once(',') {
-                    if let (Some(a), Some(b)) = (num(a), num(b)) {
-                        self.pose = Some((a.to_radians() as f32, b.to_radians() as f32));
-                    }
+                let pair = value.split_once(',');
+                if let Some((a, b)) = pair.and_then(|(a, b)| num(a).zip(num(b))) {
+                    self.pose = Some((a.to_radians() as f32, b.to_radians() as f32));
                 }
             }
-            ("zoom", Some(v), _) => self.zoom = v.clamp(0.2, 10.0) as f32,
+            ("zoom", Some(v), _) => self.zoom = Some(v.clamp(0.2, 10.0) as f32),
             _ => {}
         }
     }
@@ -1104,15 +1088,9 @@ mod tests {
             setup.clock.t = 0.21 * i as f64;
             setup.solve();
             let ctx = ViewCtx {
-                cfg: &setup.cfg,
-                solved: setup.solved(),
-                geometry_gen: setup.geometry_gen,
-                drive_gen: setup.drive_gen,
-                t: setup.clock.t,
                 playing: true,
-                scan_phase: setup.scan_phase(),
                 pal,
-                interacting: false,
+                ..setup.still()
             };
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(700.0, 500.0))),
@@ -1145,15 +1123,8 @@ mod tests {
         let mut setup = Setup::default();
         setup.solve();
         let ctx = ViewCtx {
-            cfg: &setup.cfg,
-            solved: setup.solved(),
-            geometry_gen: setup.geometry_gen,
-            drive_gen: setup.drive_gen,
-            t: 0.0,
-            playing: false,
-            scan_phase: 0.0,
             pal: Palette::new(false),
-            interacting: false,
+            ..setup.still()
         };
         assert!(drawn > 200 && !view.iso.data.busy());
         view.work_out(&ctx);

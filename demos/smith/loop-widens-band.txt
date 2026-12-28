@@ -1,5 +1,6 @@
 # A loop widens the antenna's band
-# See: Red is an antenna of 30 Ω at 2.45 GHz with Q = 10, one bead every 10 MHz, under SWR 2 for 153 MHz. Green has 7.5 pF and 0.563 nH in parallel, resonant at 2.45 GHz too, whose reactance ties the curve into a knot inside the circle: 370 MHz.
+# See: Red is an antenna of 30 Ω at 2.45 GHz, one bead every 10 MHz; it stays inside the dashed circle, SWR 2, for 153 MHz. Green is the same antenna with 7.5 pF and 0.563 nH in parallel: its curve ties a loop inside the circle and stays there for 370 MHz.
+# Why: The antenna is a series resonance. Its Q = 10 says how sharp it is: off resonance the reactance is X = R · Q · (f / f₀ − f₀ / f). The added pair resonates at the same frequency, 1 / (2π√(LC)) = 2.45 GHz, but in parallel, which turns the sign round: above f₀ the antenna is a coil and the pair a capacitor. They cancel in part, and the curve turns back. A second resonance often widens the band of a small antenna.
 # Try: `set z0 35` matches the middle of the band better, SWR 1.17 instead of 1.67, but the band shrinks to 278 MHz: the widest band wants a mismatch in the middle.
 # Picture: 1200x800 dark 1.8
 new

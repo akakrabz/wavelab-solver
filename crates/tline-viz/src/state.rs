@@ -121,7 +121,7 @@ impl LineState {
         }
     }
 
-    pub fn circuit(&self) -> LineCircuit {
+    pub(crate) fn circuit(&self) -> LineCircuit {
         LineCircuit {
             z0: self.z0,
             len_wl: self.len_wl,
@@ -132,7 +132,7 @@ impl LineState {
         }
     }
 
-    pub fn bounce(&self) -> Bounce {
+    pub(crate) fn bounce(&self) -> Bounce {
         Bounce {
             z0: self.z0,
             rg: self.t_rg,
@@ -151,12 +151,12 @@ impl LineState {
     }
 
     /// Wavelength on the line, metres.
-    pub fn wavelength(&self) -> f64 {
+    pub(crate) fn wavelength(&self) -> f64 {
         self.vf * C0 / self.freq_hz
     }
 
     /// One-way delay of the transient line.
-    pub fn delay(&self) -> f64 {
+    pub(crate) fn delay(&self) -> f64 {
         self.len_m / (self.vf * C0)
     }
 

@@ -1,13 +1,13 @@
 //! The upper and lower face of the board as pictures.
 
-use egui::{pos2, Color32, ColorImage, Painter, TextureHandle, TextureOptions, Ui};
+use egui::{Color32, ColorImage, Painter, TextureHandle, TextureOptions, Ui};
 use lab_ui::scene3d::{Camera, V3};
 use lab_ui::theme::mix;
-use parts::{Scene, Shape};
+use parts::{inside, Scene, Shape};
 
 use crate::setup::{board, seen};
 use crate::solid::{outline, Paints};
-use crate::sound::{inside, pixels, FaceMap, Tone};
+use crate::sound::{pixels, FaceMap, Tone};
 use crate::stage::picture;
 
 /// Shade beside a part, millimetres wide.
@@ -186,13 +186,7 @@ impl Face {
             ..seen([b.x + u * size[0], b.y + v * size[1], 0.0])
         };
         let p = [at(-0.5, -0.5), at(0.5, -0.5), at(0.5, 0.5), at(-0.5, 0.5)];
-        let uv = [
-            pos2(0.0, 0.0),
-            pos2(1.0, 0.0),
-            pos2(1.0, 1.0),
-            pos2(0.0, 1.0),
-        ];
-        picture(painter, cam, (tex.id(), tint), p, uv, 24);
+        picture(painter, cam, (tex.id(), tint), p);
     }
 }
 

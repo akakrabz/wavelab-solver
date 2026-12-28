@@ -1,14 +1,12 @@
-//! Weights, Capon's method and matching pursuit.
+//! Weights, Capon's method and the correction for bodies.
 
 use crate::beam::Steering;
 use crate::{Frame, C64};
 use parts::{dot, V3};
-use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
 
 /// Weights over the array. Softer ends lower the array's own side lobes and widen the beam.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Taper {
     #[default]
     Even,
@@ -18,18 +16,12 @@ pub enum Taper {
     Chebyshev(f64),
 }
 
-/// Numbers of the microphones in their order along the axis.
-pub(crate) fn along(places: &[V3], frame: &Frame) -> Vec<usize> {
+/// Numbers of the microphones in their order along the line, if the steps are even within 5 %.
+fn even_line(places: &[V3], frame: &Frame) -> Result<Vec<usize>, String> {
+    let along = |i: usize| dot(places[i], frame.axis);
     let mut order: Vec<usize> = (0..places.len()).collect();
-    let at = |i: usize| dot(places[i], frame.axis);
-    order.sort_by(|&i, &j| at(i).total_cmp(&at(j)));
-    order
-}
-
-/// The order along the line if the steps are even within 5 %.
-pub(crate) fn even_line(places: &[V3], frame: &Frame) -> Result<Vec<usize>, String> {
-    let order = along(places, frame);
-    let at = |i: usize| dot(places[order[i]], frame.axis);
+    order.sort_by(|&i, &j| along(i).total_cmp(&along(j)));
+    let at = |i: usize| along(order[i]);
     let last = places.len() - 1;
     let step = (at(last) - at(0)) / last as f64;
     let even = (0..last).all(|i| (at(i + 1) - at(i) - step).abs() <= 0.05 * step);
@@ -113,60 +105,43 @@ fn chebyshev(n: usize, down: f64) -> Vec<f64> {
 }
 
 /// Capon's spectrum 1/(vᴴR⁻¹v) with R = x·xᴴ + noise·1 for one echo, x scaled to power 1 per
-/// microphone and |v|² = number of microphones. J. Capon, Proc. IEEE 57 (1969) 1408; averaging over
-/// subarrays, forwards and backwards: Shan, Wax, Kailath, IEEE Trans. ASSP 33 (1985) 806.
+/// microphone and |v|² = number of microphones. J. Capon, Proc. IEEE 57 (1969) 1408.
 pub(crate) struct Capon {
-    /// Microphones of a subarray, in order along the line.
-    order: Vec<usize>,
     /// L of R = L·Lᴴ, row by row.
     factor: Vec<C64>,
 }
 
 impl Capon {
-    pub fn new(x: &[C64], noise: f64, smooth: usize, order: &[usize]) -> Result<Self, String> {
+    pub fn new(x: &[C64], noise: f64) -> Result<Self, String> {
         let n = x.len();
-        let size = if smooth == 0 { n } else { smooth.min(n) };
-        let power = x.iter().map(|v| v.norm_sqr()).sum::<f64>() / n as f64;
-        let mut r = vec![C64::new(0.0, 0.0); size * size];
-        let shifts = n - size + 1;
-        let turns = if smooth == 0 { 1 } else { 2 };
-        let share = 1.0 / (power * (shifts * turns) as f64);
-        for s in 0..shifts {
-            for back in 0..turns {
-                let at = |i: usize| match back {
-                    0 => x[order[s + i]],
-                    _ => x[order[s + size - 1 - i]].conj(),
-                };
-                for i in 0..size {
-                    for j in 0..size {
-                        r[i * size + j] += at(i) * at(j).conj() * share;
-                    }
-                }
-            }
+        let power = norm_sqr(x) / n as f64;
+        let mut r: Vec<C64> = x
+            .iter()
+            .flat_map(|a| x.iter().map(move |b| a * b.conj() / power))
+            .collect();
+        for i in 0..n {
+            r[i * n + i] += noise;
         }
-        for i in 0..size {
-            r[i * size + i] += noise;
-        }
-        cholesky(&mut r, size).ok_or("the sharp mode needs more noise: take a smaller loading")?;
-        Ok(Self {
-            order: order[..size].to_vec(),
-            factor: r,
-        })
+        cholesky(&mut r, n).ok_or("the sharp mode needs more noise: take a smaller loading")?;
+        Ok(Self { factor: r })
     }
 
     /// Towards the steering vector `a`, of any length: vᴴR⁻¹v = |L⁻¹v|².
     pub fn power(&self, a: &[C64]) -> f64 {
-        let size = self.order.len();
-        let mut y: Vec<C64> = Vec::with_capacity(size);
-        let mut length = 0.0;
-        for (i, m) in self.order.iter().enumerate() {
-            let row = &self.factor[i * size..=i * size + i];
+        let n = a.len();
+        let mut y: Vec<C64> = Vec::with_capacity(n);
+        for (i, v) in a.iter().enumerate() {
+            let row = &self.factor[i * n..=i * n + i];
             let done: C64 = row.iter().zip(&y).map(|(l, y)| l * y).sum();
-            y.push((a[*m] - done) / row[i]);
-            length += a[*m].norm_sqr();
+            y.push((v - done) / row[i]);
         }
-        length / (size as f64 * y.iter().map(|v| v.norm_sqr()).sum::<f64>())
+        norm_sqr(a) / (n as f64 * norm_sqr(&y))
     }
+}
+
+/// |v|²
+fn norm_sqr(v: &[C64]) -> f64 {
+    v.iter().map(|c| c.norm_sqr()).sum()
 }
 
 /// Turns a Hermitian matrix into L of L·Lᴴ, below and on the diagonal. None if it has no such.
@@ -236,50 +211,4 @@ pub(crate) fn correct(s: &Steering, weights: &[f64]) -> Result<Vec<C64>, String>
         out.extend(k.iter().map(|v| v * (common / itself).conj()));
     }
     Ok(out)
-}
-
-/// Orthogonal matching pursuit: take the look that explains most of what is left, fit all looks
-/// taken so far, repeat. Powers of the fitted amplitudes, 0 elsewhere. Pati, Rezaiifar,
-/// Krishnaprasad, Asilomar 1993.
-pub(crate) fn pursue(steering: &[C64], x: &[C64], most: usize) -> Vec<f64> {
-    let n = x.len();
-    let inner = |a: &[C64], b: &[C64]| -> C64 { a.iter().zip(b).map(|(a, b)| a.conj() * b).sum() };
-    let looks: Vec<&[C64]> = steering.chunks(n).collect();
-    let whole = inner(x, x).re;
-    let mut left = x.to_vec();
-    // an orthonormal base of the looks taken, and each look in that base
-    let mut base: Vec<Vec<C64>> = Vec::new();
-    let mut taken: Vec<(usize, Vec<C64>)> = Vec::new();
-    while taken.len() < most.clamp(1, n) && inner(&left, &left).re > 1e-10 * whole {
-        let fits = |i: &usize| inner(looks[*i], &left).norm_sqr() / inner(looks[*i], looks[*i]).re;
-        let best = (0..looks.len()).max_by(|i, j| fits(i).total_cmp(&fits(j)));
-        let Some(best) = best else { break };
-        let mut e = looks[best].to_vec();
-        let mut parts = Vec::new();
-        for b in &base {
-            let share = inner(b, &e);
-            e.iter_mut().zip(b).for_each(|(e, b)| *e -= share * b);
-            parts.push(share);
-        }
-        let length = inner(&e, &e).re.sqrt();
-        if length < 1e-6 * inner(looks[best], looks[best]).re.sqrt() {
-            break;
-        }
-        e.iter_mut().for_each(|v| *v /= length);
-        parts.push(C64::new(length, 0.0));
-        let share = inner(&e, &left);
-        left.iter_mut().zip(&e).for_each(|(l, e)| *l -= share * e);
-        base.push(e);
-        taken.push((best, parts));
-    }
-    let mut out = vec![0.0; looks.len()];
-    let mut amplitude = vec![C64::new(0.0, 0.0); taken.len()];
-    for i in (0..taken.len()).rev() {
-        let later: C64 = (i + 1..taken.len())
-            .map(|j| taken[j].1[i] * amplitude[j])
-            .sum();
-        amplitude[i] = (inner(&base[i], x) - later) / taken[i].1[i];
-        out[taken[i].0] = amplitude[i].norm_sqr();
-    }
-    out
 }

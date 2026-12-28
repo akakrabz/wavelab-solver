@@ -1,6 +1,7 @@
 //! The points of a part's 3-D model, STEP or VRML: enough to know how high it is. Not a CAD kernel.
 
 use crate::{add, cross, dot, norm, scale, sub, V3};
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::{PI, TAU};
 use std::io::Read;
@@ -149,41 +150,120 @@ fn refs(body: &str) -> impl Iterator<Item = u32> + '_ {
         .filter_map(move |s| s[..digits(s)].parse().ok())
 }
 
+/// Entities that are looked at, over all shapes: a file may have every shape lead to all others.
+const VISITS: usize = 20_000_000;
+/// Points of all shapes in all their places.
+const POINTS: usize = 2_000_000;
+/// Places of one shape.
+const PLACES: usize = 20_000;
+
 /// Corner points of all edges, and the extremes of whole circles, each where the assembly puts it.
 fn step(text: &str) -> Vec<V3> {
-    let all = entities(text);
-    let get = |id: &u32| all.get(id).map_or("", String::as_str);
-    let point = |id: u32| match numbers(get(&id))[..] {
-        [x, y, z] => Some([x, y, z]),
-        _ => None,
+    let file = Step(entities(text));
+    let unit = file.unit();
+    let assembly = Assembly::new(&file);
+    let mut out = Vec::new();
+    let mut visits = VISITS;
+    let is_shape = |b: &str| {
+        b.contains("SHAPE_REPRESENTATION(")
+            && !b.contains("REPRESENTATION_RELATIONSHIP(")
+            && !b.starts_with("SHAPE_DEFINITION")
     };
-    let axes = |id: u32| {
-        let r: Vec<u32> = refs(get(&id)).collect();
-        let at = point(*r.first()?)?;
-        let z = r.get(1).and_then(|&i| point(i)).unwrap_or([0.0, 0.0, 1.0]);
-        let x = r.get(2).and_then(|&i| point(i));
-        let (z, zl) = (z, norm(z));
-        let z = if zl < 1e-9 {
-            [0.0, 0.0, 1.0]
-        } else {
-            scale(z, 1.0 / zl)
-        };
+    for id in file.numbers(is_shape) {
+        let own = file.corners(id, &mut visits);
+        if own.is_empty() {
+            continue;
+        }
+        for m in assembly.places(id) {
+            if out.len() + own.len() > POINTS {
+                return out;
+            }
+            out.extend(own.iter().map(|&p| scale(m.apply(p), unit)));
+        }
+    }
+    if out.is_empty() {
+        // no shapes named: every corner as it stands
+        let all = file.numbers(|b| b.starts_with("VERTEX_POINT("));
+        let at = all.into_iter().filter_map(|id| file.corner(id));
+        out.extend(at.map(|p| scale(p, unit)));
+    }
+    out
+}
+
+/// Origin and axes x, y and z.
+type Axes = (V3, V3, V3, V3);
+
+/// A STEP file: the text of every entity by its number.
+struct Step(HashMap<u32, String>);
+
+impl Step {
+    fn text(&self, id: u32) -> &str {
+        self.0.get(&id).map_or("", String::as_str)
+    }
+
+    /// The entities whose text is wanted, in the order of the file.
+    fn numbers(&self, wanted: impl Fn(&str) -> bool) -> Vec<u32> {
+        let all = self.0.iter().filter(|(_, b)| wanted(b));
+        let mut out: Vec<u32> = all.map(|(id, _)| *id).collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// Millimetres in the file's unit of length.
+    fn unit(&self) -> f64 {
+        // an inch is written as a conversion with the millimetre as its base
+        let converted =
+            |b: &String| b.contains("CONVERSION_BASED_UNIT") && b.contains("LENGTH_UNIT");
+        let inch = |b: &String| b.contains("LENGTH_MEASURE(25.4");
+        if self.0.values().any(converted) && self.0.values().any(inch) {
+            return 25.4;
+        }
+        let units = self.numbers(|b| b.contains("LENGTH_UNIT") && b.contains("SI_UNIT("));
+        match units.first().map(|id| self.text(*id)) {
+            None => 1.0,
+            Some(b) if b.contains(".MILLI.") => 1.0,
+            Some(b) if b.contains(".CENTI.") => 10.0,
+            Some(b) if b.contains(".MICRO.") => 1e-3,
+            Some(_) => 1e3,
+        }
+    }
+
+    fn point(&self, id: u32) -> Option<V3> {
+        match numbers(self.text(id))[..] {
+            [x, y, z] => Some([x, y, z]),
+            _ => None,
+        }
+    }
+
+    /// The point of a `VERTEX_POINT`.
+    fn corner(&self, id: u32) -> Option<V3> {
+        self.point(refs(self.text(id)).next()?)
+    }
+
+    fn axes(&self, id: u32) -> Option<Axes> {
+        let r: Vec<u32> = refs(self.text(id)).collect();
+        let direction = |k: usize| r.get(k).and_then(|&i| self.point(i));
+        let at = direction(0)?;
+        let z = direction(1).filter(|z| norm(*z) >= 1e-9);
+        let z = z.map_or([0.0, 0.0, 1.0], |z| scale(z, 1.0 / norm(z)));
         let guess = if z[0].abs() < 0.9 {
             [1.0, 0.0, 0.0]
         } else {
             [0.0, 1.0, 0.0]
         };
-        let x = x.unwrap_or(guess);
+        let x = direction(2).unwrap_or(guess);
         let x = sub(x, scale(z, dot(x, z)));
         let x = if norm(x) < 1e-9 { cross(guess, z) } else { x };
         let x = scale(x, 1.0 / norm(x));
-        // rows map the axes' own coordinates back to them; `out` is the other way
         Some((at, x, cross(z, x), z))
-    };
-    // from item 1's axes to item 2's
-    let between = |id: u32| {
-        let r: Vec<u32> = refs(get(&id)).collect();
-        let ((a, ax, ay, az), (b, bx, by, bz)) = (axes(*r.first()?)?, axes(*r.get(1)?)?);
+    }
+
+    /// From the axes that an `ITEM_DEFINED_TRANSFORMATION` names first to the second ones.
+    fn between(&self, id: u32) -> Option<Move> {
+        let mut r = refs(self.text(id));
+        let (a, ax, ay, az) = self.axes(r.next()?)?;
+        let (b, bx, by, bz) = self.axes(r.next()?)?;
+        // the rows of a turn are the axes that it brings to x, y and z
         let into = Move {
             turn: [ax, ay, az],
             shift: [-dot(ax, a), -dot(ay, a), -dot(az, a)],
@@ -193,167 +273,138 @@ fn step(text: &str) -> Vec<V3> {
             shift: b,
         };
         Some(out.after(&into))
-    };
+    }
 
-    let mut shapes: Vec<u32> = Vec::new();
-    let mut same: HashMap<u32, Vec<u32>> = HashMap::new();
-    let mut up: HashMap<u32, Vec<(u32, Move)>> = HashMap::new();
-    let mut unit = 1.0;
-    for (&id, body) in &all {
-        if body.contains("REPRESENTATION_RELATIONSHIP(") {
-            let inner = body.split("REPRESENTATION_RELATIONSHIP(").nth(1);
-            let r: Vec<u32> = refs(inner.unwrap_or("")).collect();
-            let how = body
-                .split("WITH_TRANSFORMATION(")
-                .nth(1)
-                .and_then(|s| between(refs(s).next()?));
-            if let [a, b, ..] = r[..] {
-                match how {
-                    Some(m) => up.entry(a).or_default().push((b, m)),
-                    None => {
-                        same.entry(a).or_default().push(b);
-                        same.entry(b).or_default().push(a);
-                    }
-                }
-            }
-        } else if body.contains("SHAPE_REPRESENTATION(") && !body.starts_with("SHAPE_DEFINITION") {
-            shapes.push(id);
-        } else if body.contains("LENGTH_UNIT") && body.contains("SI_UNIT(") {
-            unit = match () {
-                () if body.contains(".MILLI.") => 1.0,
-                () if body.contains(".CENTI.") => 10.0,
-                () if body.contains(".MICRO.") => 1e-3,
-                () => 1e3,
+    /// All corner points a representation leads to. `visits`: how many entities it may still look
+    /// at.
+    fn corners(&self, root: u32, visits: &mut usize) -> Vec<V3> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::from([root]);
+        let mut todo = vec![root];
+        while let Some(id) = todo.pop() {
+            let Some(body) = self.0.get(&id) else {
+                continue;
             };
-        }
-    }
-    // an inch is written as a conversion with the millimetre as its base
-    if all
-        .values()
-        .any(|b| b.contains("CONVERSION_BASED_UNIT") && b.contains("LENGTH_UNIT"))
-    {
-        let by = all.values().filter(|b| b.contains("LENGTH_MEASURE(25.4"));
-        if by.count() > 0 {
-            unit = 25.4;
-        }
-    }
-
-    let mut out = Vec::new();
-    let mut budget = 2_000_000usize;
-    shapes.sort_unstable();
-    for id in shapes {
-        let own = corners(id, &all, &point, &axes);
-        if own.is_empty() {
-            continue;
-        }
-        for m in places(id, &same, &up) {
-            budget = budget.saturating_sub(own.len());
-            if budget == 0 {
+            if *visits == 0 {
                 break;
             }
-            out.extend(own.iter().map(|&p| scale(m.apply(p), unit)));
+            *visits -= 1;
+            if id != root && body.contains("REPRESENTATION(") {
+                continue;
+            }
+            if body.starts_with("VERTEX_POINT(") {
+                out.extend(self.corner(id));
+                continue;
+            }
+            if body.starts_with("CARTESIAN_POINT(") || body.starts_with("DIRECTION(") {
+                continue;
+            }
+            if body.starts_with("POLY_LOOP(") {
+                out.extend(refs(body).filter_map(|id| self.point(id)));
+                continue;
+            }
+            if body.starts_with("EDGE_CURVE(") {
+                out.extend(self.extremes(body).into_iter().flatten());
+            }
+            todo.extend(refs(body).filter(|i| seen.insert(*i)));
         }
+        out
     }
-    if out.is_empty() {
-        // no shapes named: every corner as it stands
-        let corner = |b: &&String| b.starts_with("VERTEX_POINT(");
-        let at = all.values().filter(corner);
-        out.extend(
-            at.filter_map(|b| point(refs(b).next()?))
-                .map(|p| scale(p, unit)),
-        );
-    }
-    out
-}
 
-type Axes = (V3, V3, V3, V3);
-
-/// All corner points a representation leads to.
-fn corners(
-    root: u32,
-    all: &HashMap<u32, String>,
-    point: &impl Fn(u32) -> Option<V3>,
-    axes: &impl Fn(u32) -> Option<Axes>,
-) -> Vec<V3> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::from([root]);
-    let mut todo = vec![root];
-    while let Some(id) = todo.pop() {
-        let Some(body) = all.get(&id) else { continue };
-        if id != root && body.contains("REPRESENTATION(") {
-            continue;
+    /// A round edge reaches further than its ends: its extremes along x, y and z.
+    fn extremes(&self, edge: &str) -> Option<Vec<V3>> {
+        let mut r = refs(edge);
+        let (a, b, curve) = (r.next()?, r.next()?, self.text(r.next()?));
+        if !curve.starts_with("CIRCLE(") {
+            return None;
         }
-        if body.starts_with("VERTEX_POINT(") {
-            out.extend(refs(body).next().and_then(point));
-            continue;
+        let radius = numbers(curve.rsplit(',').next()?).pop()?;
+        let (c, x, y, _) = self.axes(refs(curve).next()?)?;
+        let (mut from, mut to) = (self.corner(a)?, self.corner(b)?);
+        if !edge.contains(".T.") {
+            (from, to) = (to, from);
         }
-        if body.starts_with("CARTESIAN_POINT(") || body.starts_with("DIRECTION(") {
-            continue;
-        }
-        if body.starts_with("POLY_LOOP(") {
-            out.extend(refs(body).filter_map(point));
-            continue;
-        }
-        let r: Vec<u32> = refs(body).collect();
-        // a round edge reaches further than its ends: add its extremes along x, y and z
-        if let (true, [a, b, curve, ..]) = (body.starts_with("EDGE_CURVE("), &r[..]) {
-            let shape = all.get(curve).map_or("", String::as_str);
-            let end = |v: &u32| all.get(v).and_then(|b| point(refs(b).next()?));
-            let radius = numbers(shape.rsplit(',').next().unwrap_or("")).pop();
-            let at = refs(shape).next().and_then(axes);
-            if let (true, Some(radius), Some((c, x, y, _)), Some(from), Some(to)) =
-                (shape.starts_with("CIRCLE("), radius, at, end(a), end(b))
-            {
-                let angle = |p: V3| dot(sub(p, c), y).atan2(dot(sub(p, c), x));
-                let with = body.contains(".T.");
-                let (from, to) = if with { (from, to) } else { (to, from) };
-                let turn = |w: f64| (w - angle(from)).rem_euclid(TAU);
-                let whole = a == b;
-                for k in 0..3 {
-                    let w = y[k].atan2(x[k]);
-                    for w in [w, w + PI] {
-                        if whole || turn(w) <= turn(angle(to)) {
-                            let d = add(scale(x, w.cos()), scale(y, w.sin()));
-                            out.push(add(c, scale(d, radius)));
-                        }
-                    }
+        let angle = |p: V3| dot(sub(p, c), y).atan2(dot(sub(p, c), x));
+        let turn = |w: f64| (w - angle(from)).rem_euclid(TAU);
+        let mut out = Vec::new();
+        for k in 0..3 {
+            let w = y[k].atan2(x[k]);
+            for w in [w, w + PI] {
+                if a == b || turn(w) <= turn(angle(to)) {
+                    let d = add(scale(x, w.cos()), scale(y, w.sin()));
+                    out.push(add(c, scale(d, radius)));
                 }
             }
         }
-        todo.extend(r.into_iter().filter(|i| seen.insert(*i)));
+        Some(out)
     }
-    out
 }
 
-/// Everywhere the assembly puts a representation.
-fn places(
-    root: u32,
-    same: &HashMap<u32, Vec<u32>>,
-    up: &HashMap<u32, Vec<(u32, Move)>>,
-) -> Vec<Move> {
-    let mut out = Vec::new();
-    let mut todo = vec![(root, Move::NONE, 0)];
-    while let Some((id, m, depth)) = todo.pop() {
-        if out.len() + todo.len() > 20_000 || depth > 30 {
-            break;
-        }
-        let mut group = vec![id];
-        let mut k = 0;
-        while k < group.len() && group.len() < 1000 {
-            for &n in same.get(&group[k]).into_iter().flatten() {
-                if !group.contains(&n) {
-                    group.push(n);
+/// How the representations of a file are put together.
+struct Assembly {
+    /// Representations of one thing share a number.
+    thing: HashMap<u32, u32>,
+    /// Where a thing is put: into which representation, and how it is moved there.
+    up: HashMap<u32, Vec<(u32, Move)>>,
+}
+
+impl Assembly {
+    fn new(file: &Step) -> Self {
+        let mut same: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut moved = Vec::new();
+        for id in file.numbers(|b| b.contains("REPRESENTATION_RELATIONSHIP(")) {
+            let body = file.text(id);
+            let inner = body.split("REPRESENTATION_RELATIONSHIP(").nth(1);
+            let mut r = refs(inner.unwrap_or(""));
+            let (Some(a), Some(b)) = (r.next(), r.next()) else {
+                continue;
+            };
+            let how = body.split("WITH_TRANSFORMATION(").nth(1);
+            match how.and_then(|s| file.between(refs(s).next()?)) {
+                Some(m) => moved.push((a, b, m)),
+                None => {
+                    same.entry(a).or_default().push(b);
+                    same.entry(b).or_default().push(a);
                 }
             }
-            k += 1;
         }
-        let ways: Vec<&(u32, Move)> = group.iter().filter_map(|g| up.get(g)).flatten().collect();
-        if ways.is_empty() {
-            out.push(m);
+        let mut thing: HashMap<u32, u32> = HashMap::new();
+        for &first in same.keys() {
+            let mut todo = vec![first];
+            while let Some(id) = todo.pop() {
+                if let Entry::Vacant(e) = thing.entry(id) {
+                    e.insert(first);
+                    todo.extend(&same[&id]);
+                }
+            }
         }
-        todo.extend(ways.iter().map(|(p, t)| (*p, t.after(&m), depth + 1)));
+        let mut up: HashMap<u32, Vec<(u32, Move)>> = HashMap::new();
+        for (a, b, m) in moved {
+            up.entry(*thing.get(&a).unwrap_or(&a))
+                .or_default()
+                .push((b, m));
+        }
+        Self { thing, up }
     }
-    out
+
+    /// Everywhere the assembly puts a representation.
+    fn places(&self, root: u32) -> Vec<Move> {
+        let mut out = Vec::new();
+        let mut todo = vec![(root, Move::NONE, 0)];
+        while let Some((id, m, depth)) = todo.pop() {
+            if out.len() + todo.len() > PLACES || depth > 30 {
+                break;
+            }
+            match self.up.get(self.thing.get(&id).unwrap_or(&id)) {
+                None => out.push(m),
+                Some(ways) => {
+                    let ways = ways.iter().take(PLACES);
+                    todo.extend(ways.map(|(p, t)| (*p, t.after(&m), depth + 1)));
+                }
+            }
+        }
+        out
+    }
 }
 
 /// VRML 2 with its transforms. KiCad reads 1 unit as 0.1 inch.
@@ -394,11 +445,12 @@ struct Vrml<'a> {
     words: Vec<&'a str>,
     at: usize,
     named: HashMap<&'a str, Vec<V3>>,
-    /// Points still allowed: `USE` of a `USE` could make any number.
+    /// Points that may still be copied: `USE` of a `USE` could make any number, and so could
+    /// `DEF` in a `DEF`.
     budget: usize,
 }
 
-impl<'a> Vrml<'a> {
+impl Vrml<'_> {
     fn take(&mut self, n: usize) -> Vec<f64> {
         let part = self.words.iter().skip(self.at).take(n);
         let out: Vec<f64> = part.map_while(|w| w.parse().ok()).collect();
@@ -421,7 +473,8 @@ impl<'a> Vrml<'a> {
                         is.then(|| self.words[k + 1])
                     });
                     let inner = self.block(mine, depth + 1);
-                    if let Some(name) = def {
+                    if let Some(name) = def.filter(|_| inner.len() <= self.budget) {
+                        self.budget -= inner.len();
                         self.named.insert(name, inner.clone());
                     }
                     out.extend(inner);
@@ -565,42 +618,6 @@ mod tests {
         assert!(all > 0 && same * 10 > all * 9);
     }
 
-    /// `MODELS3D` names a folder of KiCad's: prints every height, the table's beside it.
-    #[test]
-    #[ignore = "needs KiCad's 3-D models"]
-    fn heights_of_a_library() {
-        use crate::import::heights;
-        let root = std::env::var("MODELS3D").unwrap();
-        let (mut read_ok, mut bad) = (0, 0);
-        for folder in std::fs::read_dir(root).unwrap().flatten() {
-            for f in std::fs::read_dir(folder.path()).into_iter().flatten() {
-                let f = f.unwrap().path();
-                let name = f
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_string();
-                let Ok(p) = read(&f) else {
-                    bad += 1;
-                    println!("not read: {}", f.display());
-                    continue;
-                };
-                read_ok += 1;
-                let can = heights::named_can(&name);
-                let known = heights::from_name(&name, can).map(|h| (h, "name"));
-                let table = heights::from_table(&name).map(|h| (h, "table"));
-                let (h, from) = known.or(table).unwrap_or((0.0, "none"));
-                println!(
-                    "H,{},{name},{:.2},{h:.2},{from}",
-                    folder.file_name().to_string_lossy(),
-                    high(&p)
-                );
-            }
-        }
-        println!("{read_ok} read, {bad} not");
-        assert!(bad * 50 < read_ok);
-    }
-
     #[test]
     fn damaged_models_do_no_harm() {
         for cut in 0..POST.len() {
@@ -608,6 +625,10 @@ mod tests {
         }
         let _ = points("a.wrl", "Transform { ".repeat(5000).as_bytes());
         assert!(points("a.wrl", b"").is_err());
+        // a file whose shapes all lead to everything is given up at some point
+        let file = Step(entities(POST));
+        assert_eq!(file.corners(20, &mut 100).len(), 8);
+        assert!(file.corners(20, &mut 1).is_empty());
         assert!(embedded("AAAA").is_err());
     }
 }

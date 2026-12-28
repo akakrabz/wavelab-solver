@@ -2,60 +2,53 @@
 
 use super::{Surface, System, ZERO};
 use crate::emit::{self, Sheet};
-use crate::source::Known;
 use crate::{card, Stop, C64};
 use parts::{norm, V3};
 
 /// A weighted sum of solved sources, ready for any number of points.
-pub struct Blend {
-    known: Vec<(C64, Known)>,
-    sheet: Sheet,
-}
+pub struct Blend(Sheet);
 
 impl System {
     /// `None` without sources, or if one is not of this shape.
     pub fn blend(&self, mix: &[(C64, &Surface)]) -> Option<Blend> {
+        if mix.is_empty() {
+            return None;
+        }
         let mut known = Vec::with_capacity(mix.len());
         let mut corners = vec![([ZERO; 3], [ZERO; 3]); self.mesh.triangles.len()];
         for (w, on) in mix {
-            let sheet = self.sheet(on)?;
-            for (sum, one) in corners.iter_mut().zip(&sheet.corners) {
+            let (own, rest) = self.parted(on)?;
+            for (sum, one) in corners.iter_mut().zip(&rest) {
                 for i in 0..3 {
                     sum.0[i] += w * one.0[i];
                     sum.1[i] += w * one.1[i];
                 }
             }
-            known.push((*w, sheet.known));
+            known.push((*w, own));
         }
-        let first = known.first()?.1.clone();
-        Some(Blend {
-            sheet: Sheet::new(&self.shape, first, corners),
-            known,
-        })
+        Some(Blend(Sheet::new(&self.shape, known, corners)))
     }
 
     /// Total pressure in the air at `points`, 0 inside a body, on the calling thread. Many points
     /// go to the card if the matrix did.
     pub fn field_of(&self, on: &Blend, points: &[V3]) -> Vec<C64> {
-        let k = self.wavenumber();
+        let (sheet, k) = (&on.0, self.wavenumber());
         let whole = |rest: Option<C64>, x: V3| match rest {
-            Some(p) => p + on.known.iter().map(|(w, s)| w * s.value(x)).sum::<C64>(),
+            Some(p) => p + sheet.known(x),
             None => ZERO,
         };
         let count = points.len().saturating_mul(self.shape.panels.len());
         // farther away the phase loses digits in single precision
         let close = points.iter().all(|&x| k * norm(x) < 2000.0);
         if self.on_card() && count > card::WAVES_FROM && close {
-            let patches = emit::patches(&self.shape, &on.sheet);
+            let patches = emit::patches(&self.shape, sheet);
             let far = card::waves(&self.options, k, &patches, points, &Stop::default());
             if let Ok(far) = far {
-                let one = |(&x, far): (&V3, (C64, f64))| {
-                    whole(emit::complete(&self.shape, &on.sheet, k, x, far), x)
-                };
+                let one = |(&x, far)| whole(emit::complete(&self.shape, sheet, k, x, far), x);
                 return points.iter().zip(far).map(one).collect();
             }
         }
-        let one = |&x: &V3| whole(emit::at(&self.shape, &on.sheet, k, x), x);
+        let one = |&x: &V3| whole(emit::at(&self.shape, sheet, k, x), x);
         points.iter().map(one).collect()
     }
 }
@@ -84,16 +77,8 @@ mod tests {
             assert!(scene.set(name, v));
         }
         let mesh = Arc::new(parts::mesh(&scene, &Detail::even(5e-3)).unwrap());
-        let go = Stop::default();
-        let s = System::build(
-            mesh,
-            Air::default(),
-            20e3,
-            &Options::default(),
-            &|_| {},
-            &go,
-        )
-        .unwrap();
+        let (air, options, go) = (Air::default(), Options::default(), Stop::default());
+        let s = System::build(mesh, air, 20e3, &options, &|_| {}, &go).unwrap();
         let point = |x: f64| Source::Point {
             at: [x, 0.012, 0.0],
             flow: C64::new(1e-6, 0.0),

@@ -12,7 +12,7 @@
 //!   directions of `mic-array`, and the false copies it finds in a plain sum with ideal steering
 
 use mic_array::{Beam, Echoes, Free, Listed, Mode};
-use parts::{Detail, Mesh, Scene, Spot, V3};
+use parts::{norm, sub, Detail, Mesh, Scene, Spot, V3};
 use serde_json::{json, Value};
 use sound_solver::{Air, Options, Source, Stop, Surface, System, C64};
 use std::f64::consts::PI;
@@ -54,6 +54,15 @@ fn source(v: &Value) -> Result<Source, Bad> {
     })
 }
 
+fn longest_edge(mesh: &Mesh) -> f64 {
+    let edges = |t: usize| {
+        let [a, b, c] = mesh.corners(t);
+        [sub(b, a), sub(c, b), sub(a, c)]
+    };
+    let all = (0..mesh.triangles.len()).flat_map(edges);
+    all.map(norm).fold(0.0, f64::max)
+}
+
 fn flat(v: &[C64]) -> Vec<[f64; 2]> {
     v.iter().map(|c| [c.re, c.im]).collect()
 }
@@ -62,7 +71,7 @@ fn flat(v: &[C64]) -> Vec<[f64; 2]> {
 fn copies(system: &System, scene: &Scene, all: &[Surface], stop: &Stop) -> Result<Value, Bad> {
     let places: Vec<V3> = scene.ports.iter().map(|p| scene.place(p).0).collect();
     let echoes = Echoes::default();
-    let (to, _) = Beam::asks(&places, &echoes, None);
+    let (to, _) = Beam::asks(&places, &echoes);
     let unit = 4.0 * PI / (C64::new(0.0, 2.0 * PI * system.frequency * system.air.rho) * 1e-6);
     let far = system.far_many(&all.iter().collect::<Vec<_>>(), &to);
     let response: Vec<C64> = (0..to.len())
@@ -137,7 +146,7 @@ fn main() -> Result<(), Bad> {
     let mut out = json!({
         "triangles": mesh.triangles.len(),
         "nodes": mesh.nodes.len(),
-        "longest": mesh.longest(),
+        "longest": longest_edge(&mesh),
         "seconds": [meshed, built - meshed, solved - built],
         "far": system.far_many(&every, &far).iter().map(|f| flat(f)).collect::<Vec<_>>(),
         "field": first.iter().map(|s| flat(&system.field(s, &field))).collect::<Vec<_>>(),

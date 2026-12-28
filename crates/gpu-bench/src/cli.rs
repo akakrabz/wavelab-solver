@@ -1,6 +1,6 @@
 //! The benchmark as a program: options, printing, exit code.
 
-use crate::{Control, Event, Options, Size};
+use crate::{Options, Size};
 use std::process::ExitCode;
 
 const HELP: &str = "\
@@ -9,15 +9,13 @@ gpu-bench: is the graphics card worth using for field solving?
   --quick        two small sizes, a few seconds
   --full         five sizes, up to about a million unknowns
   --libs DIR     folder with cuBLAS and cuDSS
-  --json FILE    also write the results as JSON
-  --reserve GB   card memory to leave for the desktop (default 1)
   --cpu-only     leave the card alone
   --gpu-only     skip the CPU comparison";
 
 /// Run as the options say. The app calls this in a process of its own.
 pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
-    let (options, json, live) = match parse(args) {
-        Ok(Some(o)) => o,
+    let options = match parse(args) {
+        Ok(Some(options)) => options,
         Ok(None) => {
             println!("{HELP}");
             return ExitCode::SUCCESS;
@@ -27,57 +25,62 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let report = crate::run(&options, &Control::default(), &mut |event| match event {
-        // a step replaces the one before it
-        Event::Step { .. } if live => eprint!("{event}\r"),
-        _ => eprintln!("{event}"),
-    });
+    let report = crate::run(&options);
     println!("\n{report}");
-    if let Some(path) = json {
-        let text = serde_json::to_string_pretty(&report)
-            .expect("the report has only plain numbers and text");
-        if let Err(e) = std::fs::write(&path, text + "\n") {
-            eprintln!("could not write {path}: {e}");
-            return ExitCode::FAILURE;
-        }
-    }
     // a card was asked for, but it gave no good answer
-    let worked = !options.gpu
-        || report
-            .timings
-            .iter()
-            .any(|t| t.card_gb.is_some() && t.good());
-    if worked {
-        ExitCode::SUCCESS
-    } else {
+    let on_card = |t: &crate::Timing| t.card_gb.is_some() && t.good();
+    if options.gpu && !report.timings.iter().any(on_card) {
         ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
 }
 
-type Parsed = (Options, Option<String>, bool);
-
-fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Parsed>, String> {
-    let (mut o, mut json, mut live) = (Options::default(), None, false);
+/// None if they ask for help.
+fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, String> {
+    let mut o = Options::default();
     while let Some(a) = args.next() {
         let mut value = || args.next().ok_or(format!("{a} needs a value"));
         match a.as_str() {
             "--quick" => o.size = Size::Quick,
             "--full" => o.size = Size::Full,
             "--libs" => o.libs = Some(value()?.into()),
-            "--json" => json = Some(value()?),
-            "--reserve" => {
-                let gb: f64 = value()?
-                    .parse()
-                    .map_err(|_| "--reserve needs a number of GB")?;
-                o.reserve = (gb.clamp(0.0, 1000.0) * 1e9) as usize;
-            }
             // for the app's console
-            "--live" => live = true,
+            "--live" => o.live = true,
             "--cpu-only" => o.gpu = false,
             "--gpu-only" => o.cpu = false,
             "-h" | "--help" => return Ok(None),
             _ => return Err(format!("unknown option {a}")),
         }
     }
-    Ok(Some((o, json, live)))
+    if !o.cpu && !o.gpu {
+        return Err("--cpu-only and --gpu-only together leave nothing to time".into());
+    }
+    Ok(Some(o))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn options_are_understood_or_explained() {
+        let read = |line: &str| parse(line.split_whitespace().map(String::from));
+        let o = read("--full --libs /l --live --cpu-only");
+        let o = o.unwrap().unwrap();
+        assert_eq!(
+            (o.size, o.cpu, o.gpu, o.live),
+            (Size::Full, true, false, true)
+        );
+        assert_eq!(o.libs, Some("/l".into()));
+        assert!(read("--quick --help").unwrap().is_none());
+        for (line, why) in [
+            ("--libs", "needs a value"),
+            ("--slow", "unknown option --slow"),
+            ("--cpu-only --gpu-only", "nothing to time"),
+        ] {
+            let said = read(line).err().unwrap();
+            assert!(said.contains(why), "{line}: {said}");
+        }
+    }
 }

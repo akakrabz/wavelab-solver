@@ -5,7 +5,7 @@
 //! right are either up to date (processor) or still untouched (card), so that the processor can go on
 //! where a card gives up.
 
-use crate::card::{Card, Times};
+use crate::card::Card;
 use crate::system::{Method, Options};
 use crate::{Progress, Step, Stop};
 use faer::linalg::matmul::matmul;
@@ -17,8 +17,8 @@ use faer::{Accum, MatMut, MatRef, Par};
 use num_complex::Complex32;
 use rayon::prelude::*;
 use rayon::{ThreadPool, ThreadPoolBuilder};
-use std::sync::{Mutex, OnceLock, TryLockError};
-use std::time::{Duration, Instant};
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 const ONE: Complex32 = Complex32::new(1.0, 0.0);
 /// Columns per block on the processor.
@@ -29,18 +29,18 @@ const OPENING: f64 = 0.6;
 const LEAF: usize = 16;
 
 /// A full matrix, column after column.
-pub struct Dense {
+pub(crate) struct Dense {
     pub n: usize,
     pub a: Vec<Complex32>,
 }
 
 /// L (unit diagonal, not stored) and U in place of the matrix, and the row swaps.
-pub struct Factor {
+pub(crate) struct Factor {
     n: usize,
     lu: Vec<Complex32>,
     /// Row `i` was exchanged with row `swaps[i]`, in this order.
     swaps: Vec<u32>,
-    times: Option<Times>,
+    on_card: bool,
     note: Option<String>,
 }
 
@@ -60,55 +60,36 @@ impl Dense {
         progress: &(dyn Fn(Progress) + Sync),
         stop: &Stop,
     ) -> Result<Factor, String> {
-        self.factor_tuned(&Tuning::default(), options, progress, stop)
-    }
-
-    /// [`Dense::factor`] with settings for measurements.
-    #[doc(hidden)]
-    pub fn factor_tuned(
-        self,
-        tuning: &Tuning,
-        options: &Options,
-        progress: &(dyn Fn(Progress) + Sync),
-        stop: &Stop,
-    ) -> Result<Factor, String> {
         static BUSY: Mutex<()> = Mutex::new(());
-        let _one = loop {
-            stop.check()?;
-            match BUSY.try_lock() {
-                Ok(one) => break one,
-                Err(TryLockError::Poisoned(p)) => break p.into_inner(),
-                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(20)),
-            }
-        };
-        match tuning.threads {
-            None => pool().install(|| self.run(tuning, options, progress, stop)),
-            Some(count) => threads(count).install(|| self.run(tuning, options, progress, stop)),
-        }
+        let _one = stop.turn(&BUSY)?;
+        pool().install(|| self.run(options, progress, stop))
     }
 
     fn run(
         self,
-        tuning: &Tuning,
         options: &Options,
         progress: &(dyn Fn(Progress) + Sync),
         stop: &Stop,
     ) -> Result<Factor, String> {
-        stop.check()?;
         let mut work = Work::new(self)?;
         let watch = Watch::new(work.n, progress, stop);
-        let (mut note, mut times) = (None, None);
+        let (mut note, mut on_card) = (None, false);
         let on_processor = Work::predict(work.n);
         match options.method {
-            Method::Card => times = Some(Card::open(options)?.factor(&mut work, tuning, &watch)?),
+            Method::Card => {
+                Card::open(options)?.factor(&mut work, &watch)?;
+                on_card = true;
+            }
             Method::Auto if on_processor > OPENING => {
                 let tried = Card::open(options).and_then(|card| {
                     let worth = card.predict(work.n) < on_processor;
-                    let run = worth.then(|| card.factor(&mut work, tuning, &watch));
-                    run.transpose()
+                    if worth {
+                        card.factor(&mut work, &watch)?;
+                    }
+                    Ok(worth)
                 });
                 match tried {
-                    Ok(done) => times = done,
+                    Ok(done) => on_card = done,
                     Err(why) if stop.stopped() || work.singular.is_some() => return Err(why),
                     Err(why) if work.done() == 0 => {
                         note = Some(format!("Factorised on the processor: {why}"));
@@ -123,8 +104,8 @@ impl Dense {
             }
             Method::Auto | Method::Processor => (),
         }
-        if times.is_none() {
-            work.finish(tuning.block.unwrap_or(BLOCK), &watch)?;
+        if !on_card {
+            work.finish(&watch)?;
         }
         work.settle();
         watch.end();
@@ -132,7 +113,7 @@ impl Dense {
             n: work.n,
             lu: work.a,
             swaps: work.swaps,
-            times,
+            on_card,
             note,
         })
     }
@@ -140,26 +121,13 @@ impl Dense {
 
 /// Seconds to factorise `n` unknowns: on the processor, and on the card once it is open.
 pub fn predict(n: usize, options: &Options) -> (f64, Result<f64, String>) {
-    pool().install(|| {
-        let card = Card::open(options).map(|card| card.predict(n));
-        (Work::predict(n), card)
-    })
-}
-
-/// For measurements: columns per block, card memory in bytes at most, processor threads.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Tuning {
-    pub block: Option<usize>,
-    pub memory: Option<usize>,
-    pub threads: Option<usize>,
+    // not on a thread of the pool: that may be in the middle of a factorisation on the card, which would
+    // lose its hold of the card when this one closes
+    let card = Card::open(options).map(|card| card.predict(n));
+    (pool().install(|| Work::predict(n)), card)
 }
 
 impl Factor {
-    pub fn unknowns(&self) -> usize {
-        self.n
-    }
-
     /// Replace each of the `columns` right-hand sides in `b`, one after the other, by its solution.
     pub fn solve(&self, b: &mut [Complex32], columns: usize) {
         let n = self.n;
@@ -178,12 +146,7 @@ impl Factor {
 
     /// The graphics card did the work.
     pub fn on_card(&self) -> bool {
-        self.times.is_some()
-    }
-
-    #[doc(hidden)]
-    pub fn times(&self) -> Option<Times> {
-        self.times
+        self.on_card
     }
 
     /// Why the card was not used although it looked worth it, in one line.
@@ -263,7 +226,7 @@ impl Work {
     }
 
     /// The rest on the processor, right-looking. The columns not finished yet are untouched.
-    fn finish(&mut self, wide: usize, watch: &Watch) -> Result<(), String> {
+    fn finish(&mut self, watch: &Watch) -> Result<(), String> {
         self.settle();
         if self.done() > 0 {
             self.update(0, watch)?;
@@ -271,7 +234,7 @@ impl Work {
         while self.done() < self.n {
             watch.stop.check()?;
             let from = self.done();
-            self.block((self.n - from).min(wide))?;
+            self.block((self.n - from).min(BLOCK))?;
             watch.add(4.0 * (self.n - from) as f64 * ((self.done() - from) as f64).powi(2));
             self.update(from, watch)?;
         }
@@ -398,15 +361,12 @@ impl<'a> Watch<'a> {
 /// (i7-11700K, 10 000 unknowns: 6.5 s with 16 threads, 4.2 s with 8).
 pub(crate) fn pool() -> &'static ThreadPool {
     static POOL: OnceLock<ThreadPool> = OnceLock::new();
-    POOL.get_or_init(|| threads(cores()))
-}
-
-fn threads(count: usize) -> ThreadPool {
-    let name = |i| format!("matrix-{i}");
-    let pool = ThreadPoolBuilder::new()
-        .num_threads(count)
-        .thread_name(name);
-    pool.build().expect("the system gives no more threads")
+    POOL.get_or_init(|| {
+        let pool = ThreadPoolBuilder::new()
+            .num_threads(cores())
+            .thread_name(|i| format!("matrix-{i}"));
+        pool.build().expect("the system gives no more threads")
+    })
 }
 
 /// Processor cores that this program may use.
@@ -871,8 +831,6 @@ mod tests {
         let mut work = Work::new(Dense { n, a: a.clone() }).unwrap();
         // what a card does: finished columns come back, the others stay untouched
         for (from, to) in [(0, 200), (200, 333)] {
-            let mut copy = Work::new(Dense { n, a: a.clone() }).unwrap();
-            copy.finish(BLOCK, &watch).unwrap();
             assert_eq!(work.done(), from);
             if from > 0 {
                 let mut part = Work {
@@ -887,13 +845,13 @@ mod tests {
             }
             work.block(to - from).unwrap();
         }
-        work.finish(BLOCK, &watch).unwrap();
+        work.finish(&watch).unwrap();
         work.settle();
         let f = Factor {
             n,
             lu: work.a,
             swaps: work.swaps,
-            times: None,
+            on_card: false,
             note: None,
         };
         let b: Vec<_> = (0..n).map(|_| dice.complex()).collect();

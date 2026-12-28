@@ -1,6 +1,7 @@
 # J-pole: a higher tap, more ohms
-# See: Along the section the resistance grows like sin² of the height, from almost 0 at the short to 3.4 kΩ at the top. So 50 Ω sits at 3.8 cm and 200 Ω at 7.2 cm, where a 4:1 balun feeds it.
-# Try: `set j_pole.feeder_z0 300` and then `set j_pole.tap_wl 0.044` moves the tap to 9 cm, where ribbon cable fits without a balun.
+# See: The plot at the top right shows the impedance at the tap against its height over the short. The resistance (green) crosses 50 Ω at 3.0 cm and reaches 200 Ω at 7.2 cm, the yellow line. There the reactance (pink) is almost zero and the SWR is 1.00.
+# Why: A J-pole is a half-wave wire fed at its end through a section: two wires λ/4 long, shorted at the bottom. There the voltage rises like a sine, from almost 0 at the short to 82 V at the top for 1 W. The power is the same wherever the feeder is connected, so R = V² / (2P) rises like the sine squared. The tap picks the resistance that the feeder needs. 200 Ω suits a 4:1 balun, a transformer from a balanced antenna to 50 Ω coax.
+# Try: `set j_pole.feeder_z0 300` and then `set j_pole.tap_wl 0.044` moves the tap to 9 cm, where 300 Ω ribbon cable fits without a balun: SWR 1.07.
 new
 theme dark
 tab antenna

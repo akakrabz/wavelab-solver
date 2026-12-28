@@ -4,51 +4,15 @@
 //! Each zone is sorted by itself.
 
 use egui::epaint::{Vertex, WHITE_UV};
-use egui::{pos2, vec2, Color32, Mesh, Painter, Pos2, Shape};
+use egui::{pos2, vec2, Color32, Mesh, Painter, Shape};
 use lab_ui::render::Fog;
-use lab_ui::scene3d::{Camera, Scene, V3};
+use lab_ui::scene3d::{Camera, Lens, Scene, V3};
 
 /// Vertex with its colour.
-pub type Vert = (V3, Color32);
+pub(super) type Vert = (V3, Color32);
 
 /// Most vertices of a split polygon.
 const MAX: usize = 8;
-
-/// Camera with its axes worked out.
-#[derive(Clone, Copy)]
-struct Lens {
-    cam: Camera,
-    eye: V3,
-    right: V3,
-    up: V3,
-    ahead: V3,
-    near: f32,
-    fog: Fog,
-}
-
-impl Lens {
-    fn new(cam: Camera, fog: Fog) -> Self {
-        Self {
-            fog,
-            cam,
-            eye: cam.eye(),
-            right: cam.right(),
-            up: cam.up(),
-            ahead: cam.forward(),
-            near: cam.near().unwrap_or(f32::NEG_INFINITY),
-        }
-    }
-
-    #[inline]
-    fn view(&self, p: V3) -> V3 {
-        let d = p - self.eye;
-        V3 {
-            x: d.dot(self.right),
-            y: d.dot(self.up),
-            z: d.dot(self.ahead),
-        }
-    }
-}
 
 #[derive(Clone, Copy)]
 struct Item {
@@ -58,8 +22,9 @@ struct Item {
 }
 
 /// Depth-sorted triangles sharing vertices.
-pub struct Pile {
+pub(super) struct Pile {
     lens: Lens,
+    fog: Fog,
     verts: Vec<Vertex>,
     idx: Vec<u32>,
     items: Vec<Item>,
@@ -71,6 +36,7 @@ impl Pile {
     fn new(lens: Lens) -> Self {
         Self {
             lens,
+            fog: Fog::default(),
             verts: Vec::new(),
             idx: Vec::new(),
             items: Vec::new(),
@@ -78,8 +44,8 @@ impl Pile {
         }
     }
 
-    fn clear(&mut self, lens: Lens) {
-        self.lens = lens;
+    fn clear(&mut self, lens: Lens, fog: Fog) {
+        (self.lens, self.fog) = (lens, fog);
         self.verts.clear();
         self.idx.clear();
         self.items.clear();
@@ -90,9 +56,9 @@ impl Pile {
     fn vertex(&mut self, v: Vert) -> (u32, f32) {
         let p = self.lens.view(v.0);
         self.verts.push(Vertex {
-            pos: self.lens.cam.view_to_screen(p),
+            pos: self.lens.screen(p),
             uv: WHITE_UV,
-            color: self.lens.fog.over(v.1, p.z),
+            color: self.fog.over(v.1, p.z),
         });
         (self.verts.len() as u32 - 1, p.z)
     }
@@ -141,8 +107,7 @@ impl Pile {
         } else if vb.z < near {
             vb = va.lerp(vb, (va.z - near) / (va.z - vb.z));
         }
-        let cam = &self.lens.cam;
-        let (pa, pb): (Pos2, Pos2) = (cam.view_to_screen(va), cam.view_to_screen(vb));
+        let (pa, pb) = (self.lens.screen(va), self.lens.screen(vb));
         let d = pb - pa;
         let len = d.length();
         if !len.is_finite() || len < 1e-3 {
@@ -150,7 +115,7 @@ impl Pile {
         }
         let n = vec2(-d.y, d.x) / len;
         // thin lines fade instead
-        let color = self.lens.fog.over(color, 0.5 * (va.z + vb.z));
+        let color = self.fog.over(color, 0.5 * (va.z + vb.z));
         let color = color.gamma_multiply(width.clamp(0.0, 1.0));
         let half = 0.5 * width.max(1.0) - 0.5;
         let k = self.verts.len() as u32;
@@ -194,8 +159,11 @@ impl Pile {
     }
 }
 
-pub struct Stage {
+/// What a frame draws, sorted into the zones.
+pub(super) struct Stage {
+    cam: Camera,
     lens: Lens,
+    fog: Fog,
     /// Where the three planes cross, world.
     cut: V3,
     /// Bits: x, y, z above the cut.
@@ -210,21 +178,21 @@ pub struct Stage {
     pub labels: Scene,
 }
 
-fn get(p: V3, a: usize) -> f32 {
+/// Coordinate `a` of a point.
+pub(super) fn get(p: V3, a: usize) -> f32 {
     [p.x, p.y, p.z][a]
 }
 
-/// Plane `normal` as quadrants of meshes.
-pub struct Sheet {
-    /// Four parts: bit 0 first axis high.
-    pub parts: [Option<Mesh>; 4],
-}
+/// A plane in four parts, split where the others cross it: bit 0 first axis high.
+pub(super) type Sheet = [Option<Mesh>; 4];
 
 impl Stage {
     pub fn new(cam: Camera) -> Self {
-        let lens = Lens::new(cam, Fog::default());
+        let lens = cam.lens();
         Self {
+            cam,
             lens,
+            fog: Fog::default(),
             cut: V3::ZERO,
             zones: std::array::from_fn(|_| Pile::new(lens)),
             floor: Pile::new(lens),
@@ -236,21 +204,20 @@ impl Stage {
     }
 
     pub fn clear(&mut self, cam: Camera, cut: V3, fog: Fog) {
-        self.lens = Lens::new(cam, fog);
-        self.cut = cut;
+        (self.cam, self.lens, self.fog, self.cut) = (cam, cam.lens(), fog, cut);
         for s in self
             .zones
             .iter_mut()
             .chain([&mut self.floor, &mut self.under])
             .chain([&mut self.back, &mut self.front])
         {
-            s.clear(self.lens);
+            s.clear(self.lens, fog);
         }
         self.labels.clear(cam);
     }
 
     pub fn camera(&self) -> &Camera {
-        &self.lens.cam
+        &self.cam
     }
 
     /// Smooth mesh: vertices drawn once.
@@ -352,7 +319,7 @@ impl Stage {
                 }
                 if (da >= 0.0) != (db >= 0.0) && m < MAX {
                     let t = da / (da - db);
-                    out[m] = (a.0.lerp(b.0, t), blend(a.1, b.1, t));
+                    out[m] = (a.0.lerp(b.0, t), a.1.lerp_to_gamma(b.1, t));
                     m += 1;
                 }
             }
@@ -360,12 +327,6 @@ impl Stage {
                 self.split(&out, m, axis + 1, zone | (usize::from(high) << axis));
             }
         }
-    }
-
-    /// Pieces waiting in the zones.
-    #[cfg(test)]
-    fn items(&self) -> usize {
-        self.zones.iter().map(|z| z.items.len()).sum()
     }
 
     /// Paint all; sheets in normal order.
@@ -379,7 +340,7 @@ impl Stage {
         self.back.paint(painter);
         let near = [0, 1, 2].map(|a| usize::from(get(eye, a) >= get(self.cut, a)));
         let put = |s: &mut Sheet, i: usize| {
-            if let Some(m) = s.parts[i].take() {
+            if let Some(m) = s[i].take() {
                 painter.add(Shape::mesh(m));
             }
         };
@@ -427,10 +388,10 @@ impl Stage {
                 let v = self.lens.view(p);
                 ok.push(v.z >= self.lens.near);
                 m.vertices.push(egui::epaint::Vertex {
-                    pos: self.lens.cam.view_to_screen(v),
+                    pos: self.lens.screen(v),
                     uv: pos2(uv[0], uv[1]),
                     // textures fade, what is behind shows
-                    color: Color32::WHITE.gamma_multiply(1.0 - self.lens.fog.at(v.z)),
+                    color: Color32::WHITE.gamma_multiply(1.0 - self.fog.at(v.z)),
                 });
             }
         }
@@ -451,21 +412,15 @@ impl Stage {
     }
 }
 
-/// Between two premultiplied colours.
-pub fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
-    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgba_premultiplied(
-        f(a.r(), b.r()),
-        f(a.g(), b.g()),
-        f(a.b(), b.b()),
-        f(a.a(), b.a()),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use lab_ui::scene3d::v3;
+
+    /// Pieces waiting in the zones.
+    fn items(s: &Stage) -> usize {
+        s.zones.iter().map(|z| z.items.len()).sum()
+    }
 
     #[test]
     fn pieces_land_in_their_zones() {
@@ -487,23 +442,15 @@ mod tests {
         for (z, zone) in s.zones[..4].iter().enumerate() {
             assert_eq!(zone.items.len(), 2, "two triangles in zone {z}");
         }
-        assert_eq!(s.items(), 8);
+        assert_eq!(items(&s), 8);
         // the same square as a shared mesh
         let v = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
         let v = v.map(|(x, y)| (v3(x, y, 0.0), c));
         s.clear(cam, v3(0.0, 0.0, 1.0), Fog::default());
         s.mesh(&v, &[[0, 1, 2, 3]]);
-        assert_eq!(s.items(), 8);
+        assert_eq!(items(&s), 8);
         s.clear(cam, v3(5.0, 5.0, 5.0), Fog::default());
         s.mesh(&v, &[[0, 1, 2, 3]]);
-        assert_eq!((s.items(), s.zones[0].verts.len()), (1, 4));
-    }
-
-    #[test]
-    fn lens_agrees_with_the_camera() {
-        let cam = Camera::new(v3(1.0, 2.0, 3.0), 0.3, 0.4, 20.0);
-        let lens = Lens::new(cam, Fog::default());
-        let p = v3(-2.0, 0.5, 1.5);
-        assert!((lens.view(p) - cam.to_view(p)).len() < 1e-4);
+        assert_eq!((items(&s), s.zones[0].verts.len()), (1, 4));
     }
 }

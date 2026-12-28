@@ -1,26 +1,19 @@
 //! Ready-made scenes for the Field 3-D tab.
 
-use lab_ui::scene3d::CameraPreset;
-use lab_ui::Clock;
+use lab_ui::{Clock, Preset};
 use rf_core::{Antenna, ArrayAxis, Element, LinearArray, Taper};
 
+use crate::layers::glyphs::{Glyphs, Lattice};
 use crate::layers::slices::{Normal, Slices};
 use crate::model::Pose;
 use crate::state::{default_camera, FieldState};
-
-/// A scene to load in one click.
-pub struct Preset {
-    pub title: &'static str,
-    pub about: &'static str,
-    pub apply: fn(&mut FieldState),
-}
 
 fn half_wave() -> Antenna {
     Antenna::single(Element::Dipole { len_wl: 0.5 })
 }
 
 /// Half-wave dipoles in a row along x′.
-fn row(n: usize, spacing_wl: f64, phase_deg: f64) -> Antenna {
+pub(crate) fn row(n: usize, spacing_wl: f64, phase_deg: f64) -> Antenna {
     Antenna {
         element: Element::Dipole { len_wl: 0.5 },
         array: LinearArray {
@@ -33,22 +26,21 @@ fn row(n: usize, spacing_wl: f64, phase_deg: f64) -> Antenna {
     }
 }
 
-/// Slice plane through the emitter.
+/// Slice plane through the emitter, and the arrows on it.
 fn slice(st: &mut FieldState, normal: Normal) {
     if let Some(s) = st.layers.find_mut::<Slices>() {
-        s.set_enabled_plane(normal);
+        s.normal = normal;
     }
-    // arrows sit on the slice
-    if let Some(g) = st.layers.find_mut::<crate::layers::glyphs::Glyphs>() {
-        g.set_plane(normal, 0.0);
+    if let Some(g) = st.layers.find_mut::<Glyphs>() {
+        g.lattice = Lattice::Plane(normal);
     }
 }
 
-/// Pose, box and view; an emitter of its own, or that of the Antennas tab.
+/// Pose and box; an emitter of its own, or that of the Antennas tab.
 ///
 /// All the rest as new, so that an example always looks the same. Only the
 /// speed of the clock and whether it runs are left as they are.
-fn scene(st: &mut FieldState, ant: Option<Antenna>, pose: Pose, half: f64, view: CameraPreset) {
+fn scene(st: &mut FieldState, ant: Option<Antenna>, pose: Pose, half: f64) {
     let mut new = FieldState {
         linked: ant.is_none(),
         pose,
@@ -63,9 +55,6 @@ fn scene(st: &mut FieldState, ant: Option<Antenna>, pose: Pose, half: f64, view:
         Some(a) => new.antenna = a,
         None => new.set_linked(true),
     }
-    new.camera.look(view);
-    new.camera.set_home();
-    slice(&mut new, Normal::Y);
     *st = new;
 }
 
@@ -77,16 +66,16 @@ fn only(st: &mut FieldState, names: &[&str]) {
     }
 }
 
-pub const PRESETS: &[Preset] = &[
+pub const PRESETS: &[Preset<FieldState>] = &[
     Preset {
         title: "Antennas-tab emitter, centred",
         about: "Whatever the Antennas tab is set to, at the centre of a ±4 λ box.",
-        apply: |s| scene(s, None, Pose::default(), 4.0, CameraPreset::Iso),
+        apply: |s| scene(s, None, Pose::default(), 4.0),
     },
     Preset {
         title: "Half-wave dipole, centred",
         about: "Vertical λ/2 dipole: Ez in the x–z plane shows the doughnut forming within a wavelength.",
-        apply: |s| scene(s, Some(half_wave()), Pose::default(), 4.0, CameraPreset::Iso),
+        apply: |s| scene(s, Some(half_wave()), Pose::default(), 4.0),
     },
     Preset {
         title: "Dipole tilted 45°",
@@ -96,14 +85,14 @@ pub const PRESETS: &[Preset] = &[
                 tilt_deg: 45.0,
                 ..Default::default()
             };
-            scene(s, Some(half_wave()), pose, 4.0, CameraPreset::Iso);
+            scene(s, Some(half_wave()), pose, 4.0);
         },
     },
     Preset {
         title: "8 dipoles, steered 30°",
         about: "Antennas-tab example: d = λ/2, α = −90°; the beam leaves 30° off broadside.",
         apply: |s| {
-            scene(s, Some(row(8, 0.5, -90.0)), Pose::default(), 5.0, CameraPreset::Iso);
+            scene(s, Some(row(8, 0.5, -90.0)), Pose::default(), 5.0);
             slice(s, Normal::Z);
         },
     },
@@ -111,7 +100,7 @@ pub const PRESETS: &[Preset] = &[
         title: "Two-element cardioid",
         about: "Two half-wave dipoles λ/4 apart, fed 90° apart: waves add toward +x, cancel toward −x.",
         apply: |s| {
-            scene(s, Some(row(2, 0.25, -90.0)), Pose::default(), 3.0, CameraPreset::Iso);
+            scene(s, Some(row(2, 0.25, -90.0)), Pose::default(), 3.0);
             slice(s, Normal::Z);
         },
     },
@@ -123,14 +112,14 @@ pub const PRESETS: &[Preset] = &[
                 position: [-2.5, -2.5, -2.0],
                 ..Default::default()
             };
-            scene(s, None, pose, 4.0, CameraPreset::Iso);
+            scene(s, None, pose, 4.0);
         },
     },
     Preset {
         title: "Steered beam: power flow",
         about: "8 dipoles steered 30°: energy packets ride the Poynting streamlines into the two beams.",
         apply: |s| {
-            scene(s, Some(row(8, 0.5, -90.0)), Pose::default(), 5.0, CameraPreset::Iso);
+            scene(s, Some(row(8, 0.5, -90.0)), Pose::default(), 5.0);
             slice(s, Normal::Z);
             only(s, &["Field slice", "Power flow"]);
         },
@@ -139,7 +128,7 @@ pub const PRESETS: &[Preset] = &[
         title: "Dipole: E arrows on the slice",
         about: "E loops around the wire in the near field and lies along θ̂ farther out.",
         apply: |s| {
-            scene(s, Some(half_wave()), Pose::default(), 3.0, CameraPreset::Iso);
+            scene(s, Some(half_wave()), Pose::default(), 3.0);
             only(s, &["Field slice", "Vector glyphs"]);
         },
     },
@@ -147,7 +136,7 @@ pub const PRESETS: &[Preset] = &[
         title: "Cardioid: wavefront shells",
         about: "Shells are bright toward +x and vanish toward the null at −x.",
         apply: |s| {
-            scene(s, Some(row(2, 0.25, -90.0)), Pose::default(), 4.0, CameraPreset::Iso);
+            scene(s, Some(row(2, 0.25, -90.0)), Pose::default(), 4.0);
             only(s, &["Wavefront shells", "Power flow"]);
         },
     },
@@ -155,7 +144,7 @@ pub const PRESETS: &[Preset] = &[
         title: "Probe the near field",
         about: "Move the probe to the dipole: |E|/|H| falls far below 377 Ω, but broadside E and H stay in phase.",
         apply: |s| {
-            scene(s, Some(half_wave()), Pose::default(), 3.0, CameraPreset::Iso);
+            scene(s, Some(half_wave()), Pose::default(), 3.0);
             only(s, &["Field slice", "Probe"]);
         },
     },
@@ -164,6 +153,8 @@ pub const PRESETS: &[Preset] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::HALF_RANGE;
+    use lab_ui::Palette;
 
     /// Broadside of a half-wave dipole |E|/|H| = η₀·ρ/√(ρ² + λ²/16) and E, H are in phase:
     /// the waves of the two ends arrive together, and the middle of the wire sends none.
@@ -173,7 +164,7 @@ mod tests {
         assert!(p.title.contains("near field") && p.about.contains("stay in phase"));
         let mut st = FieldState::default();
         (p.apply)(&mut st);
-        let (src, _) = st.source();
+        let src = st.ctx(Palette::new(true), false).source;
         for r in [0.03f64, 0.1, 0.5, 2.0] {
             let [e, h] = src.eh([r, 0.0, 0.0]).unwrap();
             let (e, h) = (e[2], h[1]);
@@ -186,15 +177,12 @@ mod tests {
     }
 
     #[test]
-    fn presets_load_and_solve() {
-        for (i, p) in PRESETS.iter().enumerate() {
+    fn presets_fit_their_box() {
+        for p in PRESETS {
             let mut st = FieldState::default();
             (p.apply)(&mut st);
-            let (src, _) = st.source();
-            assert!(!src.elements().is_empty(), "{}", p.title);
-            assert!(st.half >= 1.0 && !p.about.is_empty());
             let inside = st.pose.position.iter().all(|c| c.abs() <= st.half);
-            assert!(inside, "preset {i}");
+            assert!(inside && HALF_RANGE.contains(&st.half), "{}", p.title);
         }
         let mut st = FieldState::default();
         (PRESETS[3].apply)(&mut st);

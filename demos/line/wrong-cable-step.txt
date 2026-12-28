@@ -1,5 +1,6 @@
 # 75 Ω cable between 50 Ω boxes
-# See: Both boxes are right, the cable is not: the step starts at 0.6 V, the load first gets 0.48 V, and after three trips everything is within 1 % of the 0.5 V that DC asks for. Both ends reflect only −0.2, so the second echo has 0.2² = 4 %.
+# See: A 1 V step between two 50 Ω boxes with 75 Ω cable. It starts with 0.6 V, the load end (dashed) first gets 0.48 V, and after three trips the whole line is within 1 % of the final 0.5 V.
+# Why: The first wave is what source and cable make of 1 V: 75 / (50 + 75) = 0.6 V. Both ends reflect Γ = (50 − 75) / (50 + 75) = −0.2 of what arrives, so the load gets 0.6 V · 0.8 = 0.48 V, and the wave that comes back from the source is 0.2² = 4 % of the first. Two small reflections multiply, so the error is soon gone. A slow signal does not notice the wrong cable; a fast one does.
 # Try: `set z0 93` takes 93 Ω cable, and the load starts at 0.455 V with a second echo of 9 %.
 new
 theme dark

@@ -1,5 +1,6 @@
 //! What the command line asks for.
 
+use std::fmt::Display;
 use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -16,7 +17,7 @@ use crate::commands::TABLE;
 use crate::desk::{self, Desk};
 use crate::libraries::{self, Missing, Screen};
 use crate::window::Window;
-use crate::{demos, install, shot, GREETING};
+use crate::{demos, install, project, shot, GREETING};
 
 const HELP: &str = "\
 Wavelab Solver: fields, waves, lines and antennas.
@@ -36,7 +37,7 @@ Wavelab Solver: fields, waves, lines and antennas.
   --shot FILE.png   save a picture of a tab and leave (--size 1360x880, --scale 2)
   --version, --help
 
-In the console, `help` lists the commands.";
+In the console, `help` lists the commands and `lesson` the lessons of the guide.";
 
 /// Options that take a value and set how the lab starts.
 const LAB: [&str; 21] = [
@@ -89,6 +90,26 @@ fn parse(args: &[String]) -> Result<Request, String> {
     Ok(out)
 }
 
+/// Say why on standard error, and end with this code.
+fn fail(code: u8, why: impl Display) -> ExitCode {
+    eprintln!("{why}");
+    ExitCode::from(code)
+}
+
+/// Is there such a demo, and does it fit the other options?
+fn check_demo(request: &Request, start: &StartOptions) -> Result<(), String> {
+    let Some(name) = &request.demo else {
+        return Ok(());
+    };
+    demos::find(name).map_err(|e| e.replace("`demo` lists", "`demo` in the console lists"))?;
+    match start.shot {
+        Some(_) => Err("--shot takes no --demo. Run a file with the commands \
+             `demo NAME` and `picture FILE` instead: --run FILE"
+            .to_owned()),
+        None => Ok(()),
+    }
+}
+
 pub fn main() -> ExitCode {
     let args: Vec<String> = std::env::args_os()
         .skip(1)
@@ -105,8 +126,8 @@ pub fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         "--install" | "--uninstall" if args.len() > 1 => {
-            eprintln!("wavelab-solver: {first} takes nothing else. Try --help");
-            return ExitCode::from(2);
+            let why = format_args!("wavelab-solver: {first} takes nothing else. Try --help");
+            return fail(2, why);
         }
         "--install" => return install::install_here(),
         "--uninstall" => return install::uninstall_here(),
@@ -118,42 +139,23 @@ pub fn main() -> ExitCode {
     }
     let request = match parse(&args) {
         Ok(r) => r,
-        Err(e) => {
-            eprintln!("wavelab-solver: {e}. Try --help");
-            return ExitCode::from(2);
-        }
+        Err(e) => return fail(2, format_args!("wavelab-solver: {e}. Try --help")),
     };
-    let pairs = request.lab.iter().map(|(k, v)| (k.as_str(), v.as_str()));
-    let start = StartOptions::from_pairs(pairs);
-    let pairs = request.lab.iter().map(|(k, v)| (k.as_str(), v.as_str()));
-    if let Err(e) = StartOptions::refuse(pairs).and_then(|()| start.check()) {
-        eprintln!("wavelab-solver: {e}");
-        return ExitCode::from(2);
+    let pairs = || request.lab.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+    let start = StartOptions::from_pairs(pairs());
+    let checked = StartOptions::refuse(pairs())
+        .and_then(|()| start.check())
+        .and_then(|()| check_demo(&request, &start));
+    if let Err(e) = checked {
+        return fail(2, format_args!("wavelab-solver: {e}"));
     }
-    let demo = request.demo.as_deref().map(demos::find).transpose();
-    let demo = demo.and_then(|_| match (&request.demo, &start.shot) {
-        (Some(_), Some(_)) => Err("--shot takes no --demo. Run a file with the commands \
-             `demo NAME` and `picture FILE` instead: --run FILE"
-            .to_owned()),
-        _ => Ok(()),
-    });
-    if let Err(e) = demo {
-        eprintln!(
-            "wavelab-solver: {}",
-            e.replace("`demo` lists", "`demo` in the console lists")
-        );
-        return ExitCode::from(2);
-    }
-    if let Some(file) = start.shot.clone() {
-        return match shot::take(start, file.as_ref()) {
+    if let Some(file) = &start.shot {
+        return match shot::take(&start, file.as_ref()) {
             Ok(report) => {
                 print!("{report}");
                 ExitCode::SUCCESS
             }
-            Err(e) => {
-                eprintln!("wavelab-solver: {e}");
-                ExitCode::FAILURE
-            }
+            Err(e) => fail(1, format_args!("wavelab-solver: {e}")),
         };
     }
     match &request.run {
@@ -221,37 +223,27 @@ fn open_app(wanted: Option<u32>) -> Result<PathBuf, String> {
 
 /// `console [--app PID | --socket FILE]`
 fn attach(args: &[String]) -> ExitCode {
-    let wrong = |e: &str| {
-        eprintln!("{e}");
-        ExitCode::from(2)
-    };
-    let socket = match args {
-        [flag, file] if flag == "--socket" => Ok(file.into()),
+    let socket: PathBuf = match args {
+        [flag, file] if flag == "--socket" => file.into(),
         _ => match app_option(args) {
-            Ok((pid, [])) => open_app(pid),
-            Ok(_) => return wrong("Usage: wavelab-solver console [--app PID]"),
-            Err(e) => return wrong(&e),
+            Ok((pid, [])) => match open_app(pid) {
+                Ok(socket) => socket,
+                Err(e) => return fail(1, e),
+            },
+            Ok(_) => return fail(2, "Usage: wavelab-solver console [--app PID]"),
+            Err(e) => return fail(2, e),
         },
     };
-    let socket: PathBuf = match socket {
-        Ok(socket) => socket,
-        Err(e) => {
-            eprintln!("{e}");
-            return ExitCode::FAILURE;
-        }
+    let Err(e) = client::run(&socket) else {
+        return ExitCode::SUCCESS;
     };
-    match client::run(&socket) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("The console could not reach the app: {e}");
-            // its window would vanish with the message
-            if std::io::stdin().is_terminal() {
-                eprintln!("Press Enter to close.");
-                std::io::stdin().read_line(&mut String::new()).ok();
-            }
-            ExitCode::FAILURE
-        }
+    eprintln!("{e}");
+    // its window would vanish with the message
+    if std::io::stdin().is_terminal() {
+        eprintln!("Press Enter to close.");
+        std::io::stdin().read_line(&mut String::new()).ok();
     }
+    ExitCode::FAILURE
 }
 
 /// `send [--app PID] COMMAND`
@@ -266,20 +258,14 @@ fn send(args: &[String]) -> ExitCode {
     });
     let (pid, line) = match line {
         Ok(line) => line,
-        Err(e) => {
-            eprintln!("{e}");
-            return ExitCode::from(2);
-        }
+        Err(e) => return fail(2, e),
     };
     let sent =
         open_app(pid).and_then(|socket| client::send(&socket, &[line]).map_err(|e| e.to_string()));
     match sent {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
-        Err(e) => {
-            eprintln!("{e}");
-            ExitCode::FAILURE
-        }
+        Err(e) => fail(1, e),
     }
 }
 
@@ -321,15 +307,19 @@ fn first_lines(request: &Request, project: Option<&Path>) -> Vec<String> {
     project.map(load_line).into_iter().chain(demo).collect()
 }
 
+fn no_hub(e: &std::io::Error) -> ExitCode {
+    fail(
+        1,
+        format_args!("wavelab-solver: the console could not start: {e}"),
+    )
+}
+
 fn headless(start: &StartOptions, request: &Request, file: &Path) -> ExitCode {
     let main = std::thread::current();
     // other terminals should find the window, not this
     let hub = match Hub::open_unlisted(GREETING, TABLE, move || main.unpark()) {
         Ok(h) => h,
-        Err(e) => {
-            eprintln!("wavelab-solver: the console could not start: {e}");
-            return ExitCode::FAILURE;
-        }
+        Err(e) => return no_hub(&e),
     };
     let ctx = egui::Context::default();
     let lab = WavelabApp::new(&ctx, start);
@@ -352,11 +342,9 @@ fn headless(start: &StartOptions, request: &Request, file: &Path) -> ExitCode {
     desk.shut();
     // that also ends the sender
     hub.close();
-    let ok = matches!(sender.join(), Ok(Ok(true)));
-    if ok {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
+    match sender.join() {
+        Ok(Ok(true)) => ExitCode::SUCCESS,
+        _ => ExitCode::FAILURE,
     }
 }
 
@@ -399,10 +387,7 @@ fn window(start: StartOptions, request: &Request) -> ExitCode {
     };
     let hub = match Hub::open(GREETING, TABLE, wake) {
         Ok(h) => h,
-        Err(e) => {
-            eprintln!("wavelab-solver: the console could not start: {e}");
-            return ExitCode::FAILURE;
-        }
+        Err(e) => return no_hub(&e),
     };
     Relay::install(&hub);
     let terminal = own_terminal();
@@ -438,7 +423,11 @@ fn window(start: StartOptions, request: &Request) -> ExitCode {
             options,
             Box::new(move |cc| {
                 shared.set(cc.egui_ctx.clone()).ok();
-                let lab = WavelabApp::new(&cc.egui_ctx, &start);
+                let mut lab = WavelabApp::new(&cc.egui_ctx, &start);
+                if let Some(dir) = project::state_dir() {
+                    lab.keep_speed(dir.join("drag-speed"));
+                    lab.guide.keep(dir.join("lessons"));
+                }
                 let desk = Desk::new(&cc.egui_ctx, hub.clone(), lab, true);
                 if own_console {
                     desk.open_console();
@@ -535,15 +524,8 @@ fn no_window(lack: &Lack, technical: &str, var: impl Fn(&str) -> Option<String>)
 
 /// Take out where in its source a library noticed an error.
 fn without_paths(text: &str) -> String {
-    let mut text = text.to_owned();
-    while let Some(end) = text.find(".rs:") {
-        let start = text[..end]
-            .rfind(char::is_whitespace)
-            .map_or(0, |at| at + 1);
-        let place = text[end..].find(char::is_whitespace);
-        let place = place.map_or(text.len(), |at| end + at + 1);
-        text.replace_range(start..place, "");
-    }
+    let words = text.split_inclusive(char::is_whitespace);
+    let text: String = words.filter(|w| !w.contains(".rs:")).collect();
     text.replace("os error at ", "").trim_end().to_owned()
 }
 

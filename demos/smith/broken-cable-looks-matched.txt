@@ -1,5 +1,6 @@
 # The antenna is gone, the SWR good
-# See: The antenna has broken off, so the far end is a pure capacitor with SWR ∞, but the wave loses 10 dB on the way there and 10 dB on the way back. It spirals inward 10 turns in 5 λ, and the meter shows SWR 1.22: a long lossy cable makes any antenna look good.
+# See: The orange point on the rim is the end of a cable whose antenna has broken off: SWR ∞. The yellow spiral follows 5 λ of cable from there toward the transmitter, with 10 dB of loss, and turns 10 times. It ends at the blue point, SWR 1.22.
+# Why: Nothing takes power at the broken end, so the whole wave comes back: |Γ| = 1, where Γ is reflected over arriving voltage. The meter sees this echo after two trips through the cable, 10 dB weaker each time: |Γ| = 10^(−20 / 20) = 0.1. The SWR, highest over lowest voltage on the line, is (1 + |Γ|) / (1 − |Γ|) = 1.22. So a good SWR at the transmitter says little about an antenna behind a long cable. Measure at the antenna, or know the loss.
 # Try: `set construction.loss_db 20` shrinks the spiral to |Γ| = 0.01, SWR 1.02, inside the blue circle of the 10 dB cable.
 # Picture: 1200x800 dark 1.8
 new

@@ -369,7 +369,6 @@ fn page_size() -> u64 {
 /// A thread looks at graphics cards and shared memory once a second while there are readings.
 pub struct Meter {
     root: Root,
-    page: u64,
     /// Where the next percentages count from, and the sums then.
     before: Scan,
     totals: Totals,
@@ -391,7 +390,6 @@ impl Meter {
         }
         let before = Scan::new(&root);
         Self {
-            page: page_size(),
             totals: Totals::new(&before),
             before,
             first: true,
@@ -418,7 +416,6 @@ impl Meter {
 
         let mut usage = Usage {
             cpu_time: (totals.own + totals.children).max(self.last.cpu_time),
-            children_cpu_time: totals.children.max(self.last.children_cpu_time),
             age: (now.uptime - me.stat.start as f64 / HZ).max(0.0),
             memory: memory(&living),
             children_memory: memory(&children),
@@ -456,7 +453,7 @@ impl Meter {
             (self.before, self.totals) = (now, totals);
         } else if self.first {
             usage.cpu = percent(usage.cpu_time, usage.age);
-            usage.children_cpu = percent(usage.children_cpu_time, usage.age);
+            usage.children_cpu = percent(totals.children, usage.age);
             usage.machine_cpu = part(now.machine, Ticks::default()).unwrap_or(0.0);
         }
         self.first = false;
@@ -484,7 +481,7 @@ impl Meter {
 
     /// Bytes that count for a process: all its own and a fair part of what it shares.
     fn memory(&self, process: &Process) -> u64 {
-        let all = process.stat.pages * self.page;
+        let all = process.stat.pages * page_size();
         match self.slow.memory.get(&process.id()) {
             Some(measured) => all.saturating_add_signed(-measured.shared),
             None if self.slow.memory.is_empty() => all,
@@ -505,14 +502,7 @@ fn part(now: Ticks, before: Ticks) -> Option<f32> {
     let all = now.all.saturating_sub(before.all);
     // waiting for a disk may count backwards
     let busy = now.busy.saturating_sub(before.busy).min(all);
-    (all > 0).then(|| 100.0 * busy as f32 / all as f32)
-}
-
-/// What each graphics card was asked and how it answered, to find out why a figure is missing.
-pub fn graphics_report() -> String {
-    let root = Root::default();
-    let pids: Vec<_> = tree(&root).iter().map(|p| p.stat.pid).collect();
-    crate::cards::report(&root, &pids)
+    (all > 0).then_some(100.0 * busy as f32 / all as f32)
 }
 
 #[cfg(test)]

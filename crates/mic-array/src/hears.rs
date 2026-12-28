@@ -1,10 +1,9 @@
 //! What the microphones hear from a direction, whoever knows it: solved, ideal or synthetic.
 
 use crate::C64;
-use parts::{add, dot, norm, scale, sub, V3};
+use parts::{dot, V3};
 use std::collections::HashMap;
 use std::f64::consts::PI;
-use std::sync::Arc;
 
 /// Knows the response of each microphone, as [`crate::Patterns`] defines it, towards any direction.
 pub trait Hears: Send + Sync {
@@ -20,7 +19,7 @@ pub trait Hears: Send + Sync {
     }
 }
 
-fn wavenumber(h: &(impl Hears + ?Sized), frequency: usize) -> Result<f64, String> {
+pub(crate) fn wavenumber(h: &(impl Hears + ?Sized), frequency: usize) -> Result<f64, String> {
     let f = h.frequencies().get(frequency);
     let f = f.ok_or("there is no such frequency in these patterns")?;
     Ok(2.0 * PI * f / h.c())
@@ -123,7 +122,7 @@ impl Listed {
     }
 
     /// The same microphones with gain and phase errors, one complex factor each.
-    pub fn with_gains(mut self, gains: &[C64]) -> Self {
+    pub(crate) fn with_gains(mut self, gains: &[C64]) -> Self {
         for (i, v) in self.response.iter_mut().enumerate() {
             *v *= gains[i % self.places.len()];
         }
@@ -156,82 +155,65 @@ impl Hears for Listed {
     }
 }
 
-/// A body with a known answer.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Body {
-    /// An endless flat wall through `at`: a microphone also hears what its mirror image would,
-    /// times `strength`.
-    Mirror { at: V3, normal: V3, strength: f64 },
-    /// A small body that sends out `size`/r of the pressure that arrives at it.
-    Dot { at: V3, size: f64 },
-}
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use parts::{add, norm, scale, sub};
 
-/// Free air plus bodies whose sound is known exactly; no body hears another one.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Bodies {
-    pub free: Free,
-    pub bodies: Vec<Body>,
-}
+    /// A body with a known answer.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Body {
+        /// An endless flat wall through `at`: a microphone also hears what its mirror image would,
+        /// times `strength`.
+        Mirror { at: V3, normal: V3, strength: f64 },
+        /// A small body that sends out `size`/r of the pressure that arrives at it.
+        Dot { at: V3, size: f64 },
+    }
 
-impl Hears for Bodies {
-    fn places(&self) -> &[V3] {
-        &self.free.places
+    /// Free air plus bodies whose sound is known exactly; no body hears another one.
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct Bodies {
+        pub free: Free,
+        pub bodies: Vec<Body>,
     }
-    fn frequencies(&self) -> &[f64] {
-        &self.free.frequencies
-    }
-    fn c(&self) -> f64 {
-        self.free.c
-    }
-    fn hear(&self, frequency: usize, to: &[V3]) -> Result<Vec<C64>, String> {
-        let k = wavenumber(self, frequency)?;
-        let mut out = self.free.hear(frequency, to)?;
-        for (d, row) in to.iter().zip(out.chunks_mut(self.free.places.len())) {
-            for (x, v) in self.free.places.iter().zip(row) {
-                for b in &self.bodies {
-                    *v += match *b {
-                        Body::Mirror {
-                            at,
-                            normal,
-                            strength,
-                        } => {
-                            let n = scale(normal, 1.0 / norm(normal));
-                            let image = add(*x, scale(n, -2.0 * dot(sub(*x, at), n)));
-                            C64::from_polar(strength, k * dot(*d, image))
-                        }
-                        Body::Dot { at, size } => {
-                            let r = norm(sub(*x, at)).max(1e-9);
-                            C64::from_polar(size / r, k * (dot(*d, at) - r))
-                        }
-                    };
+
+    impl Hears for Bodies {
+        fn places(&self) -> &[V3] {
+            &self.free.places
+        }
+        fn frequencies(&self) -> &[f64] {
+            &self.free.frequencies
+        }
+        fn c(&self) -> f64 {
+            self.free.c
+        }
+        fn hear(&self, frequency: usize, to: &[V3]) -> Result<Vec<C64>, String> {
+            let k = wavenumber(self, frequency)?;
+            let mut out = self.free.hear(frequency, to)?;
+            for (d, row) in to.iter().zip(out.chunks_mut(self.free.places.len())) {
+                for (x, v) in self.free.places.iter().zip(row) {
+                    for b in &self.bodies {
+                        *v += match *b {
+                            Body::Mirror {
+                                at,
+                                normal,
+                                strength,
+                            } => {
+                                let n = scale(normal, 1.0 / norm(normal));
+                                let image = add(*x, scale(n, -2.0 * dot(sub(*x, at), n)));
+                                C64::from_polar(strength, k * dot(*d, image))
+                            }
+                            Body::Dot { at, size } => {
+                                let r = norm(sub(*x, at)).max(1e-9);
+                                C64::from_polar(size / r, k * (dot(*d, at) - r))
+                            }
+                        };
+                    }
                 }
             }
+            Ok(out)
         }
-        Ok(out)
     }
-}
-
-impl<T: Hears + ?Sized> Hears for Arc<T> {
-    fn places(&self) -> &[V3] {
-        (**self).places()
-    }
-    fn frequencies(&self) -> &[f64] {
-        (**self).frequencies()
-    }
-    fn c(&self) -> f64 {
-        (**self).c()
-    }
-    fn hear(&self, frequency: usize, to: &[V3]) -> Result<Vec<C64>, String> {
-        (**self).hear(frequency, to)
-    }
-    fn is_ideal(&self) -> bool {
-        (**self).is_ideal()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     #[test]
     fn a_list_with_a_direction_twice_keeps_its_order() {

@@ -3,13 +3,20 @@
 pub mod beam;
 pub mod image;
 pub mod pulse;
-pub mod space;
+pub(crate) mod space;
+
+use std::ops::RangeInclusive;
 
 use egui::Ui;
 use lab_ui::settings::{Fields, OneOf};
 use lab_ui::Palette;
 
 use crate::setup::{Config, Solved};
+
+/// The nearest number in the range.
+pub(crate) fn within(range: RangeInclusive<f64>, x: f64) -> f64 {
+    x.clamp(*range.start(), *range.end())
+}
 
 /// A finite number.
 pub(crate) fn num(s: &str) -> Option<f64> {
@@ -67,12 +74,12 @@ pub trait View {
     fn succeed(&mut self, _old: &mut dyn View) {}
 
     /// Work out the readout without drawing.
-    fn work_out(&mut self, _ctx: &ViewCtx) {}
+    fn work_out(&mut self, ctx: &ViewCtx);
 
     /// Change a setting by name, as `--set` does.
     ///
     /// Unknown names and values are ignored.
-    fn set(&mut self, _key: &str, _value: &str) {}
+    fn set(&mut self, key: &str, value: &str);
 
     /// Own controls in the left panel.
     fn controls(&mut self, ui: &mut Ui, ctx: &ViewCtx);
@@ -81,9 +88,7 @@ pub trait View {
     fn show(&mut self, ui: &mut Ui, ctx: &ViewCtx);
 
     /// Extra readout rows.
-    fn readout(&self, _ctx: &ViewCtx) -> Vec<(String, String)> {
-        Vec::new()
-    }
+    fn readout(&self, ctx: &ViewCtx) -> Vec<(String, String)>;
 
     /// For presets that tune one view.
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
@@ -137,9 +142,11 @@ impl Views {
 
     /// Views out of sight follow the array too.
     pub fn rest(&mut self, cfg: &Config) {
-        let hidden = |(i, v)| (i != self.active).then_some(v);
-        let hidden = self.list.iter_mut().enumerate().filter_map(hidden);
-        hidden.for_each(|v| v.settle(cfg));
+        for (i, v) in self.list.iter_mut().enumerate() {
+            if i != self.active {
+                v.settle(cfg);
+            }
+        }
     }
 
     /// Take over the views the table changes, keep the rest.
@@ -168,13 +175,9 @@ impl Views {
     /// Activate by title prefix, any case.
     pub fn pick(&mut self, name: &str) {
         let name = name.to_lowercase();
-        if let Some(i) = self
-            .list
-            .iter()
-            .position(|v| v.title().to_lowercase().starts_with(&name))
-        {
-            self.active = i;
-        }
+        let named = |v: &dyn View| v.title().to_lowercase().starts_with(&name);
+        let found = self.iter().position(named);
+        self.active = found.unwrap_or(self.active);
     }
 
     /// Pass a named setting to the active view.
@@ -224,18 +227,14 @@ pub(crate) mod tests {
                 ..Default::default()
             };
             let frame = egui.run_ui(input, |ui| {
-                let ctx = ViewCtx {
-                    cfg: &setup.cfg,
-                    solved: setup.solved(),
-                    geometry_gen: setup.geometry_gen,
-                    drive_gen: setup.drive_gen,
-                    t: setup.clock.t,
-                    playing: false,
-                    scan_phase: 0.0,
-                    pal: Palette::of(ui),
-                    interacting: false,
-                };
-                view.show(ui, &ctx);
+                let pal = Palette::of(ui);
+                view.show(
+                    ui,
+                    &ViewCtx {
+                        pal,
+                        ..setup.still()
+                    },
+                );
             });
             out.clear();
             for s in &frame.shapes {
@@ -264,17 +263,7 @@ pub(crate) mod tests {
     fn reports_follow_a_changed_array() {
         fn rows(setup: &mut Setup, view: &mut dyn View) -> Vec<(String, String)> {
             setup.solve();
-            let ctx = ViewCtx {
-                cfg: &setup.cfg,
-                solved: setup.solved(),
-                geometry_gen: setup.geometry_gen,
-                drive_gen: setup.drive_gen,
-                t: 0.0,
-                playing: false,
-                scan_phase: 0.0,
-                pal: Palette::new(false),
-                interacting: false,
-            };
+            let ctx = setup.still();
             view.work_out(&ctx);
             view.readout(&ctx)
         }

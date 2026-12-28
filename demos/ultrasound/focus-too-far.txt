@@ -1,5 +1,6 @@
 # You cannot focus beyond the near field
-# See: a board of 6 × 6 told to focus at 35 cm. Its near field ends at 14 cm, and the level, bottom right, peaks at 11 cm and is 7 dB lower at the target. Beyond the near field a focus is just a beam.
+# See: A board of 6 × 6 elements, told to focus at 35 cm, where the cross is. The level along the beam, bottom right, has its last peak at 11 cm and is 7 dB lower at the target.
+# Why: To focus, each element fires so that all waves reach the target in step. That works only if they would not be in step anyway. Near the board the paths from the middle and from the corners differ much; far away they are nearly equal, with or without delays. The border is the near-field length, for a square of width D about 1.36 · D² / (4 · λ), here 14 cm. Beyond it the beam spreads whatever the delays do, and a focus is no more than a beam.
 # Try: `set ultrasound.drive.target [0, 0, 0.08]`: inside the near field it works, a spot 15 mm wide and 12 dB louder.
 # Picture: 1200x800 dark 1.2
 new

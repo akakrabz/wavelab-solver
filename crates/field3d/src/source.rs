@@ -1,78 +1,30 @@
-//! Field models behind the tab.
-//!
-//! `ExactSource`: closed forms from rf-core.
-//! Tests cross-check it with Hertzian segments.
+//! The field behind the tab: closed forms from `rf_core::nearfield`.
 
-use rf_core::{Antenna, Element, Emitter, NearField, Sources, C0, C64, ETA0};
+use rf_core::{Antenna, CVec3, Element, Emitter, NearField, Sources, C0, C64, ETA0};
 use std::f64::consts::TAU;
-use std::rc::Rc;
 
-use crate::model::{place, ElementGeom, FieldSource, Phasor3, Pose};
+use crate::model::{place, ElementGeom, Pose};
+use crate::vec3::{dot, step, P3};
 
-/// The field source the tab uses.
-pub fn make_source(ant: &Antenna, pose: &Pose) -> Rc<dyn FieldSource> {
-    Rc::new(ExactSource::new(ant, pose))
-}
-
-/// Placed elements: scalar wave, wire test.
-struct Layout {
-    geom: Vec<ElementGeom>,
+/// Everything that radiates into the box.
+///
+/// Points in wavelengths, `e^{jωt}` phasors.
+/// Far `|E|·r` equals the Antennas-tab pattern.
+pub struct FieldSource {
+    element: Element,
+    /// Radiators, for drawing.
+    pub elements: Vec<ElementGeom>,
+    /// Unit vector along every wire.
+    pub axis: P3,
+    field: NearField,
     waves: Sources,
     pose: rf_core::Pose,
-    /// Unit vector along the array.
-    along: [f64; 3],
+    /// Unit vector along the array, local.
+    along: P3,
     spacing: f64,
 }
 
-impl Layout {
-    fn new(ant: &Antenna, pose: &Pose) -> Self {
-        Self {
-            geom: place(ant, pose),
-            waves: ant.sources(),
-            pose: rf_core::Pose::from_angles(
-                pose.position,
-                pose.tilt_deg.to_radians(),
-                pose.azimuth_deg.to_radians(),
-                pose.roll_deg.to_radians(),
-            ),
-            along: ant.array.axis.along(1.0),
-            spacing: ant.array.spacing_wl,
-        }
-    }
-
-    fn scalar(&self, p: [f64; 3]) -> C64 {
-        self.waves.phasor(self.pose.to_local(p))
-    }
-
-    /// Only the nearest element can count.
-    fn near_wire(&self, p: [f64; 3], tol: f64) -> bool {
-        let Some(first) = self.geom.first() else {
-            return false;
-        };
-        let q = self.pose.to_local(p);
-        let u = self.along;
-        // elements sit evenly about the centre
-        let mid = 0.5 * (self.geom.len() - 1) as f64;
-        let t = q[0] * u[0] + q[2] * u[2];
-        let i = (t / self.spacing + mid + 0.5).clamp(0.0, 2.0 * mid + 0.5);
-        let at = (i.trunc() - mid) * self.spacing;
-        let (dx, dz) = (q[0] - at * u[0], q[2] - at * u[2]);
-        // past the wire's end, if so
-        let dz = (dz.abs() - first.half_len).max(0.0);
-        dx * dx + q[1] * q[1] + dz * dz < tol * tol
-    }
-}
-
-/// Closed-form fields from `rf_core::nearfield`.
-///
-/// Far `|E|·r` equals the Antennas-tab pattern.
-pub struct ExactSource {
-    element: Element,
-    layout: Layout,
-    field: NearField,
-}
-
-impl ExactSource {
+impl FieldSource {
     pub fn new(ant: &Antenna, pose: &Pose) -> Self {
         // λ = 1 m: metres are wavelengths
         let short_len_wl = 0.01;
@@ -82,33 +34,54 @@ impl ExactSource {
             // far |E|·r = F(θ)
             _ => TAU / ETA0,
         };
-        let layout = Layout::new(ant, pose);
-        let em = Emitter {
-            antenna: *ant,
-            current: C64::new(amps, 0.0),
-            short_len_wl,
-            freq_hz: C0,
-            pose: layout.pose,
-        };
+        let frame = pose.frame();
         Self {
             element: ant.element,
-            layout,
-            field: NearField::new(&em),
+            elements: place(ant, pose),
+            axis: pose.dir([0.0, 0.0, 1.0]),
+            field: NearField::new(&Emitter {
+                antenna: *ant,
+                current: C64::new(amps, 0.0),
+                short_len_wl,
+                freq_hz: C0,
+                pose: frame,
+            }),
+            waves: ant.sources(),
+            pose: frame,
+            along: ant.array.axis.along(1.0),
+            spacing: ant.array.spacing_wl,
         }
     }
-}
 
-impl FieldSource for ExactSource {
-    fn eh(&self, p: [f64; 3]) -> Option<[Phasor3; 2]> {
+    /// False for isotropic sources: scalar waves only.
+    pub fn has_vectors(&self) -> bool {
+        self.field.has_vectors()
+    }
+
+    /// E and η·H at a point.
+    ///
+    /// `None` for a scalar-only emitter.
+    pub fn eh(&self, p: P3) -> Option<[CVec3; 2]> {
         let (e, h) = self.field.eh(p)?;
         Some([e, h.map(|c| c * ETA0)])
     }
 
-    fn fill_e(&self, p: &[[f64; 3]], e: &mut [Phasor3]) -> bool {
+    /// Scalar wave amplitude at a point.
+    pub fn scalar(&self, p: P3) -> C64 {
+        self.waves.phasor(self.pose.to_local(p))
+    }
+
+    /// E at many points, no H.
+    ///
+    /// False, untouched, for a scalar-only emitter.
+    pub fn fill_e(&self, p: &[P3], e: &mut [CVec3]) -> bool {
         self.field.fill(p, e, None)
     }
 
-    fn fill_eh(&self, p: &[[f64; 3]], e: &mut [Phasor3], h: &mut [Phasor3]) -> bool {
+    /// E and η·H at many points.
+    ///
+    /// False, untouched, for a scalar-only emitter.
+    pub fn fill_eh(&self, p: &[P3], e: &mut [CVec3], h: &mut [CVec3]) -> bool {
         let ok = self.field.fill(p, e, Some(h));
         if ok {
             h.iter_mut().flatten().for_each(|c| *c *= ETA0);
@@ -116,19 +89,23 @@ impl FieldSource for ExactSource {
         ok
     }
 
-    fn scalar(&self, p: [f64; 3]) -> C64 {
-        self.layout.scalar(p)
+    /// Within `tol` wavelengths of a conductor.
+    pub fn near_wire(&self, p: P3, tol: f64) -> bool {
+        let Some(first) = self.elements.first() else {
+            return false;
+        };
+        let q = self.pose.to_local(p);
+        // elements sit evenly about the centre: only the nearest can count
+        let mid = 0.5 * (self.elements.len() - 1) as f64;
+        let i = (dot(q, self.along) / self.spacing + mid + 0.5).clamp(0.0, 2.0 * mid + 0.5);
+        let d = step(q, self.along, -(i.trunc() - mid) * self.spacing);
+        // past the wire's end, if so
+        let dz = (d[2].abs() - first.half_len).max(0.0);
+        d[0] * d[0] + d[1] * d[1] + dz * dz < tol * tol
     }
 
-    fn elements(&self) -> &[ElementGeom] {
-        &self.layout.geom
-    }
-
-    fn near_wire(&self, p: [f64; 3], tol: f64) -> bool {
-        self.layout.near_wire(p, tol)
-    }
-
-    fn model(&self) -> &'static str {
+    /// Few words on the field model.
+    pub fn model(&self) -> &'static str {
         match self.element {
             Element::Isotropic => "scalar spherical waves (no vector field)",
             Element::Hertzian => "exact Hertzian dipole fields",
@@ -140,252 +117,169 @@ impl FieldSource for ExactSource {
     }
 }
 
-/// Independent check: Hertzian segments, summed.
+/// Independent answer: Hertzian segments, summed.
 #[cfg(test)]
 mod segments {
     use super::*;
     use crate::model::Shape;
+    use crate::vec3::{across, cross, len, sub};
     use std::f64::consts::PI;
 
     /// Short current element with its weight.
     struct Seg {
-        at: [f64; 3],
-        dir: [f64; 3],
+        at: P3,
+        dir: P3,
         /// Includes (k/2)·I·Δℓ and the feed.
         amp: C64,
     }
 
-    pub struct SimpleSource {
-        layout: Layout,
-        segs: Vec<Seg>,
-    }
+    pub struct Segments(Vec<Seg>);
 
-    impl SimpleSource {
+    impl Segments {
         pub fn new(ant: &Antenna, pose: &Pose) -> Self {
-            let layout = Layout::new(ant, pose);
             let mut segs = Vec::new();
-            for g in &layout.geom {
-                match g.shape {
-                    Shape::Point => {}
+            let weights = ant.array.weights();
+            for ((i, g), w) in place(ant, pose).iter().enumerate().zip(weights) {
+                let feed = C64::from_polar(w, i as f64 * ant.array.phase);
+                if g.shape != Shape::Wire {
                     // unit far field broadside
-                    Shape::Short => segs.push(Seg {
+                    segs.push(Seg {
                         at: g.centre,
                         dir: g.axis,
-                        amp: g.weight,
-                    }),
-                    Shape::Wire => {
-                        let len = 2.0 * g.half_len;
-                        let m = ((len / 0.04).ceil() as usize).clamp(6, 80);
-                        let dl = len / m as f64;
-                        for s in 0..m {
-                            let z = -g.half_len + (s as f64 + 0.5) * dl;
-                            // I(z) = sin k(L/2 − |z|)
-                            let i = (TAU * (g.half_len - z.abs())).sin();
-                            segs.push(Seg {
-                                at: [0, 1, 2].map(|k| g.centre[k] + z * g.axis[k]),
-                                dir: g.axis,
-                                amp: g.weight * (PI * i * dl),
-                            });
-                        }
-                    }
+                        amp: feed,
+                    });
+                    continue;
+                }
+                let len = 2.0 * g.half_len;
+                let m = ((len / 0.04).ceil() as usize).clamp(6, 80);
+                let dl = len / m as f64;
+                for s in 0..m {
+                    let z = -g.half_len + (s as f64 + 0.5) * dl;
+                    // I(z) = sin k(L/2 − |z|)
+                    let i = (TAU * (g.half_len - z.abs())).sin();
+                    segs.push(Seg {
+                        at: step(g.centre, g.axis, z),
+                        dir: g.axis,
+                        amp: feed * (PI * i * dl),
+                    });
                 }
             }
-            Self { layout, segs }
+            Self(segs)
+        }
+
+        /// E and η·H.
+        pub fn eh(&self, p: P3) -> [CVec3; 2] {
+            let mut out = [[C64::ZERO; 3]; 2];
+            for s in &self.0 {
+                s.add(p, &mut out);
+            }
+            out
         }
     }
 
-    /// Exact fields of one Hertzian segment.
-    ///
-    /// Unit `amp`: far |E|·r = 1 broadside;
-    /// returns η·H.
-    fn hertzian(seg: &Seg, p: [f64; 3], e: &mut Phasor3, h: &mut Phasor3) {
-        let d = [p[0] - seg.at[0], p[1] - seg.at[1], p[2] - seg.at[2]];
-        let r = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-6);
-        let n = [d[0] / r, d[1] / r, d[2] / r];
-        let u = seg.dir;
-        let nu = n[0] * u[0] + n[1] * u[1] + n[2] * u[2];
-        let kr = TAU * r;
-        let inv = 1.0 / kr;
-        // 1/(jkr) = −j/kr
-        let a = C64::new(1.0 - inv * inv, -inv);
-        let b = C64::new(-inv * inv, -inv) * 2.0;
-        let c = C64::new(1.0, -inv);
-        let g = seg.amp * C64::from_polar(1.0 / r, -kr);
-        let ge = g * C64::new(0.0, -1.0);
-        let gh = g * C64::new(0.0, 1.0);
-        let cross = [
-            u[1] * n[2] - u[2] * n[1],
-            u[2] * n[0] - u[0] * n[2],
-            u[0] * n[1] - u[1] * n[0],
-        ];
-        for k in 0..3 {
-            let perp = u[k] - n[k] * nu;
-            e[k] += ge * (a * perp - b * (n[k] * nu));
-            h[k] += gh * c * cross[k];
-        }
-    }
-
-    impl FieldSource for SimpleSource {
-        fn eh(&self, p: [f64; 3]) -> Option<[Phasor3; 2]> {
-            if self.segs.is_empty() {
-                return None;
+    impl Seg {
+        /// Exact fields of one Hertzian segment.
+        ///
+        /// Unit `amp`: far |E|·r = 1 broadside.
+        fn add(&self, p: P3, [e, h]: &mut [CVec3; 2]) {
+            let d = sub(p, self.at);
+            let r = len(d).max(1e-6);
+            let n = d.map(|x| x / r);
+            let along = dot(n, self.dir);
+            let kr = TAU * r;
+            let inv = 1.0 / kr;
+            // 1/(jkr) = −j/kr
+            let a = C64::new(1.0 - inv * inv, -inv);
+            let b = C64::new(-inv * inv, -inv) * 2.0;
+            let c = C64::new(1.0, -inv);
+            let g = self.amp * C64::from_polar(1.0 / r, -kr) * C64::I;
+            let (perp, turn) = (across(self.dir, n), cross(self.dir, n));
+            for k in 0..3 {
+                e[k] -= g * (a * perp[k] - b * (n[k] * along));
+                h[k] += g * c * turn[k];
             }
-            let z = C64::new(0.0, 0.0);
-            let (mut e, mut h) = ([z; 3], [z; 3]);
-            for s in &self.segs {
-                hertzian(s, p, &mut e, &mut h);
-            }
-            Some([e, h])
-        }
-
-        fn scalar(&self, p: [f64; 3]) -> C64 {
-            self.layout.scalar(p)
-        }
-
-        fn elements(&self) -> &[ElementGeom] {
-            &self.layout.geom
-        }
-
-        fn near_wire(&self, p: [f64; 3], tol: f64) -> bool {
-            self.layout.near_wire(p, tol)
-        }
-
-        fn model(&self) -> &'static str {
-            "Hertzian segments"
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::segments::SimpleSource;
+    use super::segments::Segments;
     use super::*;
-    use crate::model::segment_distance;
-    use rf_core::{ArrayAxis, LinearArray, Taper};
+    use crate::presets::row;
+    use crate::vec3::segment_distance;
+    use rf_core::{magnitude, poynting, ArrayAxis, LinearArray, Taper};
 
-    fn mag(v: &Phasor3) -> f64 {
-        v.iter().map(|c| c.norm_sqr()).sum::<f64>().sqrt()
-    }
+    const TURNED: Pose = Pose {
+        position: [0.3, -0.2, 0.1],
+        tilt_deg: 35.0,
+        azimuth_deg: 110.0,
+        roll_deg: 20.0,
+    };
 
+    /// What [`FieldSource`] is checked against below.
     #[test]
-    fn hertzian_far_field_is_transverse() {
-        let s = SimpleSource::new(&Antenna::single(Element::Hertzian), &Pose::default());
+    fn a_segment_is_a_hertzian_dipole() {
+        let s = Segments::new(&Antenna::single(Element::Hertzian), &Pose::default());
         let r = 40.0;
-        let [e, h] = s.eh([r, 0.0, 0.0]).unwrap();
+        let [e, h] = s.eh([r, 0.0, 0.0]);
         // |E|·r → 1 and η|H| = |E|
-        assert!((mag(&e) * r - 1.0).abs() < 1e-3);
-        assert!((mag(&h) - mag(&e)).abs() < 1e-3 * mag(&e));
-        assert!(e[0].norm() < 1e-3 * mag(&e), "no radial part far out");
-        assert!(e[2].norm() > 0.99 * mag(&e));
-        // S = ½E×H* points outward
-        let sx = (e[1] * h[2].conj() - e[2] * h[1].conj()).re;
-        assert!(sx > 0.0);
+        assert!((magnitude(&e) * r - 1.0).abs() < 1e-3);
+        assert!((magnitude(&h) - magnitude(&e)).abs() < 1e-3 * magnitude(&e));
+        assert!(e[0].norm() < 1e-3 * magnitude(&e), "no radial part far out");
+        assert!(poynting(&e, &h)[0] > 0.0, "outward");
         // on the axis: no far field
-        let [e, _] = s.eh([0.0, 0.0, r]).unwrap();
-        assert!(mag(&e) * r < 1e-2);
-    }
-
-    #[test]
-    fn hertzian_near_field_is_quasi_static() {
-        // r ≪ λ: quasi-static dipole shape
-        let s = SimpleSource::new(&Antenna::single(Element::Hertzian), &Pose::default());
+        assert!(magnitude(&s.eh([0.0, 0.0, r])[0]) * r < 1e-2);
+        // r ≪ λ: quasi-static, on the axis twice what it is beside it
         let r = 0.01;
-        let [ax, _] = s.eh([0.0, 0.0, r]).unwrap();
-        let [side, _] = s.eh([r, 0.0, 0.0]).unwrap();
-        let ratio = mag(&ax) / mag(&side);
-        assert!((ratio - 2.0).abs() < 1e-2, "{ratio}");
+        let [ax, side] = [[0.0, 0.0, r], [r, 0.0, 0.0]].map(|p| magnitude(&s.eh(p)[0]));
+        assert!((ax / side - 2.0).abs() < 1e-2, "{ax} {side}");
     }
 
     #[test]
-    fn half_wave_matches_far_pattern() {
+    fn fields_are_those_of_segments() {
+        let mut dipoles = row(4, 0.5, 0.0);
+        dipoles.array.phase = -1.0;
+        let dipole = Antenna::single(Element::Hertzian);
+        for (ant, tol) in [(dipoles, 5e-3), (dipole, 1e-9)] {
+            let src = FieldSource::new(&ant, &TURNED);
+            let seg = Segments::new(&ant, &TURNED);
+            for p in [[1.3, 0.4, -0.7], [-2.0, 1.5, 3.0], [0.6, 0.6, 0.6]] {
+                let (got, want) = (src.eh(p).unwrap(), seg.eh(p));
+                for (got, want) in got.iter().zip(&want) {
+                    let off = [0, 1, 2].map(|k| got[k] - want[k]);
+                    assert!(magnitude(&off) < tol * magnitude(want), "{ant:?} {p:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn far_field_is_the_pattern() {
         let ant = Antenna::single(Element::Dipole { len_wl: 0.5 });
-        let s = SimpleSource::new(&ant, &Pose::default());
+        let s = FieldSource::new(&ant, &Pose::default());
         let r = 60.0;
         for th in [30f64, 60.0, 90.0] {
             let t = th.to_radians();
-            let [e, _] = s.eh([r * t.sin(), 0.0, r * t.cos()]).unwrap();
+            let p = [r * t.sin(), 0.0, r * t.cos()];
             let want = ant.element.field(t).abs();
-            assert!(
-                (mag(&e) * r - want).abs() < 0.01,
-                "{th}: {} vs {want}",
-                mag(&e) * r
-            );
+            let [e, _] = s.eh(p).unwrap();
+            assert!((magnitude(&e) * r - want).abs() < 0.01, "{th}: {want}");
+            assert!((s.scalar(p).norm() * r - want).abs() < 0.01, "{th}: {want}");
         }
+        let s = FieldSource::new(&Antenna::single(Element::Isotropic), &Pose::default());
+        assert!(!s.has_vectors() && s.eh([1.0, 0.0, 0.0]).is_none());
+        assert!((s.scalar([2.0, 0.0, 0.0]).norm() - 0.5).abs() < 1e-12);
     }
 
     #[test]
     fn array_beam_follows_phase() {
-        let ant = Antenna {
-            element: Element::Hertzian,
-            array: LinearArray {
-                n: 2,
-                spacing_wl: 0.25,
-                phase: -std::f64::consts::FRAC_PI_2,
-                axis: ArrayAxis::X,
-                taper: Taper::Uniform,
-            },
-        };
-        let s = SimpleSource::new(&ant, &Pose::default());
-        let [fwd, _] = s.eh([30.0, 0.0, 0.0]).unwrap();
-        let [back, _] = s.eh([-30.0, 0.0, 0.0]).unwrap();
+        let s = FieldSource::new(&row(2, 0.25, -90.0), &Pose::default());
         // cardioid: beam +x, null −x
-        assert!(mag(&back) < 1e-2 * mag(&fwd));
-        assert!(s.scalar([-30.0, 0.0, 0.0]).norm() < 1e-2 * s.scalar([30.0, 0.0, 0.0]).norm());
-    }
-
-    #[test]
-    fn isotropic_is_scalar_and_wires_are_found() {
-        let s = SimpleSource::new(&Antenna::single(Element::Isotropic), &Pose::default());
-        assert!(s.eh([1.0, 0.0, 0.0]).is_none());
-        assert!((s.scalar([2.0, 0.0, 0.0]).norm() - 0.5).abs() < 1e-12);
-        let pose = Pose {
-            position: [1.0, 0.0, 0.0],
-            tilt_deg: 90.0,
-            ..Default::default()
-        };
-        let d = SimpleSource::new(&Antenna::single(Element::Dipole { len_wl: 0.5 }), &pose);
-        // tilted 90°: wire along x
-        assert!(d.near_wire([1.2, 0.0, 0.0], 0.01));
-        assert!(!d.near_wire([1.0, 0.0, 0.2], 0.01));
-    }
-
-    #[test]
-    fn exact_agrees_with_segments() {
-        let ant = Antenna {
-            element: Element::Dipole { len_wl: 0.5 },
-            array: LinearArray {
-                n: 4,
-                spacing_wl: 0.5,
-                phase: -1.0,
-                axis: ArrayAxis::X,
-                taper: Taper::Uniform,
-            },
-        };
-        let pose = Pose {
-            position: [0.3, -0.2, 0.1],
-            tilt_deg: 35.0,
-            azimuth_deg: 110.0,
-            roll_deg: 20.0,
-        };
-        let exact = ExactSource::new(&ant, &pose);
-        let seg = SimpleSource::new(&ant, &pose);
-        for p in [[1.3, 0.4, -0.7], [-2.0, 1.5, 3.0], [0.6, 0.6, 0.6]] {
-            let [e1, h1] = exact.eh(p).unwrap();
-            let [e2, h2] = seg.eh(p).unwrap();
-            for k in 0..3 {
-                assert!((e1[k] - e2[k]).norm() < 5e-3 * mag(&e2), "E {p:?}");
-                assert!((h1[k] - h2[k]).norm() < 5e-3 * mag(&h2), "H {p:?}");
-            }
-        }
-        // single Hertzian: identical models
-        let ant = Antenna::single(Element::Hertzian);
-        let exact = ExactSource::new(&ant, &pose);
-        let seg = SimpleSource::new(&ant, &pose);
-        let p = [0.9, 0.2, 0.4];
-        let ([e1, _], [e2, _]) = (exact.eh(p).unwrap(), seg.eh(p).unwrap());
-        for k in 0..3 {
-            assert!((e1[k] - e2[k]).norm() < 1e-9 * mag(&e2));
-        }
+        let e = |x: f64| magnitude(&s.eh([x, 0.0, 0.0]).unwrap()[0]);
+        assert!(e(-30.0) < 1e-2 * e(30.0));
+        let wave = |x: f64| s.scalar([x, 0.0, 0.0]).norm();
+        assert!(wave(-30.0) < 1e-2 * wave(30.0));
     }
 
     #[test]
@@ -395,90 +289,26 @@ mod tests {
             (ArrayAxis::Z, 4, Element::Dipole { len_wl: 0.9 }),
             (ArrayAxis::Z, 1, Element::Hertzian),
         ] {
-            let ant = Antenna {
-                element,
-                array: LinearArray {
-                    n,
-                    spacing_wl: 0.4,
-                    phase: 0.0,
-                    axis,
-                    taper: Taper::Uniform,
-                },
+            let array = LinearArray {
+                n,
+                spacing_wl: 0.4,
+                phase: 0.0,
+                axis,
+                taper: Taper::Uniform,
             };
-            let pose = Pose {
-                position: [0.3, -0.2, 0.1],
-                tilt_deg: 35.0,
-                azimuth_deg: 110.0,
-                roll_deg: 20.0,
-            };
-            let src = make_source(&ant, &pose);
+            let src = FieldSource::new(&Antenna { element, array }, &TURNED);
             let (mut near, mut far) = (0, 0);
             for i in 0..8000 {
                 let at = |k: usize| ((i / k) % 20) as f64 * 0.13 - 1.24;
                 let p = [at(1), at(20), at(400)];
-                let want = src.elements().iter().any(|g| {
-                    let end = |s: f64| [0, 1, 2].map(|k| g.centre[k] + s * g.half_len * g.axis[k]);
-                    segment_distance(p, end(-1.0), end(1.0)) < 0.15
+                let want = src.elements.iter().any(|g| {
+                    let [a, b] = g.ends();
+                    segment_distance(p, a, b) < 0.15
                 });
                 assert_eq!(src.near_wire(p, 0.15), want, "{axis:?} {p:?}");
                 *if want { &mut near } else { &mut far } += 1;
             }
             assert!(near > 5 && far > 5);
         }
-    }
-
-    /// Mean CPU ms per call: load-proof.
-    fn cpu_ms(f: &mut dyn FnMut()) -> f64 {
-        let now = || {
-            let s = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap_or_default();
-            let ns = s.split(' ').next().and_then(|v| v.parse::<f64>().ok());
-            ns.unwrap_or(0.0) * 1e-6
-        };
-        f();
-        let (t0, mut runs) = (now(), 0);
-        while now() - t0 < 150.0 && runs < 20_000 {
-            (0..8).for_each(|_| f());
-            runs += 8;
-        }
-        (now() - t0) / runs as f64
-    }
-
-    #[test]
-    #[ignore = "timing report, run by hand"]
-    fn slice_times() {
-        use std::hint::black_box;
-        let ant = Antenna {
-            element: Element::Dipole { len_wl: 0.5 },
-            array: LinearArray {
-                n: 8,
-                spacing_wl: 0.5,
-                phase: -1.5,
-                axis: ArrayAxis::X,
-                taper: Taper::Uniform,
-            },
-        };
-        let build = cpu_ms(&mut || {
-            black_box(make_source(&ant, &Pose::default()));
-        });
-        let src = make_source(&ant, &Pose::default());
-        let n = 144;
-        let at = |i: usize| (i as f64 - 71.5) / 71.5 * 5.0;
-        let pts: Vec<_> = (0..n * n).map(|i| [at(i % n), at(i / n), 0.0]).collect();
-        let eh = cpu_ms(&mut || {
-            for p in &pts {
-                black_box(src.eh(*p));
-            }
-        });
-        let scalar = cpu_ms(&mut || {
-            for p in &pts {
-                black_box(src.scalar(*p));
-            }
-        });
-        let wire = cpu_ms(&mut || {
-            for p in &pts {
-                black_box(src.near_wire(*p, 0.08));
-            }
-        });
-        println!("144²: eh {eh:.2}  scalar {scalar:.2}  near_wire {wire:.2}  build {build:.3} ms");
     }
 }

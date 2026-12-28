@@ -2,8 +2,8 @@
 
 use crate::V3;
 
-/// Closest pair in a unit sunflower.
-const SPIRAL_GAP: f64 = 1.546_034;
+/// Closest pair in a sunflower whose element `i` lies √(i + ½) from the middle.
+pub const SPIRAL_GAP: f64 = 1.546_034;
 
 /// Element positions in the plane z=0.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -110,18 +110,6 @@ impl Default for ArraySpec {
     }
 }
 
-/// Source strength per drive volt, Pa·m/Vpp.
-///
-/// Peak; 10 mm, 40 kHz, square drive.
-pub const PA_M_PER_VPP: f64 = 0.17;
-
-/// `source_pa_m` from a square drive's Vpp.
-///
-/// Linear; real parts fall short.
-pub fn source_from_vpp(vpp: f64) -> f64 {
-    PA_M_PER_VPP * vpp.max(0.0)
-}
-
 impl ArraySpec {
     /// Pitch used: elements cannot overlap.
     pub fn spacing(&self) -> f64 {
@@ -145,22 +133,6 @@ impl ArraySpec {
             .map(|p| p[0].hypot(p[1]))
             .fold(0.0, f64::max);
         2.0 * (far + self.radius)
-    }
-
-    /// Outline width in x and y.
-    pub fn extent(&self) -> [f64; 2] {
-        let span = |axis: usize| {
-            let (lo, hi) = self.positions().iter().fold((0.0f64, 0.0f64), |(l, h), p| {
-                (l.min(p[axis]), h.max(p[axis]))
-            });
-            hi - lo + 2.0 * self.radius
-        };
-        [span(0), span(1)]
-    }
-
-    /// Radiating share of the outline circle.
-    pub fn fill(&self) -> f64 {
-        self.layout.len() as f64 * (2.0 * self.radius / self.aperture()).powi(2)
     }
 }
 
@@ -226,12 +198,7 @@ mod tests {
     #[test]
     fn default_outline() {
         let s = ArraySpec::default();
-        let [w, h] = s.extent();
-        assert!((w - 0.079).abs() < 1e-12 && (h - 0.079).abs() < 1e-12);
         let diag = 0.07 * 2f64.sqrt() + 0.009;
         assert!((s.aperture() - diag).abs() < 1e-12);
-        assert!(s.fill() < 1.0);
-        // default level is 16 Vpp
-        assert!((source_from_vpp(16.0) - s.source_pa_m).abs() < 0.03);
     }
 }

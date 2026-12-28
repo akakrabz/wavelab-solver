@@ -1,6 +1,7 @@
 # Young's two slits, made with antennas
-# See: Two sources 2 λ apart, in phase: along the dashed lines the paths differ by 0, 1 or 2 λ and the waves add, between them they cancel. That makes 8 equal beams in this plane.
-# Try: `set phase_deg 180` swaps beams and nulls, and straight ahead there is silence.
+# See: Two sources 2 λ apart, in phase. Along the dashed lines their waves add, and between the lines they cancel. The azimuth cut shows the same as 8 equal beams.
+# Why: The waves add where the two paths differ by a whole number of wavelengths, d · cos φ = m · λ. With d = 2 λ this is so for cos φ = 0, ±0.5 and ±1, and these are eight directions. Where the paths differ by half a wavelength more, crest meets trough and nothing is left. Behind two narrow slits light makes bright and dark stripes for the same reason. Thomas Young used this to show that light is a wave.
+# Try: `set phase_deg 180` swaps beams and nulls: there is now a null straight ahead, at 90°.
 # Picture: 1200x760
 new
 theme dark

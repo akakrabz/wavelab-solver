@@ -10,7 +10,7 @@ use egui::{
     Sense, Shape, Stroke, TextureHandle, TextureOptions, Ui,
 };
 use lab_ui::drag::Scale;
-use lab_ui::knobs::under;
+use lab_ui::knobs::{under, Slider};
 use lab_ui::plot::{tick_label, MARGIN_BOTTOM, MARGIN_LEFT, MARGIN_TOP};
 use lab_ui::render::Scheme;
 use lab_ui::settings::{at_least, at_most, Degrees, Each, Fields, Flag, List, Num, OneOf, Or};
@@ -19,8 +19,8 @@ use lab_ui::{fmt, NumberBox, Palette, Plot, Reads};
 use sonic_core::echo::{ghosts, Burst, Imager, Lone, Method, Plan, Probe, Scatterer, Window, C32};
 use sonic_core::{norm, Layout, Scan, V3};
 
-use super::{num, on, View, ViewCtx};
-use crate::panels::{note, slider, warn};
+use super::{num, on, within, View, ViewCtx};
+use crate::panels::{choose, note, plain, warn};
 use crate::setup::Config;
 
 /// Gap of a pair, in λR/D.
@@ -47,6 +47,8 @@ const CYCLES: RangeInclusive<f64> = 1.0..=64.0;
 /// Bandwidth over the carrier.
 const BAND: RangeInclusive<f64> = 0.01..=1.0;
 const SNR_DB: RangeInclusive<f64> = -20.0..=NO_NOISE;
+/// The top of `SNR_DB` means none.
+const NO_NOISE: f64 = 81.0;
 const RANGE_DB: RangeInclusive<f64> = 10.0..=80.0;
 /// Seconds per image.
 const SWEEP: RangeInclusive<f64> = 0.5..=20.0;
@@ -94,10 +96,8 @@ impl Marks {
         }
     }
 }
-const NO_NOISE: f64 = 81.0;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Scene {
+pub(crate) enum Scene {
     Point,
     /// Two points a chosen gap apart.
     Pair,
@@ -113,21 +113,61 @@ pub enum Scene {
     Custom,
 }
 
+/// Name, what it is, and the scene; one edited by hand has no button.
+const SCENES: [(&str, &str, Scene); 6] = [
+    ("point", "One small reflector", Scene::Point),
+    ("pair", "Can the array tell them apart?", Scene::Pair),
+    ("phantom", "Points with widening gaps", Scene::Phantom),
+    ("plate", "Flat reflector: a mirror for sound", Scene::Plate),
+    ("pipe", "Round outline", Scene::Circle),
+    ("rods", "Two targets 10° either side", Scene::Rods),
+];
+
+/// Name and what it does, as the panel and the readout say it.
+const METHODS: [(Method, &str, &str); 5] = [
+    (Method::Sector, "sector", "One focused shot per line"),
+    (
+        Method::Planes,
+        "plane waves",
+        "Few tilted shots, summed: fast",
+    ),
+    (
+        Method::Total,
+        "total focus",
+        "Each element fires alone; sharp everywhere",
+    ),
+    (
+        Method::One,
+        "one shot",
+        "Middle element fires, all listen: one-way beams",
+    ),
+    (Method::Slice, "x–y slice", "C-scan: one shot per point"),
+];
+
+/// Whether an array of this layout can do it.
+fn can(method: Method, layout: &Layout) -> bool {
+    match method {
+        Method::Slice => !matches!(layout, Layout::Line { .. }),
+        Method::Total => layout.len() <= TOTAL_MAX,
+        _ => true,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Map {
+enum Map {
     Heat,
     Grey,
 }
 
 /// A scatterer in the image plane.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Dot {
-    pub x: f64,
+struct Dot {
+    x: f64,
     /// Depth; for slices, y plus `base`.
-    pub v: f64,
-    pub db: f64,
+    v: f64,
+    db: f64,
     /// Dots that move together.
-    pub group: usize,
+    group: usize,
 }
 
 /// What forces a new image.
@@ -144,14 +184,20 @@ struct Key {
 /// Resolution and ghosts of one scatterer.
 #[derive(Default)]
 struct Facts {
+    /// The scatterer, and the image it is part of.
     key: Option<(Key, V3)>,
+    /// Gone when all is measured.
     lone: Option<Lone>,
-    at: V3,
     lateral: Option<f64>,
     axial: Option<f64>,
     /// Strongest ghost: place, level in dB.
     ghost: Option<(V3, f64)>,
-    done: bool,
+}
+
+impl Facts {
+    fn done(&self) -> bool {
+        self.key.is_some() && self.lone.is_none()
+    }
 }
 
 /// The image as painted.
@@ -173,39 +219,39 @@ struct Shown {
 type Look = (Map, f64, bool, u64);
 
 pub struct ImageView {
-    pub scene: Scene,
+    scene: Scene,
     pub method: Method,
     /// Deepest range, metres.
     pub reach: f64,
     pub half_angle: f64,
     /// Sector lines.
-    pub lines: usize,
-    pub planes: usize,
+    lines: usize,
+    planes: usize,
     /// Slice points per side.
-    pub side: usize,
+    side: usize,
     /// Transmit focus range; infinite = plane.
     pub focus: f64,
     /// Slice depth, metres.
-    pub depth: f64,
-    pub burst: Burst,
-    pub snr_db: f64,
-    pub window: Window,
-    pub true_delay: bool,
+    depth: f64,
+    burst: Burst,
+    snr_db: f64,
+    window: Window,
+    true_delay: bool,
     /// Pair gap in units of λR/D.
-    pub gap: f64,
+    gap: f64,
     /// Pair along the beam instead.
-    pub along: bool,
+    along: bool,
     /// Plate tilt, radians.
-    pub tilt: f64,
-    pub range_db: f64,
-    pub map: Map,
-    pub depth_gain: bool,
-    pub truth: bool,
-    pub show_ghosts: bool,
+    tilt: f64,
+    range_db: f64,
+    map: Map,
+    depth_gain: bool,
+    truth: bool,
+    show_ghosts: bool,
     /// Seconds per image on screen.
-    pub sweep: f64,
+    sweep: f64,
     /// Image alone, no echo plot.
-    pub solo: bool,
+    solo: bool,
     /// Named settings waiting for `tune`.
     wanted: Vec<(String, String)>,
     /// Range and chosen dot for the scene to be made, from settings.
@@ -219,7 +265,17 @@ pub struct ImageView {
     dirty_scene: bool,
     /// Wavelength the lengths were chosen for.
     tuned: f64,
+    /// Colours of this frame.
+    pal: Palette,
+    drag: Option<usize>,
+    run: Run,
+}
+
+/// The scan going on and what it has shown.
+#[derive(Default)]
+struct Run {
     live: Option<(Key, Imager)>,
+    /// Built out of sight while the old image is on show.
     next: Option<(Key, Imager)>,
     stale: Vec<bool>,
     queue: VecDeque<usize>,
@@ -229,12 +285,9 @@ pub struct ImageView {
     /// Sweep position in [0, 1).
     phase: f64,
     last_t: f64,
-    last_line: usize,
+    last_line: Option<usize>,
     shown: Shown,
-    /// Colours of this frame.
-    pal: Palette,
     facts: Facts,
-    drag: Option<usize>,
 }
 
 impl Default for ImageView {
@@ -275,21 +328,34 @@ impl Default for ImageView {
             scene_gen: 0,
             dirty_scene: true,
             tuned: 0.0,
-            live: None,
-            next: None,
-            stale: Vec::new(),
-            queue: VecDeque::new(),
-            rush: false,
-            complete: false,
-            phase: 0.0,
-            last_t: 0.0,
-            last_line: usize::MAX,
-            shown: Shown::default(),
             pal: Palette::new(true),
-            facts: Facts::default(),
             drag: None,
+            run: Run::default(),
         }
     }
+}
+
+/// A range given in multiples of `unit`.
+fn times(range: &RangeInclusive<f64>, unit: f64) -> RangeInclusive<f64> {
+    range.start() * unit..=range.end() * unit
+}
+
+/// The array of these settings, ready to scan.
+fn imager(c: &Config, plan: Plan, dots: &[Scatterer]) -> Imager {
+    let probe = Probe::new(&c.spec, &c.medium, &c.dead, c.phase_steps);
+    Imager::new(probe, plan, dots)
+}
+
+/// Fire what is due while the budget lasts; true if a shot came in.
+fn add_shots(im: &mut Imager, due: usize, budget: &mut i64) -> bool {
+    let mut any = false;
+    while *budget > 0 && im.taken < due {
+        if !im.busy() {
+            im.begin(im.taken);
+        }
+        any |= im.run(budget);
+    }
+    any
 }
 
 /// Metres to the axis unit.
@@ -307,11 +373,11 @@ fn degrees(a: f64) -> String {
 
 impl ImageView {
     /// Pick a scene and method; restarts.
-    pub fn choose(&mut self, scene: Scene, method: Method) {
+    pub(crate) fn choose(&mut self, scene: Scene, method: Method) {
         self.scene = scene;
         self.method = method;
         self.dirty_scene = true;
-        self.live = None;
+        self.run.live = None;
     }
 
     /// Lengths and pulse for this wavelength.
@@ -335,36 +401,24 @@ impl ImageView {
         self.snr_db = snr;
         self.dirty_scene = true;
         self.laid = None;
-        self.live = None;
+        self.run.live = None;
     }
 
     /// Lengths, waiting settings and colours.
     fn ready(&mut self, ctx: &ViewCtx) {
         self.pal = ctx.pal;
-        self.ready_for(ctx.cfg);
-    }
-
-    fn ready_for(&mut self, cfg: &Config) {
-        self.tune(cfg);
-        for (key, value) in std::mem::take(&mut self.wanted) {
-            self.adjust(&key, &value);
-        }
-        // near wavelengths share one tuning
-        let lam = cfg.medium.wavelength(cfg.spec.freq_hz);
-        let within = |r: RangeInclusive<f64>, x: f64| x.clamp(r.start() * lam, r.end() * lam);
-        self.set_reach(within(RANGE_WL, self.reach));
-        self.depth = within(DEPTH_WL, self.depth);
+        self.settle(ctx.cfg);
     }
 
     /// Another range; the send focus stays where its slider can go.
     fn set_reach(&mut self, reach: f64) {
         let plane = self.sends_plane();
         self.reach = reach;
-        let (near, far) = (FOCUS.start() * reach, FOCUS.end() * reach);
+        let range = times(&FOCUS, reach);
         self.focus = if plane {
-            far
+            *range.end()
         } else {
-            self.focus.clamp(near, far)
+            within(range, self.focus)
         };
     }
 
@@ -376,54 +430,27 @@ impl ImageView {
     /// Settings alone, as the panel will show them for this array.
     fn settled(&self, cfg: &Config) -> Self {
         let mut me = Self {
-            scene: self.scene,
-            method: self.method,
-            reach: self.reach,
-            half_angle: self.half_angle,
-            lines: self.lines,
-            planes: self.planes,
-            side: self.side,
-            focus: self.focus,
-            depth: self.depth,
-            burst: self.burst,
-            snr_db: self.snr_db,
-            window: self.window,
-            true_delay: self.true_delay,
-            gap: self.gap,
-            along: self.along,
-            tilt: self.tilt,
-            range_db: self.range_db,
-            map: self.map,
-            depth_gain: self.depth_gain,
-            truth: self.truth,
-            show_ghosts: self.show_ghosts,
-            sweep: self.sweep,
-            solo: self.solo,
             wanted: self.wanted.clone(),
-            laid: self.laid,
             dots: self.dots.clone(),
-            base: self.base,
-            selected: self.selected,
-            dirty_scene: self.dirty_scene,
-            tuned: self.tuned,
-            ..Self::default()
+            run: Run::default(),
+            ..*self
         };
-        me.ready_for(cfg);
+        me.settle(cfg);
         me
     }
 
     /// The method this array can do.
     fn method_for(&self, cfg: &Config) -> Method {
-        match self.method {
-            Method::Slice if matches!(cfg.spec.layout, Layout::Line { .. }) => Method::Sector,
-            Method::Total if cfg.spec.layout.len() > TOTAL_MAX => Method::Sector,
-            m => m,
+        if can(self.method, &cfg.spec.layout) {
+            self.method
+        } else {
+            Method::Sector
         }
     }
 
     /// Why the image is not made the way that was chosen, if so.
     pub fn fallback(&self, cfg: &Config) -> Option<String> {
-        if self.method_for(cfg) == self.method {
+        if can(self.method, &cfg.spec.layout) {
             return None;
         }
         Some(match self.method {
@@ -481,8 +508,16 @@ impl ImageView {
         probe.wavelength() * r / probe.width(0)
     }
 
+    /// Lay the scene out if it is not the one chosen.
+    fn lay_scene(&mut self, cfg: &Config) {
+        if self.dirty_scene {
+            self.make_scene(&Probe::new(&cfg.spec, &cfg.medium, &cfg.dead, 0));
+        }
+    }
+
     fn make_scene(&mut self, probe: &Probe) {
         self.dirty_scene = false;
+        self.drag = None;
         self.scene_gen += 1;
         let (r, selected) = self.laid.take().unwrap_or((self.reach, 0));
         self.selected = selected;
@@ -580,7 +615,7 @@ impl ImageView {
         let probe = Probe::new(&cfg.spec, &cfg.medium, &[], 0);
         let large = Imager::samples(&probe, &self.plan(cfg), self.dots.len()) > SAMPLES;
         if large {
-            (self.live, self.next) = (None, None);
+            (self.run.live, self.run.next) = (None, None);
         }
         large
     }
@@ -598,189 +633,140 @@ impl ImageView {
 
     /// First shots into a blank image.
     fn begin(&mut self, key: Key, im: Imager) {
-        self.next = None;
+        self.run.next = None;
         self.adopt(key, im);
-        self.complete = false;
-        self.rush = false;
-        self.phase = 0.0;
-        self.last_line = usize::MAX;
+        self.run.complete = false;
+        self.run.rush = false;
+        self.run.phase = 0.0;
+        self.run.last_line = None;
     }
 
     /// Advance the scan within the budget.
     fn work(&mut self, ui: &Ui, ctx: &ViewCtx, plan: Plan) {
         let key = self.key_of(ctx, plan);
-        let c = ctx.cfg;
-        let probe = || Probe::new(&c.spec, &c.medium, &c.dead, c.phase_steps);
         let dots = self.scatterers(&plan);
-        let mut budget = BUDGET;
-        if self.live.is_none() {
-            let im = Imager::new(probe(), plan, &dots);
-            self.begin(key.clone(), im);
+        if self.run.live.is_none() {
+            self.begin(key.clone(), imager(ctx.cfg, plan, &dots));
         }
-        let (now, live) = self.live.as_mut().expect("just made");
-        if *now != key {
-            // a finished build beats a fresh start
-            let drop = |n: &(Key, Imager)| n.0 != key && !ctx.interacting;
-            if self.next.as_ref().is_some_and(drop) {
-                self.next = None;
-            }
-            if self.next.is_none() {
-                let only_scene = Key {
-                    scene: now.scene,
-                    ..key.clone()
-                } == *now;
-                let im = if only_scene {
-                    live.restarted(&dots)
-                } else {
-                    Imager::new(probe(), plan, &dots)
-                };
-                self.next = Some((key, im));
-            }
-        } else {
-            self.next = None;
+        let run = &mut self.run;
+        let Some((now, live)) = &mut run.live else {
+            return;
+        };
+        if *now == key {
+            run.next = None;
             if live.scene != dots {
                 live.set_scene(&dots);
-                self.stale.fill(true);
-                self.rush |= self.complete || ctx.interacting;
+                run.stale.fill(true);
+                run.rush |= run.complete || ctx.interacting;
             }
-        }
-        if let Some((_, im)) = &mut self.next {
-            while budget > 0 && im.taken < im.shots() {
-                if !im.busy() {
-                    im.begin(im.taken);
-                }
-                im.run(&mut budget);
-            }
-            if im.taken == im.shots() {
-                let (key, im) = self.next.take().expect("present");
-                self.adopt(key, im);
-                self.stale.fill(false);
-                self.complete = true;
-                self.rush = false;
-                self.shown.got.fill(true);
-                self.refresh(ui, None);
-            }
-            ui.ctx().request_repaint();
+            self.scan(ui, ctx);
             return;
         }
-        self.scan(ui, ctx, budget);
+        // a finished build beats a fresh start
+        if !ctx.interacting && run.next.as_ref().is_some_and(|n| n.0 != key) {
+            run.next = None;
+        }
+        let (_, next) = run.next.get_or_insert_with(|| {
+            let only_scene = Key {
+                scene: now.scene,
+                ..key.clone()
+            } == *now;
+            let im = if only_scene {
+                live.restarted(&dots)
+            } else {
+                imager(ctx.cfg, plan, &dots)
+            };
+            (key, im)
+        });
+        let (all, mut budget) = (next.shots(), BUDGET);
+        add_shots(next, all, &mut budget);
+        if let Some((key, im)) = run.next.take_if(|n| n.1.taken == n.1.shots()) {
+            self.adopt(key, im);
+            self.run.stale.fill(false);
+            self.run.complete = true;
+            self.run.rush = false;
+            self.run.shown.got.fill(true);
+            self.refresh(ui, None);
+        }
+        ui.ctx().request_repaint();
     }
 
     fn adopt(&mut self, key: Key, im: Imager) {
-        self.shown.fit(&im, self.depth_gain);
-        self.stale = vec![true; im.shots()];
-        self.queue.clear();
-        self.live = Some((key, im));
+        self.run.shown.fit(&im, self.depth_gain);
+        self.run.stale = vec![true; im.shots()];
+        self.run.queue.clear();
+        self.run.live = Some((key, im));
     }
 
     /// Take the shots that are due.
-    fn scan(&mut self, ui: &Ui, ctx: &ViewCtx, mut budget: i64) {
+    fn scan(&mut self, ui: &Ui, ctx: &ViewCtx) {
+        let mut budget = BUDGET;
         // endless noisy scans must not starve it
-        if self.complete && !ctx.interacting && self.measure() {
+        if self.run.complete && !ctx.interacting && self.measure() {
             ui.ctx().request_repaint();
             budget /= 4;
         }
         let paused = !ctx.playing;
-        let dt = ctx.t - self.last_t;
+        let follow = self.follows_scan(ctx.cfg).is_some();
+        let run = &mut self.run;
+        let dt = ctx.t - run.last_t;
         // running, the scan goes on where it was; set to a time, it goes there
         let dt = if paused { dt } else { dt.clamp(0.0, 0.2) };
-        self.last_t = ctx.t;
-        self.phase = (self.phase + dt / self.sweep.max(0.1)).max(0.0);
-        let follow = self.follows_scan(ctx.cfg).is_some();
-        let Some((_, im)) = &mut self.live else {
+        run.last_t = ctx.t;
+        run.phase = (run.phase + dt / self.sweep).max(0.0);
+        let Some((_, im)) = &mut run.live else {
             return;
         };
         let n = im.shots();
-        let noisy = im.plan.snr_db.is_finite();
-        let line = if follow {
-            // 0→1→0, like the tab's scan
-            let tri = 1.0 - (2.0 * ctx.scan_phase - 1.0).abs();
-            (tri * (n - 1) as f64).round() as usize
-        } else if im.compounds() {
-            // stops after one image
-            ((self.phase * n as f64) as usize).min(n)
-        } else {
-            self.phase = self.phase.fract();
-            ((self.phase * n as f64) as usize).min(n - 1)
-        };
-        let mut changed = Vec::new();
+        let hurry = run.rush || paused;
         if im.compounds() {
-            let due = if self.rush || paused { n } else { line };
-            while budget > 0 && im.taken < due {
-                if !im.busy() {
-                    im.begin(im.taken);
-                }
-                if im.run(&mut budget) {
-                    changed.push(0);
-                }
+            // stops after one image
+            let line = ((run.phase * n as f64) as usize).min(n);
+            let any = add_shots(im, if hurry { n } else { line }, &mut budget);
+            run.complete = im.taken == n;
+            if run.complete {
+                run.stale.fill(false);
             }
-            self.complete = im.taken == n;
-            if self.complete {
-                self.stale.fill(false);
+            if any {
+                self.refresh(ui, None);
             }
         } else {
-            let from = self.last_line;
-            let mut want = |i: usize| {
-                if (self.stale[i] || noisy) && !self.queue.contains(&i) {
-                    self.queue.push_back(i);
-                }
+            let line = if follow {
+                // 0→1→0, like the tab's scan
+                let tri = 1.0 - (2.0 * ctx.scan_phase - 1.0).abs();
+                (tri * (n - 1) as f64).round() as usize
+            } else {
+                run.phase = run.phase.fract();
+                ((run.phase * n as f64) as usize).min(n - 1)
             };
-            if from == usize::MAX {
-                want(line);
-            } else if from != line {
-                if from < line {
-                    (from + 1..=line).for_each(&mut want);
-                } else if follow {
-                    (line..from).rev().for_each(&mut want);
-                } else {
-                    (from + 1..n).chain(0..=line).for_each(&mut want);
-                }
-            }
-            self.last_line = line;
-            if (self.rush || paused) && self.queue.is_empty() {
-                let stale = self.stale.iter().enumerate();
-                self.queue.extend(stale.filter(|s| *s.1).map(|s| s.0));
-            }
-            while budget > 0 {
-                if !im.busy() {
-                    let Some(i) = self.queue.pop_front() else {
-                        break;
-                    };
-                    im.begin(i);
-                }
-                if im.run(&mut budget) {
-                    let i = im.shot();
-                    self.stale[i] = false;
-                    self.shown.got[i] = true;
-                    changed.push(i);
-                }
-            }
-            if !self.stale.contains(&true) {
-                self.complete = true;
-                self.rush = false;
+            run.pass_to(line, follow);
+            let done = run.renew(hurry, &mut budget);
+            if !done.is_empty() {
+                self.refresh(ui, Some(&done));
             }
         }
-        if (self.rush || paused) && (im.busy() || self.stale.contains(&true)) {
+        let run = &self.run;
+        let busy = run.live.as_ref().is_some_and(|l| l.1.busy());
+        if (run.rush || paused) && (busy || run.stale.contains(&true)) {
             ui.ctx().request_repaint();
         }
-        if !changed.is_empty() {
-            self.refresh(ui, Some(changed));
-        }
         // first pass: spare time only
-        if !self.complete && budget > BUDGET / 2 && !ctx.interacting && self.measure() {
+        if !self.run.complete && budget > BUDGET / 2 && !ctx.interacting && self.measure() {
             ui.ctx().request_repaint();
         }
     }
 
     /// New pixels to levels to texture.
-    fn refresh(&mut self, ui: &Ui, changed: Option<Vec<usize>>) {
-        let Some((_, im)) = &self.live else {
+    ///
+    /// `changed`: lines or points, all without it.
+    fn refresh(&mut self, ui: &Ui, changed: Option<&[usize]>) {
+        let Some((_, im)) = &self.run.live else {
             return;
         };
-        let paint = self.painting();
-        let s = &mut self.shown;
+        let paint = Some(self.painting());
+        let s = &mut self.run.shown;
         let lines = im.plan.method == Method::Sector;
-        match (&changed, im.plan.method) {
+        match (changed, im.plan.method) {
             (Some(cols), Method::Sector) => {
                 for &c in cols {
                     for r in 0..s.h {
@@ -795,7 +781,7 @@ impl ImageView {
             }
         }
         let peak = s.level.iter().copied().fold(f32::MIN, f32::max);
-        let zero = if self.complete || im.compounds() {
+        let zero = if self.run.complete || im.compounds() {
             peak
         } else {
             // first pass: a focused echo's level
@@ -810,7 +796,7 @@ impl ImageView {
         match (&mut s.tex, changed) {
             (Some(tex), Some(cols)) if !whole => {
                 let lut = lut(self.map, &self.pal);
-                for c in cols {
+                for &c in cols {
                     let px = (0..s.h).map(|r| s.level[r * s.w + c]);
                     let px = px.map(|l| shade(&lut, l - s.zero, self.range_db)).collect();
                     let img = ColorImage::new([1, s.h], px);
@@ -826,12 +812,11 @@ impl ImageView {
     }
 
     /// What the painted image depends on.
-    fn painting(&self) -> Option<Look> {
-        let key = self.pal.key();
-        Some((self.map, self.range_db, self.depth_gain, key))
+    fn painting(&self) -> Look {
+        (self.map, self.range_db, self.depth_gain, self.pal.key())
     }
 
-    /// Dot whose resolution is reported.
+    /// Place of the dot whose resolution is reported.
     fn chosen(&self, plan: &Plan) -> Option<V3> {
         let d = self.dots.get(self.selected).or(self.dots.first())?;
         Some(self.world(d, plan))
@@ -841,18 +826,17 @@ impl ImageView {
     ///
     /// False when there is nothing left.
     fn measure(&mut self) -> bool {
-        let Some((key, im)) = &self.live else {
+        let Some((key, im)) = &self.run.live else {
             return false;
         };
         let Some(at) = self.chosen(&im.plan) else {
-            self.facts = Facts::default();
+            self.run.facts = Facts::default();
             return false;
         };
-        let f = &mut self.facts;
+        let f = &mut self.run.facts;
         let same = |k: &(Key, V3)| {
-            let scene = key.scene;
             let old = Key {
-                scene,
+                scene: key.scene,
                 ..k.0.clone()
             };
             old == *key && k.1 == at
@@ -861,7 +845,6 @@ impl ImageView {
             *f = Facts {
                 key: Some((key.clone(), at)),
                 lone: Some(Lone::new(&im.probe, &im.plan, at)),
-                at,
                 ..Default::default()
             };
         } else if let Some(lone) = &mut f.lone {
@@ -877,12 +860,67 @@ impl ImageView {
                     .map(|g| (g, db(lone.value(g))))
                     .max_by(|a, b| a.1.total_cmp(&b.1));
                 f.lone = None;
-                f.done = true;
             }
         } else {
             return false;
         }
         true
+    }
+}
+
+impl Run {
+    /// Queue the lines between the last one and `line`.
+    ///
+    /// `back`: the scan swings to and fro, else it starts over.
+    fn pass_to(&mut self, line: usize, back: bool) {
+        let Some((_, im)) = &self.live else { return };
+        let n = im.shots();
+        let noisy = im.plan.snr_db.is_finite();
+        let passed: Vec<usize> = match self.last_line.replace(line) {
+            None => vec![line],
+            Some(from) if from <= line => (from + 1..=line).collect(),
+            // the image before may have had more lines
+            Some(from) if back => (line..from.min(n)).rev().collect(),
+            Some(from) => (from + 1..n).chain(0..=line).collect(),
+        };
+        for i in passed {
+            if (self.stale[i] || noisy) && !self.queue.contains(&i) {
+                self.queue.push_back(i);
+            }
+        }
+    }
+
+    /// Scan what is queued while the budget lasts; returns the lines done.
+    ///
+    /// `hurry`: all that is stale, not only what the sweep has passed.
+    fn renew(&mut self, hurry: bool, budget: &mut i64) -> Vec<usize> {
+        let mut done = Vec::new();
+        let Some((_, im)) = &mut self.live else {
+            return done;
+        };
+        if hurry && self.queue.is_empty() {
+            self.queue
+                .extend((0..self.stale.len()).filter(|&i| self.stale[i]));
+        }
+        while *budget > 0 {
+            if !im.busy() {
+                let Some(i) = self.queue.pop_front() else {
+                    break;
+                };
+                im.begin(i);
+            }
+            if im.run(budget) {
+                let i = im.shot();
+                self.stale[i] = false;
+                self.shown.got[i] = true;
+                done.push(i);
+            }
+        }
+        if !self.stale.contains(&true) {
+            self.complete = true;
+            self.rush = false;
+        }
+        done
     }
 }
 
@@ -966,35 +1004,25 @@ fn lut(map: Map, pal: &Palette) -> Lut {
         [250, 193, 39],
         [252, 255, 164],
     ];
-    if pal.look.restyled() {
-        // floor clear, strong echoes darkest or brightest
-        return std::array::from_fn(|i| {
-            let x = i as f32 / 255.0;
-            let end = match map {
-                Map::Grey => pal.ink,
-                Map::Heat if pal.look.look.scheme() != Scheme::Theme => pal.level(x),
-                Map::Heat => {
-                    let k = 7.0 * if pal.dark { x } else { 1.0 - x };
-                    let j = (k as usize).min(6);
-                    let c = |s: [u8; 3]| Color32::from_rgb(s[0], s[1], s[2]);
-                    mix(c(HEAT[j]), c(HEAT[j + 1]), k - j as f32)
-                }
-            };
-            let share = match map {
-                Map::Grey => x,
-                Map::Heat => (2.2 * x).min(1.0),
-            };
-            mix(pal.bg, end, share)
-        });
-    }
-    std::array::from_fn(|i| match map {
-        Map::Grey => Color32::from_gray(i as u8),
-        Map::Heat => {
-            let x = i as f32 / 255.0 * 7.0;
-            let k = (x as usize).min(6);
-            let c = |s: [u8; 3]| Color32::from_rgb(s[0], s[1], s[2]);
-            mix(c(HEAT[k]), c(HEAT[k + 1]), x - k as f32)
-        }
+    let heat = |x: f32| {
+        let k = 7.0 * x;
+        let i = (k as usize).min(6);
+        let c = |s: [u8; 3]| Color32::from_rgb(s[0], s[1], s[2]);
+        mix(c(HEAT[i]), c(HEAT[i + 1]), k - i as f32)
+    };
+    let restyled = pal.look.restyled();
+    let own = pal.look.look.scheme() != Scheme::Theme;
+    std::array::from_fn(|i| {
+        let x = i as f32 / 255.0;
+        // restyled: floor clear, strong echoes darkest or brightest
+        let (end, share) = match map {
+            Map::Grey if !restyled => return Color32::from_gray(i as u8),
+            Map::Heat if !restyled => return heat(x),
+            Map::Grey => (pal.ink, x),
+            Map::Heat if own => (pal.level(x), (2.2 * x).min(1.0)),
+            Map::Heat => (heat(if pal.dark { x } else { 1.0 - x }), (2.2 * x).min(1.0)),
+        };
+        mix(pal.bg, end, share)
     })
 }
 
@@ -1035,11 +1063,11 @@ fn ring(p: &Painter, at: Pos2, r: f32, ink: [Color32; 2], dashed: bool, width: f
     }
 }
 
-/// Text with a halo patch.
-fn tag(p: &Painter, at: Pos2, anchor: Align2, text: &str, ink: [Color32; 2]) {
+/// Text on a halo patch, right of `at`.
+fn tag(p: &Painter, at: Pos2, text: &str, ink: [Color32; 2]) {
     let [color, halo] = ink;
     let g = p.layout_no_wrap(text.to_owned(), FontId::proportional(11.0), color);
-    let r = anchor.anchor_size(at, g.size());
+    let r = Align2::LEFT_CENTER.anchor_size(at, g.size());
     p.rect_filled(
         r.expand2(vec2(3.0, 1.0)),
         2.0,
@@ -1051,7 +1079,7 @@ fn tag(p: &Painter, at: Pos2, anchor: Align2, text: &str, ink: [Color32; 2]) {
 impl ImageView {
     /// Sector mesh; Cartesian images: one quad.
     fn paint_image(&self, plot: &Plot, im: &Imager, k: f64) {
-        let Some(tex) = &self.shown.tex else {
+        let Some(tex) = &self.run.shown.tex else {
             return;
         };
         let p = &im.plan;
@@ -1102,11 +1130,11 @@ impl ImageView {
         plot.clipped().add(Shape::mesh(mesh));
     }
 
-    /// Elements, dead ones hollow.
+    /// Elements; dead ones are faint.
     fn paint_array(&self, plot: &Plot, ctx: &ViewCtx, im: &Imager, k: f64) {
         let paint = plot.clipped();
         let slice = im.plan.method == Method::Slice;
-        let firing = (im.plan.method == Method::Total && !self.complete)
+        let firing = (im.plan.method == Method::Total && !self.run.complete)
             .then(|| im.probe.live().nth(im.taken))
             .flatten();
         let y0 = plot.y_px(0.0);
@@ -1138,8 +1166,8 @@ impl ImageView {
         let line = Stroke::new(1.4, beam);
         match p.method {
             Method::Sector => {
-                let i = self.last_line.min(im.w - 1);
-                let (s, c) = p.line_angle(i).sin_cos();
+                let Some(i) = self.run.last_line else { return };
+                let (s, c) = p.line_angle(i.min(im.w - 1)).sin_cos();
                 let end = plot.pos(p.reach * s * k, p.reach * c * k);
                 paint.line_segment([plot.pos(0.0, 0.0), end], line);
                 if p.focus <= p.reach {
@@ -1147,7 +1175,7 @@ impl ImageView {
                     paint.circle_filled(f, 3.0, beam);
                 }
             }
-            Method::Planes if !self.complete => {
+            Method::Planes if !self.run.complete => {
                 let a = p.plane_angle(im.taken.min(im.shots() - 1), &im.probe);
                 let (s, c) = a.sin_cos();
                 let half = 0.5 * im.probe.width(0);
@@ -1157,8 +1185,9 @@ impl ImageView {
                     paint.line_segment([at(-half), at(half)], line);
                 }
             }
-            Method::Slice if self.last_line != usize::MAX => {
-                let q = im.place(self.last_line % im.w, self.last_line / im.w);
+            Method::Slice => {
+                let Some(i) = self.run.last_line else { return };
+                let q = im.place(i % im.w, i / im.w);
                 let c = plot.pos(q[0] * k, q[1] * k);
                 for d in [vec2(9.0, 0.0), vec2(0.0, 9.0)] {
                     paint.line_segment([c - d, c + d], line);
@@ -1201,13 +1230,7 @@ impl ImageView {
                         ring(paint, q, 8.0, [m.ghost, m.halo], true, 1.2);
                     }
                     if !named {
-                        tag(
-                            paint,
-                            q + vec2(12.0, 0.0),
-                            Align2::LEFT_CENTER,
-                            "ghost",
-                            [m.ghost, m.halo],
-                        );
+                        tag(paint, q + vec2(12.0, 0.0), "ghost", [m.ghost, m.halo]);
                         named = true;
                     }
                 }
@@ -1267,10 +1290,71 @@ impl ImageView {
         paint.text(at, Align2::LEFT_TOP, "dB", font, pal.ink);
     }
 
+    /// Image, axes and marks; `shown`: what the plot was made for.
+    fn paint_map(&self, ui: &Ui, ctx: &ViewCtx, plot: &Plot, im: &Imager, shown: &Plan) {
+        let (k, name) = unit(shown.reach);
+        plot.background();
+        plot.x_axis(&format!("x, {name}"), tick_label);
+        let upright = if shown.method == Method::Slice {
+            format!("y, {name}")
+        } else {
+            format!("depth z, {name}")
+        };
+        if plot.pal.look.quiet {
+            plot.y_axis("");
+            let at = plot.frame.left_top() + vec2(-30.0, -4.0);
+            let font = FontId::proportional(12.0);
+            plot.painter()
+                .text(at, Align2::LEFT_BOTTOM, upright, font, plot.pal.ink);
+        } else {
+            plot.y_axis(&upright);
+        }
+        if im.plan == *shown {
+            self.paint_image(plot, im, k);
+            self.paint_array(plot, ctx, im, k);
+            self.paint_beam(plot, im, k);
+            self.paint_marks(plot, im, k);
+        } else {
+            // axes catch up next frame
+            ui.ctx().request_repaint();
+        }
+        plot.border();
+    }
+
+    /// Notes on the image: what it is, how far the next one is, the place under the pointer.
+    fn caption(&self, plot: &Plot, shown: &Plan, hover: Option<Pos2>) {
+        let frame = plot.frame;
+        let (k, _) = unit(shown.reach);
+        if !plot.pal.look.quiet {
+            plot.boxed_text(
+                frame.left_bottom() + vec2(6.0, -4.0),
+                Align2::LEFT_BOTTOM,
+                "Point scatterers, single scattering",
+                plot.pal.weak,
+            );
+        }
+        if let Some((_, next)) = &self.run.next {
+            let part = next.taken as f64 / next.shots() as f64;
+            let text = format!("updating, {:.0} %", 100.0 * part);
+            let at = pos2(frame.center().x, frame.top() + 4.0);
+            plot.boxed_text(at, Align2::CENTER_TOP, &text, plot.pal.mark);
+        }
+        if let Some(q) = hover {
+            let (x, y) = (plot.x_at(q.x) / k, plot.y_at(q.y) / k);
+            let text = if shown.method == Method::Slice {
+                format!("x {}  y {}", fmt::metres(x), fmt::metres(y))
+            } else {
+                let r = x.hypot(y);
+                format!("{} at {}", fmt::metres(r), degrees(x.atan2(y)))
+            };
+            let at = frame.right_top() + vec2(-6.0, 4.0);
+            plot.boxed_text(at, Align2::RIGHT_TOP, &text, plot.pal.ink);
+        }
+    }
+
     /// Column (or slice row) to plot.
     fn a_line(&self, plot: &Plot, im: &Imager, k: f64, hover: Option<Pos2>) -> usize {
         let p = &im.plan;
-        let slice = p.method == Method::Slice;
         let pick = |x: f64, y: f64| {
             let near = |u: f64, n: usize| (u * n as f64).clamp(0.0, n as f64 - 1.0) as usize;
             let w = 2.0 * p.half_width();
@@ -1288,24 +1372,22 @@ impl ImageView {
         if let Some(q) = hover {
             return pick(plot.x_at(q.x) / k, plot.y_at(q.y) / k);
         }
-        if p.method == Method::Sector && self.last_line < im.w {
-            return self.last_line;
+        // the last one may be of an image with more lines
+        match (p.method, self.run.last_line) {
+            (Method::Sector, Some(i)) if i < im.w => i,
+            (Method::Slice, Some(i)) if i < im.w * im.h => i / im.w,
+            _ => self.chosen(p).map_or(im.w / 2, |c| {
+                let (a, b) = Self::flat(c, p);
+                pick(a, b)
+            }),
         }
-        // may be left from an image with more points
-        if slice && self.last_line < im.w * im.h {
-            return self.last_line / im.w;
-        }
-        self.chosen(p).map_or(im.w / 2, |c| {
-            let (a, b) = Self::flat(c, p);
-            pick(a, b)
-        })
     }
 
     fn paint_a_scan(&self, ui: &Ui, rect: Rect, im: &Imager, line: usize) {
         let p = &im.plan;
         let slice = p.method == Method::Slice;
         let (k, name) = unit(p.reach);
-        let s = &self.shown;
+        let s = &self.run.shown;
         let half = p.half_width() * k;
         let x = if slice {
             (-half, half)
@@ -1482,29 +1564,15 @@ fn dots(now: &[Dot], s: &mut Fields) -> Vec<Dot> {
     list.iter().filter(|d| good(d)).map(dot).collect()
 }
 
-fn chips<T: PartialEq + Copy>(ui: &mut Ui, now: &mut T, list: &[(T, &str, &str)]) -> bool {
-    let mut hit = false;
-    ui.horizontal_wrapped(|ui| {
-        for &(v, name, about) in list {
-            let r = ui.selectable_label(*now == v, name).on_hover_text(about);
-            if r.clicked() && *now != v {
-                *now = v;
-                hit = true;
-            }
-        }
-    });
-    hit
-}
-
 /// `most`: a word for the top of the range.
 fn length(
     ui: &mut Ui,
     v: &mut f64,
-    range: (f64, f64),
+    range: RangeInclusive<f64>,
     name: &str,
     most: Option<(&'static str, &'static str)>,
 ) {
-    let (top, range) = (range.1, range.0..=range.1);
+    let top = *range.end();
     let mut how = Reads::new("m", range.clone()).shown(move |v| match most {
         Some((m, _)) if v > 0.9975 * top => m.into(),
         _ => fmt::automatic(|| fmt::metres(v)),
@@ -1512,7 +1580,12 @@ fn length(
     if let Some((_, word)) = most {
         how = how.word(word, top);
     }
-    ui.add(slider(v, range).logarithmic(true).text(name).reads(how));
+    ui.add(
+        Slider::new(v, range)
+            .logarithmic(true)
+            .text(name)
+            .reads(how),
+    );
 }
 
 impl View for ImageView {
@@ -1529,15 +1602,8 @@ impl View for ImageView {
     }
 
     fn settings(&self, s: &mut Fields, cfg: &Config) -> Box<dyn View> {
-        let scenes = [
-            (Scene::Point, "point"),
-            (Scene::Pair, "pair"),
-            (Scene::Phantom, "phantom"),
-            (Scene::Plate, "plate"),
-            (Scene::Circle, "pipe"),
-            (Scene::Rods, "rods"),
-            (Scene::Custom, "custom"),
-        ];
+        let mut scenes = SCENES.map(|(name, _, scene)| (scene, name)).to_vec();
+        scenes.push((Scene::Custom, "custom"));
         let methods = [
             (Method::Sector, "sector"),
             (Method::Planes, "plane-waves"),
@@ -1554,9 +1620,9 @@ impl View for ImageView {
         let far = || Num(1e-7..=AFAR, "m");
         let length = |s: &mut Fields, key: &str, now: f64, range: RangeInclusive<f64>| {
             let x = s.get(key, now, far());
-            let (lo, hi) = (range.start() * lam, range.end() * lam);
-            if s.is_new(key) && !(lo..=hi).contains(&x) {
-                let (lo, hi) = (at_least(lo), at_most(hi));
+            let range = times(&range, lam);
+            if s.is_new(key) && !range.contains(&x) {
+                let (lo, hi) = (at_least(*range.start()), at_most(*range.end()));
                 let e = format!("must be between {lo} and {hi} m at this wavelength; got {x}");
                 s.refuse(key, &e);
             }
@@ -1564,10 +1630,11 @@ impl View for ImageView {
         };
         let reach = length(s, "range", now.reach, RANGE_WL);
         let depth = length(s, "slice_depth", now.depth, DEPTH_WL);
+        let foci = times(&FOCUS, reach);
         let focus = (!now.sends_plane()).then_some(now.focus);
         let focus = s.get("send_focus", focus, Or("plane", far()));
-        if let Some(f) = focus.filter(|f| *f < FOCUS.start() * reach && s.is_new("send_focus")) {
-            let least = at_least(FOCUS.start() * reach);
+        if let Some(f) = focus.filter(|f| f < foci.start() && s.is_new("send_focus")) {
+            let least = at_least(*foci.start());
             let e = format!("must be \"plane\" or at least {least} m; got {f}");
             s.refuse("send_focus", &e);
         }
@@ -1580,7 +1647,7 @@ impl View for ImageView {
         } else {
             2.0 * now.base
         };
-        let fits = |x: f64| x.clamp(FAR_WL.start() * lam, FAR_WL.end() * lam);
+        let fits = |x: f64| within(times(&FAR_WL, lam), x);
         let at = fits(length(s, "scene_range", fits(at), FAR_WL));
         let chosen = match now.laid {
             Some((_, i)) if now.dirty_scene => i,
@@ -1600,9 +1667,7 @@ impl View for ImageView {
             lines: s.get("lines", now.lines, Num(LINES, "")),
             planes: s.get("plane_waves", now.planes, Num(PLANES, "")),
             side: s.get("slice_points", now.side, Num(SIDE, "")),
-            focus: focus
-                .unwrap_or(FOCUS.end() * reach)
-                .clamp(FOCUS.start() * reach, FOCUS.end() * reach),
+            focus: focus.map_or(*foci.end(), |f| within(foci.clone(), f)),
             depth,
             burst: Burst {
                 cycles: s.get("burst_cycles", now.burst.cycles, Num(CYCLES, "")),
@@ -1635,7 +1700,14 @@ impl View for ImageView {
     }
 
     fn settle(&mut self, cfg: &Config) {
-        self.ready_for(cfg);
+        self.tune(cfg);
+        for (key, value) in std::mem::take(&mut self.wanted) {
+            self.adjust(&key, &value);
+        }
+        // near wavelengths share one tuning
+        let lam = cfg.medium.wavelength(cfg.spec.freq_hz);
+        self.set_reach(within(times(&RANGE_WL, lam), self.reach));
+        self.depth = within(times(&DEPTH_WL, lam), self.depth);
     }
 
     fn succeed(&mut self, old: &mut dyn View) {
@@ -1660,32 +1732,21 @@ impl View for ImageView {
             self.scene_gen += 1;
         }
         self.full = old.full && self.dots.len() >= DOTS;
-        (self.live, self.next) = (old.live.take(), old.next.take());
-        self.stale = std::mem::take(&mut old.stale);
-        self.queue = std::mem::take(&mut old.queue);
-        (self.rush, self.complete) = (old.rush, old.complete);
-        (self.phase, self.last_t) = (old.phase, old.last_t);
-        self.last_line = old.last_line;
-        self.shown = std::mem::take(&mut old.shown);
-        self.facts = std::mem::take(&mut old.facts);
+        self.run = std::mem::take(&mut old.run);
     }
 
     fn work_out(&mut self, ctx: &ViewCtx) {
         self.ready(ctx);
         let c = ctx.cfg;
-        if self.dirty_scene {
-            self.make_scene(&Probe::new(&c.spec, &c.medium, &c.dead, 0));
-        }
+        self.lay_scene(c);
         if self.too_large(c) {
             return;
         }
         let plan = self.plan(c);
         let key = self.key_of(ctx, plan);
         // the image on show may still be of the array before
-        if self.live.as_ref().is_none_or(|l| l.0 != key) {
-            let probe = Probe::new(&c.spec, &c.medium, &c.dead, c.phase_steps);
-            let im = Imager::new(probe, plan, &self.scatterers(&plan));
-            self.begin(key, im);
+        if self.run.live.as_ref().is_none_or(|l| l.0 != key) {
+            self.begin(key, imager(c, plan, &self.scatterers(&plan)));
         }
         // a handful of slices, one per frame when drawn
         for _ in 0..8 {
@@ -1697,239 +1758,28 @@ impl View for ImageView {
 
     fn controls(&mut self, ui: &mut Ui, ctx: &ViewCtx) {
         self.ready(ctx);
-        let lam = ctx.solved.wavelength;
-        let line_array = matches!(ctx.cfg.spec.layout, Layout::Line { .. });
-        let small = ctx.cfg.spec.layout.len() <= TOTAL_MAX;
         ui.weak("Aims the array itself; the Drive target is not used.");
         ui.label("Scatterers");
-        let mut scene = self.scene;
-        let hit = chips(
-            ui,
-            &mut scene,
-            &[
-                (Scene::Point, "point", "One small reflector"),
-                (Scene::Pair, "pair", "Can the array tell them apart?"),
-                (Scene::Phantom, "phantom", "Points with widening gaps"),
-                (Scene::Plate, "plate", "Flat reflector: a mirror for sound"),
-                (Scene::Circle, "pipe", "Round outline"),
-                (Scene::Rods, "rods", "Two targets 10° either side"),
-            ],
-        );
-        let mut shape = hit;
-        if scene == Scene::Pair {
-            ui.horizontal(|ui| {
-                shape |= ui
-                    .selectable_value(&mut self.along, false, "across")
-                    .changed();
-                shape |= ui
-                    .selectable_value(&mut self.along, true, "along")
-                    .changed();
-            });
-            let s = slider(&mut self.gap, GAP).text("gap ÷ λR/D");
-            shape |= ui.add(s.unit("", GAP)).changed();
-        }
-        if scene == Scene::Plate {
-            let s = slider(&mut self.tilt, TILT)
-                .text("tilt")
-                .reads(crate::panels::degrees(TILT).shown(degrees));
-            shape |= ui.add(s).changed();
-        }
-        if shape {
-            self.scene = scene;
-            self.dirty_scene = true;
-            self.full = false;
-        }
-        ui.weak("Click adds, drag moves, right-click removes.");
-        if self.full {
-            warn(
-                ui,
-                format!("A project holds {DOTS} points and this one is full."),
-            );
-        }
-        if let Some(d) = self.dots.get(self.selected).copied() {
-            ui.horizontal(|ui| {
-                let mut db = d.db;
-                let s = slider(&mut db, ECHO_DB).suffix(" dB");
-                if ui.add(s.text("echo").unit("dB", ECHO_DB)).changed() {
-                    for o in self.dots.iter_mut().filter(|o| o.group == d.group) {
-                        o.db = db;
-                    }
-                    self.edited();
-                }
-            });
-        }
+        self.scene_controls(ui);
         ui.separator();
         ui.label("Method");
-        ui.horizontal_wrapped(|ui| {
-            let list = [
-                (Method::Sector, "sector", true, "One focused shot per line"),
-                (
-                    Method::Planes,
-                    "plane waves",
-                    true,
-                    "Few tilted shots, summed: fast",
-                ),
-                (
-                    Method::Total,
-                    "total focus",
-                    small,
-                    "Each element fires alone; sharp everywhere",
-                ),
-                (
-                    Method::One,
-                    "one shot",
-                    true,
-                    "Middle element fires, all listen: one-way beams",
-                ),
-                (
-                    Method::Slice,
-                    "x–y slice",
-                    !line_array,
-                    "C-scan: one shot per point",
-                ),
-            ];
-            for (m, name, ok, about) in list {
-                let r = ui.add_enabled(ok, egui::Button::selectable(self.method == m, name));
-                let why = if m == Method::Total {
-                    "Up to 128 elements"
-                } else {
-                    "Needs a 2-D array"
-                };
-                let r = r.on_hover_text(about).on_disabled_hover_text(why);
-                if r.clicked() {
-                    self.method = m;
-                }
-            }
-        });
-        if let Some(why) = self.fallback(ctx.cfg) {
-            warn(ui, format!("Shown is a sector scan: {why}."));
-        }
-        let method = self.method_for(ctx.cfg);
-        if method == Method::Slice {
-            length(
-                ui,
-                &mut self.depth,
-                (DEPTH_WL.start() * lam, DEPTH_WL.end() * lam),
-                "slice depth",
-                None,
-            );
-        } else {
-            let mut reach = self.reach;
-            length(
-                ui,
-                &mut reach,
-                (RANGE_WL.start() * lam, RANGE_WL.end() * lam),
-                "range",
-                None,
-            );
-            self.set_reach(reach);
-        }
-        let follow = self.follows_scan(ctx.cfg);
-        ui.add_enabled(
-            follow.is_none(),
-            slider(&mut self.half_angle, HALF_ANGLE)
-                .text("view angle")
-                .reads(
-                    crate::panels::degrees(HALF_ANGLE)
-                        .shown(|v| format!("±{:.0}°", v.to_degrees())),
-                ),
-        );
-        if let Some(half) = follow {
-            let text = format!(
-                "Not used now: the view follows the scan, ±{}.",
-                degrees(half)
-            );
-            note(ui, text);
-        }
-        match method {
-            Method::Sector => {
-                ui.add(crate::panels::plain(&mut self.lines, LINES, "lines"));
-                let r = self.reach;
-                length(
-                    ui,
-                    &mut self.focus,
-                    (FOCUS.start() * r, FOCUS.end() * r),
-                    "send focus",
-                    Some(("∞ (plane)", "plane")),
-                );
-            }
-            Method::Planes => {
-                ui.add(crate::panels::plain(
-                    &mut self.planes,
-                    PLANES,
-                    "plane waves",
-                ));
-            }
-            Method::Slice => {
-                ui.add(crate::panels::plain(
-                    &mut self.side,
-                    SIDE,
-                    "points per side",
-                ));
-            }
-            Method::Total | Method::One => {}
-        }
+        self.method_controls(ui, ctx.cfg);
         ui.separator();
         ui.label("Pulse");
-        ui.add(
-            slider(&mut self.burst.cycles, CYCLES)
-                .logarithmic(true)
-                .text("burst, cycles")
-                .reads(Reads::new("cycles", CYCLES).fixed(1)),
-        );
-        ui.add(
-            slider(&mut self.burst.band, BAND)
-                .logarithmic(true)
-                .text("bandwidth")
-                .reads(Reads::new("%", BAND).per(0.01).shown(fmt::percent)),
-        )
-        .on_hover_text("Transducer, −6 dB, one way. 40 kHz parts: 3 to 5 %.");
-        ui.checkbox(&mut self.true_delay, "true time delays")
-            .on_hover_text("Off: phase shifts only, as with a shared burst gate.");
-        ui.add(
-            slider(&mut self.snr_db, SNR_DB).text("SNR").reads(
-                Reads::new("dB", SNR_DB)
-                    .word("no noise", NO_NOISE)
-                    .shown(|v| match v >= NO_NOISE {
-                        true => "no noise".into(),
-                        false => format!("{v:.0} dB"),
-                    }),
-            ),
-        )
-        .on_hover_text("Strongest echo at one receiver, before summing.");
-        ui.horizontal(|ui| {
-            ui.label("Receive window");
-            ui.selectable_value(&mut self.window, Window::None, "none");
-            ui.selectable_value(&mut self.window, Window::Hann, "Hann");
-        });
+        self.pulse_controls(ui);
         ui.separator();
         ui.label("Display");
-        let range = slider(&mut self.range_db, RANGE_DB).text("dynamic range, dB");
-        ui.add(range.unit("dB", RANGE_DB));
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.map, Map::Heat, "heat");
-            ui.selectable_value(&mut self.map, Map::Grey, "grey");
-            ui.checkbox(&mut self.depth_gain, "depth gain")
-                .on_hover_text("Undo spreading and absorption, noise too.");
-        });
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut self.truth, "truth");
-            ui.checkbox(&mut self.show_ghosts, "ghosts")
-                .on_hover_text("Grating-lobe copies, predicted from the pitch.");
-        });
-        if follow.is_none() {
-            let sweep = slider(&mut self.sweep, SWEEP).text("s per image");
+        self.display_controls(ui);
+        if self.follows_scan(ctx.cfg).is_none() {
+            let sweep = Slider::new(&mut self.sweep, SWEEP).text("s per image");
             ui.add(sweep.unit("s", SWEEP));
         }
     }
 
     fn show(&mut self, ui: &mut Ui, ctx: &ViewCtx) {
         self.ready(ctx);
-        let mut plan = self.plan(ctx.cfg);
-        if self.dirty_scene {
-            let c = ctx.cfg;
-            self.make_scene(&Probe::new(&c.spec, &c.medium, &c.dead, 0));
-        }
+        let plan = self.plan(ctx.cfg);
+        self.lay_scene(ctx.cfg);
         let outer = ui.available_rect_before_wrap();
         ui.allocate_rect(outer, Sense::hover());
         if self.too_large(ctx.cfg) {
@@ -1965,83 +1815,25 @@ impl View for ImageView {
             return;
         }
         // the shown image may lag the controls
-        let shown = self.live.as_ref().map_or(plan, |l| l.1.plan);
-        let (k, name) = unit(shown.reach);
+        let shown = self.run.live.as_ref().map_or(plan, |l| l.1.plan);
+        let (k, _) = unit(shown.reach);
         let half = shown.half_width() * k;
-        let slice = shown.method == Method::Slice;
-        let plot = if slice {
+        let plot = if shown.method == Method::Slice {
             equal_plot(ui, frame, (-half, half), (-half, half))
         } else {
             let far = shown.reach * k;
             equal_plot(ui, frame, (-half, half), (far, -0.03 * far))
         };
         let hover = self.edit(ui, &plot, &shown, k);
-        if self.live.is_none() {
-            plan = self.plan(ctx.cfg);
-        }
         self.work(ui, ctx, plan);
-        let paint = self.painting();
-        if self.shown.paint != paint {
-            if let Some((_, im)) = &self.live {
-                self.shown.make_gain(im, self.depth_gain);
-                let fresh = self.shown.paint.is_none();
-                self.restyle(ui, fresh);
-            }
+        if self.run.shown.paint != Some(self.painting()) {
+            self.restyle(ui);
         }
-        let Some((_, im)) = &self.live else {
+        let Some((_, im)) = &self.run.live else {
             return;
         };
-        plot.background();
-        plot.x_axis(&format!("x, {name}"), tick_label);
-        let upright = if slice {
-            format!("y, {name}")
-        } else {
-            format!("depth z, {name}")
-        };
-        if quiet {
-            plot.y_axis("");
-            let at = frame.left_top() + vec2(-30.0, -4.0);
-            let font = FontId::proportional(12.0);
-            plot.painter()
-                .text(at, Align2::LEFT_BOTTOM, upright, font, plot.pal.ink);
-        } else {
-            plot.y_axis(&upright);
-        }
-        if im.plan == shown {
-            self.paint_image(&plot, im, k);
-            self.paint_array(&plot, ctx, im, k);
-            self.paint_beam(&plot, im, k);
-            self.paint_marks(&plot, im, k);
-        } else {
-            // axes catch up next frame
-            ui.ctx().request_repaint();
-        }
-        plot.border();
-        if !quiet {
-            plot.boxed_text(
-                frame.left_bottom() + vec2(6.0, -4.0),
-                Align2::LEFT_BOTTOM,
-                "Point scatterers, single scattering",
-                plot.pal.weak,
-            );
-        }
-        if let Some((_, next)) = &self.next {
-            let part = next.taken as f64 / next.shots() as f64;
-            let text = format!("updating, {:.0} %", 100.0 * part);
-            let at = pos2(frame.center().x, frame.top() + 4.0);
-            plot.boxed_text(at, Align2::CENTER_TOP, &text, plot.pal.mark);
-        }
-        if let Some(q) = hover {
-            let (x, y) = (plot.x_at(q.x) / k, plot.y_at(q.y) / k);
-            let text = if slice {
-                format!("x {}  y {}", fmt::metres(x), fmt::metres(y))
-            } else {
-                let r = x.hypot(y);
-                format!("{} at {}", fmt::metres(r), degrees(x.atan2(y)))
-            };
-            let at = frame.right_top() + vec2(-6.0, 4.0);
-            plot.boxed_text(at, Align2::RIGHT_TOP, &text, plot.pal.ink);
-        }
+        self.paint_map(ui, ctx, &plot, im, &shown);
+        self.caption(&plot, &shown, hover);
         self.scale_bar(ui, frame, &plot.pal);
         if self.solo {
             return;
@@ -2056,19 +1848,14 @@ impl View for ImageView {
 
     fn readout(&self, ctx: &ViewCtx) -> Vec<(String, String)> {
         let plan = self.plan(ctx.cfg);
-        let Some((_, im)) = &self.live else {
+        let Some((_, im)) = &self.run.live else {
             return Vec::new();
         };
         let probe = &im.probe;
         let mut out: Vec<(String, String)> = Vec::new();
         let mut row = |a: &str, b: String| out.push((a.into(), b));
-        let method = match plan.method {
-            Method::Sector => "sector",
-            Method::Planes => "plane waves",
-            Method::Total => "total focus",
-            Method::One => "one shot",
-            Method::Slice => "x–y slice",
-        };
+        let method = METHODS.iter().find(|m| m.0 == plan.method);
+        let method = method.map_or("", |m| m.1);
         let why = self.fallback(ctx.cfg);
         let why = why.map_or(String::new(), |why| format!(": {why}"));
         row("Method", format!("{method}{why}"));
@@ -2077,14 +1864,14 @@ impl View for ImageView {
             None => "",
         };
         row("View angle", format!("±{}{by}", degrees(plan.half_angle)));
-        let f = &self.facts;
+        let f = &self.run.facts;
         let width = |w: Option<f64>| match w {
             Some(w) if w.is_finite() => fmt::metres(w),
             Some(_) => "not resolved".into(),
             None => "…".into(),
         };
         if !self.dots.is_empty() {
-            let r = norm(f.at);
+            let r = f.key.as_ref().map_or(0.0, |k| norm(k.1));
             row("Point at", fmt::metres(r));
             row("Lateral, −6 dB", width(f.lateral));
             row("  estimate λR/D", fmt::metres(Self::beam_width(probe, r)));
@@ -2117,7 +1904,7 @@ impl View for ImageView {
                 "Its strongest ghost",
                 format!("{} dB at {}", fmt::fixed(db, 0), degrees(a)),
             );
-        } else if f.done {
+        } else if f.done() {
             row("Its strongest ghost", "none in view".into());
         }
         out
@@ -2134,6 +1921,182 @@ impl View for ImageView {
 }
 
 impl ImageView {
+    fn scene_controls(&mut self, ui: &mut Ui) {
+        let new = choose(ui, &self.scene, SCENES);
+        let scene = new.unwrap_or(self.scene);
+        let mut shape = new.is_some();
+        if scene == Scene::Pair {
+            ui.horizontal(|ui| {
+                shape |= ui
+                    .selectable_value(&mut self.along, false, "across")
+                    .changed();
+                shape |= ui
+                    .selectable_value(&mut self.along, true, "along")
+                    .changed();
+            });
+            let s = Slider::new(&mut self.gap, GAP).text("gap ÷ λR/D");
+            shape |= ui
+                .add(s.unit("", GAP))
+                .on_hover_text(
+                    "Distance between the two points in widths of the beam: at the range R \
+                     an array of width D has a beam about λR/D wide",
+                )
+                .changed();
+        }
+        if scene == Scene::Plate {
+            let s = Slider::new(&mut self.tilt, TILT)
+                .text("tilt")
+                .reads(crate::panels::degrees(TILT).shown(degrees));
+            shape |= ui.add(s).changed();
+        }
+        if shape {
+            self.scene = scene;
+            self.dirty_scene = true;
+            self.full = false;
+        }
+        ui.weak("Click adds, drag moves, right-click removes.");
+        if self.full {
+            warn(
+                ui,
+                format!("A project holds {DOTS} points and this one is full."),
+            );
+        }
+        if let Some(d) = self.dots.get(self.selected).copied() {
+            ui.horizontal(|ui| {
+                let mut db = d.db;
+                let s = Slider::new(&mut db, ECHO_DB).suffix(" dB");
+                if ui.add(s.text("echo").unit("dB", ECHO_DB)).changed() {
+                    for o in self.dots.iter_mut().filter(|o| o.group == d.group) {
+                        o.db = db;
+                    }
+                    self.edited();
+                }
+            });
+        }
+    }
+
+    fn method_controls(&mut self, ui: &mut Ui, cfg: &Config) {
+        let lam = cfg.medium.wavelength(cfg.spec.freq_hz);
+        ui.horizontal_wrapped(|ui| {
+            for (m, name, about) in METHODS {
+                let button = egui::Button::selectable(self.method == m, name);
+                let r = ui.add_enabled(can(m, &cfg.spec.layout), button);
+                let why = if m == Method::Total {
+                    format!("Up to {TOTAL_MAX} elements")
+                } else {
+                    "Needs a 2-D array".into()
+                };
+                let r = r.on_hover_text(about).on_disabled_hover_text(why);
+                if r.clicked() {
+                    self.method = m;
+                }
+            }
+        });
+        if let Some(why) = self.fallback(cfg) {
+            warn(ui, format!("Shown is a sector scan: {why}."));
+        }
+        let method = self.method_for(cfg);
+        if method == Method::Slice {
+            length(
+                ui,
+                &mut self.depth,
+                times(&DEPTH_WL, lam),
+                "slice depth",
+                None,
+            );
+        } else {
+            let mut reach = self.reach;
+            length(ui, &mut reach, times(&RANGE_WL, lam), "range", None);
+            self.set_reach(reach);
+        }
+        let follow = self.follows_scan(cfg);
+        ui.add_enabled(
+            follow.is_none(),
+            Slider::new(&mut self.half_angle, HALF_ANGLE)
+                .text("view angle")
+                .reads(
+                    crate::panels::degrees(HALF_ANGLE)
+                        .shown(|v| format!("±{:.0}°", v.to_degrees())),
+                ),
+        );
+        if let Some(half) = follow {
+            let text = format!(
+                "Not used now: the view follows the scan, ±{}.",
+                degrees(half)
+            );
+            note(ui, text);
+        }
+        match method {
+            Method::Sector => {
+                ui.add(plain(&mut self.lines, LINES, "lines"));
+                length(
+                    ui,
+                    &mut self.focus,
+                    times(&FOCUS, self.reach),
+                    "send focus",
+                    Some(("∞ (plane)", "plane")),
+                );
+            }
+            Method::Planes => {
+                ui.add(plain(&mut self.planes, PLANES, "plane waves"));
+            }
+            Method::Slice => {
+                ui.add(plain(&mut self.side, SIDE, "points per side"));
+            }
+            Method::Total | Method::One => {}
+        }
+    }
+
+    fn pulse_controls(&mut self, ui: &mut Ui) {
+        ui.add(
+            Slider::new(&mut self.burst.cycles, CYCLES)
+                .logarithmic(true)
+                .text("burst, cycles")
+                .reads(Reads::new("cycles", CYCLES).fixed(1)),
+        );
+        ui.add(
+            Slider::new(&mut self.burst.band, BAND)
+                .logarithmic(true)
+                .text("bandwidth")
+                .reads(Reads::new("%", BAND).per(0.01).shown(fmt::percent)),
+        )
+        .on_hover_text("Transducer, −6 dB, one way. 40 kHz parts: 3 to 5 %.");
+        ui.checkbox(&mut self.true_delay, "true time delays")
+            .on_hover_text("Off: phase shifts only, as with a shared burst gate.");
+        ui.add(
+            Slider::new(&mut self.snr_db, SNR_DB).text("SNR").reads(
+                Reads::new("dB", SNR_DB)
+                    .word("no noise", NO_NOISE)
+                    .shown(|v| match v >= NO_NOISE {
+                        true => "no noise".into(),
+                        false => format!("{v:.0} dB"),
+                    }),
+            ),
+        )
+        .on_hover_text("Strongest echo at one receiver, before summing.");
+        ui.horizontal(|ui| {
+            ui.label("Receive window");
+            ui.selectable_value(&mut self.window, Window::None, "none");
+            ui.selectable_value(&mut self.window, Window::Hann, "Hann");
+        });
+    }
+
+    fn display_controls(&mut self, ui: &mut Ui) {
+        let range = Slider::new(&mut self.range_db, RANGE_DB).text("dynamic range, dB");
+        ui.add(range.unit("dB", RANGE_DB));
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.map, Map::Heat, "heat");
+            ui.selectable_value(&mut self.map, Map::Grey, "grey");
+            ui.checkbox(&mut self.depth_gain, "depth gain")
+                .on_hover_text("Undo spreading and absorption, noise too.");
+        });
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.truth, "truth");
+            ui.checkbox(&mut self.show_ghosts, "ghosts")
+                .on_hover_text("Grating-lobe copies, predicted from the pitch.");
+        });
+    }
+
     /// One named setting.
     fn adjust(&mut self, key: &str, value: &str) {
         match (key, num(value), on(value)) {
@@ -2148,16 +2111,9 @@ impl ImageView {
                 }
             }
             ("scene", ..) => {
-                let scene = match value {
-                    "point" => Scene::Point,
-                    "pair" => Scene::Pair,
-                    "phantom" => Scene::Phantom,
-                    "plate" => Scene::Plate,
-                    "pipe" => Scene::Circle,
-                    "rods" => Scene::Rods,
-                    _ => return,
-                };
-                self.choose(scene, self.method);
+                if let Some(s) = SCENES.iter().find(|s| s.0 == value) {
+                    self.choose(s.2, self.method);
+                }
             }
             ("map", ..) => {
                 self.map = if value == "grey" {
@@ -2167,15 +2123,15 @@ impl ImageView {
                 }
             }
             ("pane", ..) => self.solo = value == "map",
-            ("range", Some(v), _) => self.range_db = v.clamp(10.0, 80.0),
+            ("range", Some(v), _) => self.range_db = within(RANGE_DB, v),
             ("reach", Some(v), _) if v > 0.0 => {
                 self.reach = v * 1e-3;
                 self.focus = self.focus.min(self.reach);
                 self.dirty_scene = true;
             }
-            ("angle", Some(v), _) => self.half_angle = v.to_radians().clamp(0.1, 1.3),
-            ("cycles", Some(v), _) => self.burst.cycles = v.clamp(1.0, 64.0),
-            ("band", Some(v), _) => self.burst.band = v.clamp(0.01, 1.0),
+            ("angle", Some(v), _) => self.half_angle = within(HALF_ANGLE, v.to_radians()),
+            ("cycles", Some(v), _) => self.burst.cycles = within(CYCLES, v),
+            ("band", Some(v), _) => self.burst.band = within(BAND, v),
             ("snr", Some(v), _) => self.snr_db = v,
             ("truth", _, Some(v)) => self.truth = v,
             ("ghosts", _, Some(v)) => self.show_ghosts = v,
@@ -2184,21 +2140,23 @@ impl ImageView {
     }
 
     /// Recolour what is already scanned.
-    fn restyle(&mut self, ui: &Ui, fresh: bool) {
-        let Some((_, im)) = &self.live else {
+    fn restyle(&mut self, ui: &Ui) {
+        let paint = Some(self.painting());
+        let run = &mut self.run;
+        let Some((_, im)) = &run.live else {
             return;
         };
-        let lines = im.plan.method == Method::Sector;
-        if fresh && !self.shown.got.contains(&true) {
-            self.shown
+        run.shown.make_gain(im, self.depth_gain);
+        let (lines, whole) = (im.plan.method == Method::Sector, im.compounds());
+        let got = run.shown.got.iter().enumerate();
+        let seen: Vec<usize> = got.filter(|g| *g.1).map(|g| g.0).collect();
+        if run.shown.paint.is_none() && seen.is_empty() {
+            run.shown
                 .repaint(ui, self.map, self.range_db, lines, &self.pal);
-            self.shown.paint = self.painting();
-            return;
+            run.shown.paint = paint;
+        } else {
+            self.refresh(ui, (!whole).then_some(&seen));
         }
-        let seen: Vec<usize> = (0..self.shown.got.len())
-            .filter(|&i| self.shown.got[i])
-            .collect();
-        self.refresh(ui, if im.compounds() { None } else { Some(seen) });
     }
 }
 
@@ -2239,15 +2197,10 @@ mod tests {
             let (st, view) = (&self.setup, &mut self.view);
             let out = self.egui.run_ui(input, |ui| {
                 let ctx = ViewCtx {
-                    cfg: &st.cfg,
-                    solved: st.solved(),
-                    geometry_gen: st.geometry_gen,
-                    drive_gen: st.drive_gen,
-                    t: st.clock.t,
                     playing: st.clock.playing,
-                    scan_phase: st.scan_phase(),
-                    pal: Palette::of(ui),
                     interacting: ui.input(|i| i.pointer.any_down()),
+                    pal: Palette::of(ui),
+                    ..st.still()
                 };
                 egui::CentralPanel::default().show(ui, |ui| view.show(ui, &ctx));
             });
@@ -2259,7 +2212,11 @@ mod tests {
             for i in 0..most {
                 self.frame(Vec::new());
                 let v = &self.view;
-                if v.complete && v.next.is_none() && v.facts.done && v.queue.is_empty() {
+                if v.run.complete
+                    && v.run.next.is_none()
+                    && v.run.facts.done()
+                    && v.run.queue.is_empty()
+                {
                     return i + 1;
                 }
             }
@@ -2267,7 +2224,7 @@ mod tests {
         }
 
         fn method(&self) -> Method {
-            self.view.live.as_ref().unwrap().1.plan.method
+            self.view.run.live.as_ref().unwrap().1.plan.method
         }
     }
 
@@ -2288,11 +2245,8 @@ mod tests {
             // the rig adds a frame's time
             r.setup.clock.t = t - 1.0 / 60.0;
             r.frame(Vec::new());
-            assert!(
-                r.view.last_line.abs_diff(want) <= 1,
-                "{t}: {}",
-                r.view.last_line
-            );
+            let line = r.view.run.last_line.unwrap();
+            assert!(line.abs_diff(want) <= 1, "{t}: {line}");
         }
     }
 
@@ -2308,64 +2262,9 @@ mod tests {
             for m in [Method::Planes, Method::Total, last, Method::Sector] {
                 rig.view.method = m;
                 rig.frame(Vec::new());
-                let n = rig.settle(1500);
-                println!("{m:?}: {n} frames");
+                rig.settle(1500);
                 assert_eq!(rig.method(), m);
             }
-        }
-    }
-
-    /// CPU milliseconds of this thread; Linux.
-    fn cpu_ms() -> f64 {
-        let text = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap();
-        let ns: f64 = text.split_whitespace().next().unwrap().parse().unwrap();
-        ns / 1e6
-    }
-
-    /// Mean CPU per frame while busy.
-    #[test]
-    #[ignore = "timing report, run by hand"]
-    fn image_cost() {
-        let mut big = Config::default();
-        big.spec.layout = Layout::Grid { nx: 20, ny: 20 };
-        let mut long = medical();
-        long.spec.layout = Layout::Line { n: 128 };
-        for (name, cfg, method, scene) in [
-            (
-                "air sector",
-                Config::default(),
-                Method::Sector,
-                Scene::Phantom,
-            ),
-            (
-                "air slice",
-                Config::default(),
-                Method::Slice,
-                Scene::Phantom,
-            ),
-            ("400 sector pipe", big, Method::Sector, Scene::Circle),
-            ("64 total", medical(), Method::Total, Scene::Phantom),
-            ("128 planes", long.clone(), Method::Planes, Scene::Phantom),
-            ("128 total", long, Method::Total, Scene::Circle),
-        ] {
-            let t = cpu_ms();
-            for _ in 0..40 {
-                let mut rig = Rig::new(cfg.clone());
-                rig.view.choose(scene, method);
-                rig.frame(Vec::new());
-            }
-            let start = (cpu_ms() - t) / 40.0;
-            let mut rig = Rig::new(cfg);
-            rig.view.choose(scene, method);
-            rig.setup.clock.playing = false;
-            let t = cpu_ms();
-            let mut n = 0;
-            while !rig.view.complete && n < 3000 {
-                rig.frame(Vec::new());
-                n += 1;
-            }
-            let busy = (cpu_ms() - t) / n as f64;
-            println!("{name:<16} first {start:.1} ms, busy {busy:.1} ms × {n} frames");
         }
     }
 
@@ -2393,19 +2292,19 @@ mod tests {
         for _ in 0..500 {
             rig.frame(Vec::new());
         }
-        assert!(rig.view.complete && rig.view.facts.done);
+        assert!(rig.view.run.complete && rig.view.run.facts.done());
         rig.view.snr_db = NO_NOISE;
         rig.frame(Vec::new());
         rig.settle(600);
         let v = &rig.view;
-        let im = &v.live.as_ref().unwrap().1;
+        let im = &v.run.live.as_ref().unwrap().1;
         let level = |x: f64, z: f64| {
             let near = |i: usize| {
                 let p = im.place(i % im.w, i / im.w);
                 (p[0] - x).hypot(p[2] - z) < 0.6e-3
             };
             let peak = (0..im.iq.len()).filter(|&i| near(i));
-            peak.map(|i| v.shown.level[i]).fold(f32::MIN, f32::max)
+            peak.map(|i| v.run.shown.level[i]).fold(f32::MIN, f32::max)
         };
         let (a, mid) = (0.07 * v.reach, v.base);
         let (front, side) = (level(0.0, mid - a), level(a, mid));
@@ -2424,6 +2323,24 @@ mod tests {
         rig.view.method = Method::Total;
         rig.frame(Vec::new());
         assert_eq!(rig.method(), Method::Sector);
+    }
+
+    /// Fewer lines in the middle of a scan: the line that was last is gone.
+    #[test]
+    fn lines_can_go_while_the_array_scans() {
+        let mut rig = Rig::new(Config {
+            scan: Scan::Sector { half_angle: 0.6 },
+            ..medical()
+        });
+        rig.settle(1500);
+        // four fifths of the way out
+        rig.setup.clock.t = 1.4 * rig.setup.scan_time;
+        rig.frame(Vec::new());
+        rig.view.lines = 20;
+        rig.frame(Vec::new());
+        rig.settle(1500);
+        rig.frame(Vec::new());
+        assert_eq!(rig.view.run.live.as_ref().unwrap().1.shots(), 20);
     }
 
     #[test]

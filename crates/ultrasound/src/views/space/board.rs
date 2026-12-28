@@ -6,13 +6,13 @@ use lab_ui::theme::{mix, shade};
 use lab_ui::Palette;
 use sonic_core::V3 as M3;
 
-use super::bounds::Bounds;
+use super::bounds::{corner, farthest, Bounds};
 use super::stage::Stage;
 
 /// Hue wheel of even brightness, turns 0…1.
 ///
 /// OKLCH, so no phase looks brighter.
-pub fn cycle(dark: bool) -> Vec<Color32> {
+pub(super) fn cycle(dark: bool) -> Vec<Color32> {
     let (l, c) = if dark { (0.74, 0.135) } else { (0.62, 0.14) };
     (0..96)
         .map(|i| {
@@ -39,8 +39,15 @@ pub fn cycle(dark: bool) -> Vec<Color32> {
         .collect()
 }
 
+/// Colour of a phase in turns.
+pub(super) fn hue(cycle: &[Color32], turns: f64) -> Color32 {
+    let i = (turns.rem_euclid(1.0) * cycle.len() as f64) as usize;
+    // just below zero rounds to a full turn
+    cycle[i % cycle.len()]
+}
+
 /// The array as it is driven now.
-pub struct Board<'a> {
+pub(super) struct Board<'a> {
     pub els: &'a [M3],
     /// Face radius, metres.
     pub radius: f64,
@@ -60,15 +67,25 @@ fn ring(k: usize, sides: usize) -> V3 {
 /// Puts the board behind or before.
 const LAYER: f32 = 1e6;
 
+/// Normals of the slab, and which of its corners each face has.
+const FACES: [(V3, [usize; 4]); 6] = [
+    (V3::Z, [0, 1, 3, 2]),
+    (v3(0.0, 0.0, -1.0), [4, 5, 7, 6]),
+    (V3::X, [1, 3, 7, 5]),
+    (v3(-1.0, 0.0, 0.0), [0, 2, 6, 4]),
+    (V3::Y, [2, 3, 7, 6]),
+    (v3(0.0, -1.0, 0.0), [0, 1, 5, 4]),
+];
+
 impl Board<'_> {
     pub fn draw(&self, stage: &mut Stage, b: &Bounds, pal: &Palette) {
         let cam = *stage.camera();
         let eye = cam.eye();
-        let r = b.scale(self.radius);
-        let tall = self.tall(b);
         let light = Light::new(&cam, &pal.look.sun);
-        self.slab(stage, b, pal, &light, eye);
+        self.slab(stage, b, pal, &light);
         let scene = &mut stage.under;
+        let r = b.scale(self.radius);
+        let down = V3::Z * self.tall(b);
         let metal = pal.tint(if pal.dark {
             Color32::from_rgb(150, 156, 168)
         } else {
@@ -84,54 +101,40 @@ impl Board<'_> {
                 })
                 .collect::<Vec<_>>()
         });
-        let rim = light.shade(metal, V3::Z, 0.3);
-        for (i, e) in self.els.iter().enumerate() {
+        let bright = light.shade(metal, V3::Z, 0.3);
+        let dull = shade(bright, 0.75);
+        for ((e, amp), phase) in self.els.iter().zip(self.amp).zip(self.phase) {
             let c = b.world(*e);
             let Some((_, depth)) = cam.project(c) else {
                 continue;
             };
             let px = r * cam.scale_at_target() * cam.distance / depth.max(1e-6);
-            let lod = [5.0, 11.0, 22.0].iter().filter(|x| px >= **x).count();
-            let sides = walls[lod].len();
-            let ring = |k: usize| ring(k, sides);
-            let down = V3::Z * tall;
-            for (k, (n, top, foot)) in walls[lod].iter().enumerate() {
+            let walls = &walls[[5.0, 11.0, 22.0].iter().filter(|x| px >= **x).count()];
+            let sides = walls.len();
+            let rim = |k: usize| c + ring(k, sides) * r;
+            for (k, (n, top, foot)) in walls.iter().enumerate() {
                 // only walls that face the eye
-                if n.dot(eye - (c + *n * r)) <= 0.0 {
-                    continue;
+                if n.dot(eye - (c + *n * r)) > 0.0 {
+                    let (p, q) = (rim(k), rim(k + 1));
+                    scene.quad([p, q, q - down, p - down], [*top, *top, *foot, *foot]);
                 }
-                let (a, z) = (ring(k), ring(k + 1));
-                scene.quad(
-                    [c + a * r, c + z * r, c + z * r - down, c + a * r - down],
-                    [*top, *top, *foot, *foot],
-                );
             }
             if eye.z <= 0.0 {
                 continue;
             }
-            let (hot, base) = self.face(i, pal);
-            let lip = if sides > 8 { 0.84 } else { 1.0 };
+            let (hot, base) = self.face(*amp, *phase, pal);
             if sides > 8 {
+                let lip = |k: usize| c + ring(k, sides) * (r * 0.84);
                 for k in 0..sides {
-                    let (a, z) = (ring(k), ring(k + 1));
-                    scene.quad(
-                        [c + a * (r * lip), c + a * r, c + z * r, c + z * (r * lip)],
-                        [shade(rim, 0.75), rim, rim, shade(rim, 0.75)],
-                    );
-                }
-                for k in 0..sides {
-                    let (a, z) = (ring(k), ring(k + 1));
-                    scene.triangle([c, c + a * (r * lip), c + z * (r * lip)], [hot, base, base]);
+                    let p = [lip(k), rim(k), rim(k + 1), lip(k + 1)];
+                    scene.quad(p, [dull, bright, bright, dull]);
+                    scene.triangle([c, p[0], p[3]], [hot, base, base]);
                 }
             } else {
                 // few pixels: flat polygon
-                for k in (1..sides - 1).step_by(2) {
-                    let p = [0, k, k + 1, k + 2].map(|k| c + ring(k) * r);
-                    if k + 2 < sides {
-                        scene.quad(p, [mix(base, hot, 0.5); 4]);
-                    } else {
-                        scene.triangle([p[0], p[1], p[2]], [mix(base, hot, 0.5); 3]);
-                    }
+                for k in (1..sides - 2).step_by(2) {
+                    let p = [0, k, k + 1, k + 2].map(rim);
+                    scene.quad(p, [mix(base, hot, 0.5); 4]);
                 }
             }
             // ink would drown tiny elements
@@ -139,7 +142,7 @@ impl Board<'_> {
                 let (w, line) = (pal.look.edges, Palette::fade(pal.ink, 0.8));
                 scene.depth_bias = 0.05 * r;
                 for k in 0..sides {
-                    scene.line(c + ring(k) * r, c + ring(k + 1) * r, w, line);
+                    scene.line(rim(k), rim(k + 1), w, line);
                 }
                 scene.depth_bias = 0.0;
             }
@@ -153,10 +156,7 @@ impl Board<'_> {
 
     /// Half widths, top and foot of the slab.
     fn size(&self, b: &Bounds) -> (f32, f32, f32, f32) {
-        let far = |a: usize| {
-            let m = self.els.iter().map(|e| e[a].abs()).fold(0.0, f64::max);
-            m + 1.9 * self.radius
-        };
+        let far = |a: usize| farthest(self.els, a) + 1.9 * self.radius;
         let tall = self.tall(b);
         let (x, y) = (b.scale(far(0)), b.scale(far(1).max(0.06 * far(0))));
         let foot = -tall - (0.35 * tall).max(0.006 * b.scale(b.top));
@@ -171,18 +171,14 @@ impl Board<'_> {
     /// Slab corners, top then foot.
     pub fn corners(&self, b: &Bounds) -> [V3; 8] {
         let (x, y, top, foot) = self.size(b);
-        std::array::from_fn(|i| {
-            let s = |bit: usize| if i & bit == 0 { -1.0 } else { 1.0 };
-            v3(s(1) * x, s(2) * y, if i & 4 == 0 { top } else { foot })
-        })
+        std::array::from_fn(|i| corner(v3(-x, -y, top), v3(x, y, foot), i))
     }
 
     /// Slab and elements into a shadow.
     pub fn cast(&self, shadow: &mut Shadow, b: &Bounds) {
         let c = self.corners(b);
-        shadow.face(&[c[0], c[1], c[3], c[2]], 1.0);
-        for [i, j] in [[0, 1], [1, 3], [3, 2], [2, 0]] {
-            shadow.face(&[c[i], c[j], c[j + 4], c[i + 4]], 1.0);
+        for (_, face) in FACES {
+            shadow.face(&face.map(|i| c[i]), 1.0);
         }
         let (r, down) = (b.scale(self.radius), V3::Z * self.tall(b));
         for e in self.els {
@@ -197,18 +193,16 @@ impl Board<'_> {
     }
 
     /// Centre and edge colour of a face.
-    fn face(&self, i: usize, pal: &Palette) -> (Color32, Color32) {
-        let amp = self.amp.get(i).copied().unwrap_or(0.0) as f32;
+    fn face(&self, amp: f64, phase: f64, pal: &Palette) -> (Color32, Color32) {
         if amp <= 0.0 {
             let g = if pal.dark { 74 } else { 150 };
             return (Color32::from_gray(g), Color32::from_gray(g - 14));
         }
-        let turn = self.phase[i] / std::f64::consts::TAU;
-        let k = (turn.rem_euclid(1.0) * self.cycle.len() as f64) as usize;
-        let hue = self.cycle[k.min(self.cycle.len() - 1)];
+        let turn = phase / std::f64::consts::TAU;
+        let hue = hue(self.cycle, turn);
         let now = ((self.turns + turn) * std::f64::consts::TAU).cos() as f32;
         // brightness follows the drive voltage
-        let up = 0.5 + 0.5 * now * amp;
+        let up = 0.5 + 0.5 * now * amp as f32;
         let (low, glow) = if pal.dark {
             (shade(hue, 0.42), mix(hue, Color32::WHITE, 0.45))
         } else {
@@ -217,76 +211,35 @@ impl Board<'_> {
         (mix(shade(hue, 0.75), glow, up), mix(low, hue, up))
     }
 
-    fn slab(&self, stage: &mut Stage, b: &Bounds, pal: &Palette, light: &Light, eye: V3) {
-        let (x, y, top, foot) = self.size(b);
+    fn slab(&self, stage: &mut Stage, b: &Bounds, pal: &Palette, light: &Light) {
         let color = pal.tint(if pal.dark {
             Color32::from_rgb(26, 62, 52)
         } else {
             Color32::from_rgb(120, 170, 148)
         });
         let ink = Palette::fade(pal.ink, 0.8);
-        // a thin slab takes thinner ink
+        let (x, y, top, foot) = self.size(b);
+        let corners = self.corners(b);
         let cam = stage.camera();
-        let edge = pal
-            .look
-            .edges
-            .min(0.25 * (top - foot) * cam.scale_at_target());
+        let eye = cam.eye();
+        // a thin slab takes thinner ink
+        let thin = 0.25 * (top - foot) * cam.scale_at_target();
+        let edge = pal.look.edges.min(thin);
+        let layer = if eye.z > top { -LAYER } else { LAYER };
         let scene = &mut stage.under;
-        scene.depth_bias = if eye.z > top { -LAYER } else { LAYER };
-        let at = |sx: f32, sy: f32, z: f32| v3(sx * x, sy * y, z);
-        let mut side = |p: [V3; 4], n: V3| {
-            let mid = (p[0] + p[2]) * 0.5;
-            if n.dot(eye - mid) > 0.0 {
-                scene.quad(p, [light.shade(color, n, 0.15); 4]);
-                if pal.look.edges > 0.0 {
-                    let layer = scene.depth_bias;
-                    scene.depth_bias += 4.0 * (x + y);
-                    for i in 0..4 {
-                        scene.line(p[i], p[(i + 1) % 4], edge, ink);
-                    }
-                    scene.depth_bias = layer;
+        for (n, face) in FACES {
+            let p = face.map(|i| corners[i]);
+            if n.dot(eye - (p[0] + p[2]) * 0.5) <= 0.0 {
+                continue;
+            }
+            scene.depth_bias = layer;
+            scene.quad(p, [light.shade(color, n, 0.15); 4]);
+            if pal.look.edges > 0.0 {
+                scene.depth_bias = layer + 4.0 * (x + y);
+                for i in 0..4 {
+                    scene.line(p[i], p[(i + 1) % 4], edge, ink);
                 }
             }
-        };
-        side(
-            [
-                at(-1.0, -1.0, top),
-                at(1.0, -1.0, top),
-                at(1.0, 1.0, top),
-                at(-1.0, 1.0, top),
-            ],
-            V3::Z,
-        );
-        side(
-            [
-                at(-1.0, -1.0, foot),
-                at(1.0, -1.0, foot),
-                at(1.0, 1.0, foot),
-                at(-1.0, 1.0, foot),
-            ],
-            -V3::Z,
-        );
-        for (s, n) in [(1.0, V3::X), (-1.0, -V3::X)] {
-            side(
-                [
-                    at(s, -1.0, top),
-                    at(s, 1.0, top),
-                    at(s, 1.0, foot),
-                    at(s, -1.0, foot),
-                ],
-                n,
-            );
-        }
-        for (s, n) in [(1.0, V3::Y), (-1.0, -V3::Y)] {
-            side(
-                [
-                    at(-1.0, s, top),
-                    at(1.0, s, top),
-                    at(1.0, s, foot),
-                    at(-1.0, s, foot),
-                ],
-                n,
-            );
         }
         scene.depth_bias = 0.0;
     }

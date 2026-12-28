@@ -2,18 +2,19 @@
 
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, FontId, Painter, PointerButton};
 use egui::{Rect, Sense, Shape as Drawn, Stroke, Ui};
-use lab_ui::render::{backdrop, Fog};
-use lab_ui::scene3d::{colour_bar, gizmo, v3, ColourBar, Light, Scene as Pieces, V3};
+use lab_ui::render::{backdrop, sky, Fog};
+use lab_ui::scene3d::{colour_bar, corner_help, gizmo, v3, ColourBar, Light, Scene as Pieces, V3};
 use lab_ui::theme::mix;
-use lab_ui::tiles::{Scale, Tiles};
+use lab_ui::tiles::{Field, Scale, Tiles};
 use lab_ui::{fmt, Palette};
-use parts::Scene;
+use mic_array::C64;
+use parts::{Part, Scene};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::face::Face;
-use crate::setup::{seen, Across, Colours, Setup, Sound, VIEW};
+use crate::setup::{board, seen, Across, Colours, Setup, Sound, VIEW};
 use crate::solid::{self, hit, on_board, Hit, Paints, Ray};
 use crate::sound::{field, mix as mixed, Pane, Skin, Tone};
 use crate::stage::{Plane, Stage};
@@ -68,7 +69,7 @@ pub struct News {
 
 impl SceneView {
     /// Forget results.
-    pub fn clear(&mut self) {
+    fn clear(&mut self) {
         if self.skin.take().is_some() {
             self.slice.clear();
         }
@@ -157,24 +158,20 @@ impl SceneView {
                 (hot == Some(name)).then(|| Palette::fade(pal.mark, 0.55))
             }
         };
-        if let Some((b, _)) = crate::setup::board(scene) {
-            if sound.is_none() {
-                solid::rim(&mut stage, b, &paints, &light);
+        match &sound {
+            Some(skin) => loud_parts(&mut stage, skin, &tone, &light),
+            None => {
+                if let Some((b, _)) = board(scene) {
+                    solid::rim(&mut stage, b, &paints, &light);
+                }
             }
         }
-        match &sound {
-            Some(skin) => {
-                loud_parts(&mut stage, skin, &tone, &light);
-                for p in scene.parts.iter().filter(|p| p.on) {
-                    if let Some(c) = lit(&p.name) {
-                        solid::outline_only(&mut stage, scene, p, c);
-                    }
-                }
+        for p in scene.parts.iter().filter(|p| p.on) {
+            if sound.is_none() {
+                solid::part(&mut stage, scene, p, &paints, &light);
             }
-            None => {
-                for p in scene.parts.iter().filter(|p| p.on) {
-                    solid::part(&mut stage, scene, p, &paints, &light, lit(&p.name));
-                }
+            if let Some(c) = lit(&p.name) {
+                solid::frame(&mut stage, scene, p, c);
             }
         }
         if let (true, Some(s)) = (st.show.mesh, solved) {
@@ -191,15 +188,7 @@ impl SceneView {
         }
 
         let painter = ui.painter_at(rect);
-        let own = if pal.dark {
-            [Color32::from_rgb(30, 35, 48), Color32::from_rgb(11, 12, 16)]
-        } else {
-            [
-                Color32::from_rgb(252, 252, 250),
-                Color32::from_rgb(226, 231, 238),
-            ]
-        };
-        backdrop(&painter, rect, &pal, own);
+        backdrop(&painter, rect, &pal, sky(&pal));
         let mut pieces = self.pieces.take().unwrap_or_else(|| Pieces::new(cam));
         let fog = Fog::new(&pal, cam.distance, 0.4 * cam.distance);
         let up = if above { V3::Z } else { -V3::Z };
@@ -306,8 +295,8 @@ impl SceneView {
         };
         let ctx = ui.ctx();
         self.slice.set(ctx, self.version, pane.patch(), || {
-            field(skin)
-                .unwrap_or_else(|| lab_ui::tiles::Field::new(|p| vec![Default::default(); p.len()]))
+            let still = |p: &[parts::V3]| vec![C64::default(); p.len()];
+            field(skin).unwrap_or_else(|| Field::new(still))
         });
         let view = self.slice.in_space(ui, &st.camera);
         let scale = match st.show.colours {
@@ -377,12 +366,8 @@ impl SceneView {
             } else {
                 "drag: move or rotate · right-drag pan · scroll zoom"
             };
-            let galley = painter.layout_no_wrap(hint.into(), FontId::proportional(11.0), pal.weak);
-            let at = rect.left_bottom() + vec2(10.0, -8.0 - galley.size().y);
-            let back = Rect::from_min_size(at, galley.size()).expand2(vec2(6.0, 3.0));
             if rect.height() > 160.0 {
-                painter.rect_filled(back, 4.0, Palette::fade(pal.bg, 0.8));
-                painter.galley(at, galley, pal.weak);
+                corner_help(painter, rect, pal, hint);
             }
         }
         let centre = rect.right_bottom() + vec2(-46.0, -46.0);
@@ -428,13 +413,13 @@ fn bar(st: &Setup, tone: &Tone) -> ColourBar {
 fn loud_parts(stage: &mut Stage, skin: &Skin, tone: &Tone, light: &Light) {
     let mesh = &skin.solved.mesh;
     let low = -skin.solved.inputs.scene.thickness();
-    let board = |t: usize| {
+    let on_board = |t: usize| {
         let z = mesh.corners(t).map(|p| p[2]);
         let flat = |z: f64, at: f64| (z - at).abs() < 1e-7;
         z.iter().all(|z| flat(*z, 0.0)) || z.iter().all(|z| flat(*z, low))
     };
     for t in 0..mesh.triangles.len() {
-        if board(t) {
+        if on_board(t) {
             continue;
         }
         let q = mesh.corners(t).map(seen);
@@ -582,16 +567,7 @@ fn names(painter: &Painter, st: &Setup, skip: Option<&str>, chosen: Option<&str>
         .filter(|p| p.on && !matches!(p.shape, parts::Shape::Board { .. }))
     {
         if skip != Some(p.name.as_str()) {
-            let [lo, hi] = solid::heights(scene, p);
-            let z = if p.bottom { lo } else { hi };
-            put(
-                V3 {
-                    z,
-                    ..seen([p.x, p.y, 0.0])
-                },
-                &p.name,
-                ink(&p.name),
-            );
+            put(far_end(scene, p), &p.name, ink(&p.name));
         }
     }
     for p in ports.first().into_iter().chain(ports.last()) {
@@ -601,24 +577,23 @@ fn names(painter: &Painter, st: &Setup, skip: Option<&str>, chosen: Option<&str>
     }
 }
 
+/// Middle of a part's end that is far from the board.
+fn far_end(scene: &Scene, p: &Part) -> V3 {
+    let [lo, hi] = solid::heights(scene, p);
+    let z = if p.bottom { lo } else { hi };
+    V3 {
+        z,
+        ..seen([p.x, p.y, 0.0])
+    }
+}
+
 /// Name and place of what the mouse is over or moves.
 fn told(painter: &Painter, st: &Setup, name: &str, pal: &Palette) {
     let scene = &st.scene;
     let part = scene.parts.iter().find(|p| p.name == name);
     let port = scene.ports.iter().find(|p| p.name == name);
     let (at, x, y) = match (part, port) {
-        (Some(p), _) => {
-            let [lo, hi] = solid::heights(scene, p);
-            let z = if p.bottom { lo } else { hi };
-            (
-                V3 {
-                    z,
-                    ..seen([p.x, p.y, 0.0])
-                },
-                p.x,
-                p.y,
-            )
-        }
+        (Some(p), _) => (far_end(scene, p), p.x, p.y),
         (_, Some(p)) => (seen(scene.place(p).0), p.x, p.y),
         _ => return,
     };

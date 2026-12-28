@@ -1,5 +1,6 @@
 # A silent spot before a loud disc
-# See: a disc of 91 parts, 12 mm wide, all in phase in water at 1 MHz. On the axis the middle and the rim cancel 11 mm in front of it, 25 dB down; the last and loudest place is at a²/λ = 24 mm.
+# See: A disc of 91 parts, 12 mm wide, all in phase, in water at 1 MHz. The level along the beam, bottom right, dips by 25 dB at 11 mm: a silent spot on the axis. The last and loudest place is at 24 mm.
+# Why: Seen from the axis, the rim is further away than the middle. Where the difference is one whole wavelength, 1.48 mm, the parts of the disc cancel each other: silence. Where it is half a wavelength, they add up best. The last such place is at a² / λ, a being the radius: 6² / 1.48 = 24 mm. There the near field ends, and beyond it the beam spreads evenly. The dashed line marks this place.
 # Try: `set ultrasound.array.frequency 2MHz`: both move out to twice the distance, 24 mm and 49 mm.
 # Picture: 1200x800 dark 1.2
 new

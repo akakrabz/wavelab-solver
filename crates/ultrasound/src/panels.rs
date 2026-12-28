@@ -1,12 +1,13 @@
 //! Controls and readout shared by the views.
 
 use std::f64::consts::{PI, TAU};
+use std::mem::discriminant;
 use std::ops::RangeInclusive;
 
-use egui::{RichText, SliderClamping, Ui};
+use egui::{RichText, Ui};
 use lab_ui::knobs::Slider;
 use lab_ui::{fmt, NumberBox, Reads};
-use sonic_core::{norm, piston, spl_db, Law, Layout, Medium, Scan, V3};
+use sonic_core::{norm, piston, spl_db, Law, Layout, Medium, Scan, SPIRAL_GAP, V3};
 
 use crate::settings::hold;
 use crate::setup::{Config, Setup};
@@ -17,11 +18,32 @@ fn rows(ui: &mut Ui, id: &str, rows: &[(String, String)]) {
         .spacing([8.0, 3.0])
         .show(ui, |ui| {
             for (k, v) in rows {
-                ui.weak(k);
-                ui.monospace(v);
+                let row = ui.weak(k) | ui.monospace(v);
+                if let Some(text) = meaning(k) {
+                    row.on_hover_text(text);
+                }
                 ui.end_row();
             }
         });
+}
+
+/// What a row of the readout says, where its name is too short for it.
+fn meaning(row: &str) -> Option<&'static str> {
+    Some(match row {
+        "Lobe 6 dB down at" => {
+            "Steering angle at which the strongest grating lobe, a copy of the beam, \
+             has half the pressure of the beam"
+        }
+        "Lobe = beam at" => {
+            "Steering angle at which the strongest grating lobe is as strong as the beam; \
+             steered further, it is the stronger one"
+        }
+        "Judged at range" => {
+            "There is no focus, so the level is taken at this distance: \
+             the near-field length, but not under 3 λ or over 60 λ"
+        }
+        _ => return None,
+    })
 }
 
 /// Elements of a line, a spiral, and of a side of a grid.
@@ -29,7 +51,7 @@ pub(crate) const LINE: RangeInclusive<usize> = 1..=128;
 pub(crate) const SPIRAL: RangeInclusive<usize> = 1..=256;
 pub(crate) const SIDE: RangeInclusive<usize> = 1..=20;
 pub(crate) const RINGS: RangeInclusive<usize> = 0..=10;
-pub(crate) const FREQUENCY: RangeInclusive<f64> = 20e3..=20e6;
+pub(crate) const FREQUENCY: RangeInclusive<f64> = 20e3..=1e9;
 pub(crate) const AIR_C: RangeInclusive<f64> = -20.0..=50.0;
 pub(crate) const WATER_C: RangeInclusive<f64> = 0.0..=60.0;
 pub(crate) const HUMIDITY: RangeInclusive<f64> = 0.0..=1.0;
@@ -44,9 +66,11 @@ pub(crate) const PASS_S: RangeInclusive<f64> = 1.0..=30.0;
 // ---- units ----
 
 /// Hardware length: always millimetres below 1 m.
-pub fn mm(m: f64) -> String {
+pub(crate) fn mm(m: f64) -> String {
     if m.abs() >= 1.0 {
         format!("{} m", fmt::sig(m, 3))
+    } else if m.abs() < 1e-4 && m != 0.0 {
+        format!("{} µm", fmt::sig(m * 1e6, 3))
     } else {
         fmt::millimetres(m, 3)
     }
@@ -55,7 +79,7 @@ pub fn mm(m: f64) -> String {
 /// Pressure amplitude as a level.
 ///
 /// dB SPL; outside air re 1 µPa.
-pub fn level_db(medium: &Medium, pa: f64) -> f64 {
+pub(crate) fn level_db(medium: &Medium, pa: f64) -> f64 {
     match medium {
         Medium::Air { .. } => spl_db(pa),
         // 20 µPa → 1 µPa reference
@@ -63,18 +87,11 @@ pub fn level_db(medium: &Medium, pa: f64) -> f64 {
     }
 }
 
-pub fn level_unit(medium: &Medium) -> &'static str {
+pub(crate) fn level_unit(medium: &Medium) -> &'static str {
     match medium {
         Medium::Air { .. } => "dB SPL",
         _ => "dB re 1 µPa",
     }
-}
-
-/// Slider that leaves its value alone.
-///
-/// egui's default rounds and clamps it on every draw.
-pub(crate) fn slider<T: egui::emath::Numeric>(v: &mut T, range: RangeInclusive<T>) -> Slider<'_> {
-    Slider::new(v, range).clamping(SliderClamping::Edits)
 }
 
 /// The range with room for the value.
@@ -88,7 +105,7 @@ pub(crate) fn plain<'a, T: egui::emath::Numeric>(
     range: RangeInclusive<T>,
     unit: &'static str,
 ) -> Slider<'a> {
-    slider(v, range.clone()).text(unit).unit(unit, range)
+    Slider::new(v, range.clone()).text(unit).unit(unit, range)
 }
 
 /// An angle in radians that the box shows in degrees.
@@ -99,22 +116,20 @@ pub(crate) fn degrees<'a>(range: RangeInclusive<f64>) -> Reads<'a> {
 fn length<'a>(v: &'a mut f64, lo: f64, hi: f64, text: &str) -> Slider<'a> {
     let range = around(*v, lo, hi);
     let how = Reads::new("m", range.clone()).shown(|v| fmt::automatic(|| mm(v)));
-    slider(v, range).text(text).reads(how)
+    Slider::new(v, range).text(text).reads(how)
 }
 
 fn angle<'a>(v: &'a mut f64, lo: f64, hi: f64, text: &str) -> Slider<'a> {
     let range = around(*v, lo, hi);
     let how = degrees(range.clone()).shown(|v| format!("{}°", fmt::fixed(v.to_degrees(), 1)));
-    slider(v, range).text(text).reads(how)
+    Slider::new(v, range).text(text).reads(how)
 }
 
 // ---- grating lobes ----
 
 /// One extra beam of a regular layout.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Lobe {
-    /// Order along x and y.
-    pub order: (i32, i32),
+pub(crate) struct Lobe {
     /// Direction cosines with x and y.
     pub u: [f64; 2],
 }
@@ -134,7 +149,7 @@ fn lattice(layout: &Layout, pitch: f64) -> [Option<[f64; 2]>; 2] {
 }
 
 /// Real grating lobes for one beam direction.
-pub fn lobes(layout: &Layout, pitch: f64, lambda: f64, u0: [f64; 2]) -> Vec<Lobe> {
+pub(crate) fn lobes(layout: &Layout, pitch: f64, lambda: f64, u0: [f64; 2]) -> Vec<Lobe> {
     let [a, b] = lattice(layout, pitch);
     let most = |g: Option<[f64; 2]>| {
         g.map_or(0, |g| {
@@ -154,7 +169,7 @@ pub fn lobes(layout: &Layout, pitch: f64, lambda: f64, u0: [f64; 2]) -> Vec<Lobe
                 u0[1] + fm * a[1] + fn_ * b[1],
             ];
             if (m, n) != (0, 0) && u[0].hypot(u[1]) < 1.0 {
-                out.push(Lobe { order: (m, n), u });
+                out.push(Lobe { u });
             }
         }
     }
@@ -162,31 +177,15 @@ pub fn lobes(layout: &Layout, pitch: f64, lambda: f64, u0: [f64; 2]) -> Vec<Lobe
 }
 
 /// Direction cosines of the law's beam.
-pub fn heading(law: &Law) -> [f64; 2] {
-    match *law {
-        Law::Flat => [0.0; 2],
-        Law::Steer { theta, phi } => [theta.sin() * phi.cos(), theta.sin() * phi.sin()],
-        _ => {
-            let at = law.target().unwrap_or([0.0, 0.0, 1.0]);
-            let r = norm(at).max(1e-9);
-            [at[0] / r, at[1] / r]
-        }
-    }
+pub(crate) fn heading(law: &Law) -> [f64; 2] {
+    let [x, y, _] = law.direction();
+    [x, y]
 }
 
-/// Beam directions met during a scan.
-fn headings(c: &Config) -> Vec<[f64; 2]> {
-    if c.scan == Scan::Off {
-        return vec![heading(&c.law)];
-    }
-    let centre = c.law.target().unwrap_or_else(|| {
-        let u = heading(&c.law);
-        let w = (1.0 - u[0] * u[0] - u[1] * u[1]).max(0.0).sqrt();
-        [0.1 * u[0], 0.1 * u[1], 0.1 * w]
-    });
-    (0..48)
-        .map(|i| heading(&c.law.aimed_at(c.scan.at(centre, i as f64 / 48.0))))
-        .collect()
+/// The law at moments all through a scan; without one, the law.
+pub(crate) fn laws_met(c: &Config) -> impl Iterator<Item = Law> + '_ {
+    let n = if c.scan == Scan::Off { 1 } else { 48 };
+    (0..n).map(move |i| c.law_at(i as f64 / n as f64))
 }
 
 /// Strongest grating lobe over the scan.
@@ -202,7 +201,7 @@ fn worst_lobe(c: &Config) -> Option<Worst> {
     let ka = TAU / lambda * c.spec.radius;
     let shape = |u: [f64; 2]| piston(ka * u[0].hypot(u[1])).abs().max(1e-6);
     let mut best: Option<Worst> = None;
-    for aim in headings(c) {
+    for aim in laws_met(c).map(|law| heading(&law)) {
         // nearest to broadside radiates most
         let near = lobes(&c.spec.layout, live_pitch(c), lambda, aim)
             .into_iter()
@@ -220,7 +219,7 @@ fn worst_lobe(c: &Config) -> Option<Worst> {
 /// Pitch of a line's working elements.
 ///
 /// Wider when silence is regular, e.g. every other.
-pub fn live_pitch(cfg: &Config) -> f64 {
+pub(crate) fn live_pitch(cfg: &Config) -> f64 {
     let s = &cfg.spec;
     let Layout::Line { n } = s.layout else {
         return s.spacing();
@@ -248,7 +247,7 @@ fn lobe_step(c: &Config, lambda: f64) -> Option<f64> {
 /// Steering angle where a lobe reaches `db`.
 ///
 /// Against the beam, worst azimuth, one way.
-pub fn lobe_limit(c: &Config, db: f64) -> Option<f64> {
+fn lobe_limit(c: &Config, db: f64) -> Option<f64> {
     let lambda = c.medium.wavelength(c.spec.freq_hz);
     let step = lobe_step(c, lambda)?;
     let ka = TAU / lambda * c.spec.radius;
@@ -298,7 +297,7 @@ fn spacing(layout: &Layout, pitch: f64) -> f64 {
 // ---- array size ----
 
 /// Extent along x and y, metres.
-pub fn board(c: &Config) -> [f64; 2] {
+pub(crate) fn board(c: &Config) -> [f64; 2] {
     // N·d for a row; one element alone is as wide as itself
     let side = |n: usize| match n {
         0 | 1 => 2.0 * c.spec.radius,
@@ -313,19 +312,22 @@ pub fn board(c: &Config) -> [f64; 2] {
 
 /// Last on-axis maximum when undelayed.
 ///
-/// D²/4λ; squares reach 1.36 times further.
-pub fn near_field(c: &Config) -> f64 {
-    let [x, y] = board(c);
-    let (long, short) = (x.max(y), x.min(y));
-    let square = match c.spec.layout {
-        // a lone element is a disc
-        Layout::Line { .. } | Layout::Grid { .. } if c.spec.layout.len() > 1 => {
-            (2.0 * short / long - 1.0).max(0.0)
+/// a²/λ, round boards as a disc of the same area; squares reach 1.36 times further.
+pub(crate) fn near_field(c: &Config) -> f64 {
+    let (n, pitch) = (c.spec.layout.len(), c.spec.spacing());
+    // a² of a disc = area/π
+    let radius2 = match c.spec.layout {
+        _ if n < 2 => c.spec.radius.powi(2),
+        Layout::Hex { .. } => n as f64 * 0.75f64.sqrt() * pitch.powi(2) / PI,
+        Layout::Spiral { .. } => n as f64 * (pitch / SPIRAL_GAP).powi(2),
+        Layout::Line { .. } | Layout::Grid { .. } => {
+            let [x, y] = board(c);
+            let (long, short) = (x.max(y), x.min(y));
+            let square = (2.0 * short / long - 1.0).max(0.0);
+            0.25 * long * long * (1.0 + 0.36 * square * square)
         }
-        _ => 0.0,
     };
-    let lambda = c.medium.wavelength(c.spec.freq_hz);
-    long * long / (4.0 * lambda) * (1.0 + 0.36 * square * square)
+    radius2 / c.medium.wavelength(c.spec.freq_hz)
 }
 
 // ---- keeping a set-up usable ----
@@ -334,12 +336,8 @@ pub fn near_field(c: &Config) -> f64 {
 fn stretch(c: &mut Config, s: f64) {
     let by = |p: V3| p.map(|v| v * s);
     c.law = match c.law {
-        Law::Flat | Law::Steer { .. } => c.law,
-        Law::Focus { at } => Law::Focus { at: by(at) },
-        Law::Twin { at } => Law::Twin { at: by(at) },
-        Law::Vortex { at, charge } => Law::Vortex { at: by(at), charge },
-        Law::Bottle { at } => Law::Bottle { at: by(at) },
         Law::TwoFoci { a, b } => Law::TwoFoci { a: by(a), b: by(b) },
+        law => law.target().map_or(law, |at| law.aimed_at(by(at))),
     };
     c.scan = match c.scan {
         Scan::Circle { radius } => Scan::Circle { radius: radius * s },
@@ -354,6 +352,17 @@ fn stretch(c: &mut Config, s: f64) {
         },
         other => other,
     };
+}
+
+/// Bring the array down to half a wavelength of pitch, target and all.
+pub(crate) fn shrink(c: &mut Config) {
+    let s = 0.5 * c.medium.wavelength(c.spec.freq_hz) / c.spec.spacing();
+    c.spec.pitch = c.spec.spacing() * s;
+    c.spec.radius *= s;
+    // the same pressure at the face
+    c.spec.source_pa_m *= s * s;
+    stretch(c, s);
+    hold(c);
 }
 
 /// Gas, liquid or solid.
@@ -402,9 +411,9 @@ pub fn set_medium(c: &mut Config, m: Medium) {
 const PA_M_PER_VPP: f64 = 0.17;
 
 /// A transducer one can buy or build.
-pub struct Part {
-    pub name: &'static str,
-    pub about: &'static str,
+pub(crate) struct Part {
+    name: &'static str,
+    about: &'static str,
     freq_hz: f64,
     radius: f64,
     pitch: f64,
@@ -421,7 +430,7 @@ const ROOM_AIR: Medium = Medium::Air {
     humidity: 0.5,
 };
 
-pub const PARTS: &[Part] = &[
+pub(crate) const PARTS: &[Part] = &[
     Part {
         name: "10 mm, 40 kHz (MA40S4S type)",
         about: "Case 9.9 ± 0.3 mm, so 10.5 mm pitch. \
@@ -476,7 +485,7 @@ pub const PARTS: &[Part] = &[
 
 impl Part {
     /// Build the array from this transducer.
-    pub fn fit(&self, c: &mut Config) {
+    pub(crate) fn fit(&self, c: &mut Config) {
         let s = self.pitch / c.spec.pitch;
         c.spec.freq_hz = self.freq_hz;
         c.spec.radius = self.radius;
@@ -499,7 +508,7 @@ impl Part {
 
 // ---- panels ----
 
-pub(crate) fn note(ui: &mut Ui, text: String) {
+pub(crate) fn note(ui: &mut Ui, text: impl Into<String>) {
     ui.label(RichText::new(text).size(11.0).weak());
 }
 
@@ -508,8 +517,40 @@ pub(crate) fn warn(ui: &mut Ui, text: String) {
     ui.label(RichText::new(text).size(11.0).color(c));
 }
 
+/// A button for each kind; returns the one that is clicked, unless it is on already.
+///
+/// `list`: name, about, and what the button makes.
+pub(crate) fn choose<T>(
+    ui: &mut Ui,
+    now: &T,
+    list: impl IntoIterator<Item = (&'static str, &'static str, T)>,
+) -> Option<T> {
+    let mut new = None;
+    ui.horizontal_wrapped(|ui| {
+        for (name, about, kind) in list {
+            let on = discriminant(&kind) == discriminant(now);
+            if ui.selectable_label(on, name).on_hover_text(about).clicked() && !on {
+                new = Some(kind);
+            }
+        }
+    });
+    new
+}
+
 /// Layout, pitch, element size, frequency.
 pub fn array(ui: &mut Ui, c: &mut Config) {
+    transducer(ui, c);
+    layout(ui, c);
+    sizes(ui, c);
+    output(ui, c);
+    faults(ui, c);
+    fmt::automatic(|| {
+        too_wide(ui, c);
+        warnings(ui, c);
+    });
+}
+
+fn transducer(ui: &mut Ui, c: &mut Config) {
     let part = PARTS.iter().find(|p| p.fits(c));
     egui::ComboBox::from_id_salt("ultrasound_part")
         .selected_text(part.map_or("Own transducer", |p| p.name))
@@ -528,19 +569,15 @@ pub fn array(ui: &mut Ui, c: &mut Config) {
         })
         .response
         .on_hover_text("Sets frequency, size, pitch, output and medium");
+}
 
-    let before = c.spec.layout;
-    layout(ui, &mut c.spec.layout);
-    if c.spec.layout != before {
-        // old numbers mean other elements now
-        c.dead.clear();
-    }
-
+/// Frequency, pitch and diameter.
+fn sizes(ui: &mut Ui, c: &mut Config) {
     let lambda = c.medium.wavelength(c.spec.freq_hz);
     let s = &mut c.spec;
     let range = around(s.freq_hz, *FREQUENCY.start(), *FREQUENCY.end());
     ui.add(
-        slider(&mut s.freq_hz, range.clone())
+        Slider::new(&mut s.freq_hz, range.clone())
             .logarithmic(true)
             .text("freq.")
             .reads(lab_ui::boxes::si("Hz", range)),
@@ -568,6 +605,10 @@ pub fn array(ui: &mut Ui, c: &mut Config) {
     {
         s.radius = 0.5 * across;
     }
+}
+
+/// Drive voltage where it is known what it does, else the output.
+fn output(ui: &mut Ui, c: &mut Config) {
     let part = PARTS.iter().find(|p| p.fits(c));
     let s = &mut c.spec;
     if let Some(per) = part.and_then(|p| p.per_volt) {
@@ -575,7 +616,7 @@ pub fn array(ui: &mut Ui, c: &mut Config) {
         let range = around(volts, 1.0, 20.0);
         let set = ui
             .add(
-                slider(&mut volts, range.clone())
+                Slider::new(&mut volts, range.clone())
                     .suffix(" Vpp")
                     .text("drive")
                     .reads(Reads::new("Vpp", range).most(1)),
@@ -590,7 +631,7 @@ pub fn array(ui: &mut Ui, c: &mut Config) {
     } else {
         let range = around(s.source_pa_m, 0.1, 1e4);
         ui.add(
-            slider(&mut s.source_pa_m, range.clone())
+            Slider::new(&mut s.source_pa_m, range.clone())
                 .logarithmic(true)
                 .text("output at 1 m")
                 .reads(lab_ui::boxes::si("Pa", range)),
@@ -608,7 +649,10 @@ pub fn array(ui: &mut Ui, c: &mut Config) {
             format!("Case tolerance: below {least} pitch some may not fit."),
         );
     }
+}
 
+/// How many elements are off, and buttons to change it.
+fn faults(ui: &mut Ui, c: &mut Config) {
     let n = c.spec.layout.len();
     c.dead.retain(|i| *i < n);
     ui.horizontal(|ui| {
@@ -627,19 +671,47 @@ pub fn array(ui: &mut Ui, c: &mut Config) {
             c.dead.clear();
         }
     });
-    // sentences read better without powers
-    fmt::automatic(|| warnings(ui, c));
+}
+
+/// Elements that hardly steer, and a button against it.
+fn too_wide(ui: &mut Ui, c: &mut Config) {
+    let lambda = c.medium.wavelength(c.spec.freq_hz);
+    let wide = 2.0 * c.spec.radius / lambda;
+    if wide <= 2.0 {
+        return;
+    }
+    let text = format!(
+        "Each element is {} λ wide: it sends straight ahead, {}, and hardly \
+         steers or focuses.",
+        fmt::sig(wide, 2),
+        element_angle(c, lambda),
+    );
+    warn(ui, text);
+    if ui
+        .small_button("Shrink to λ/2 pitch")
+        .on_hover_text("Keeps the frequency; target and scan shrink with the array")
+        .clicked()
+    {
+        shrink(c);
+    }
 }
 
 /// Name, about, and the layout with about as many elements.
 pub(crate) fn layouts(l: &Layout) -> [(&'static str, &'static str, Layout); 4] {
     let n = l.len();
-    let side = (n as f64).sqrt().round().clamp(2.0, 20.0) as usize;
+    let side = (n as f64).sqrt().round() as usize;
+    let side = side.clamp(2, *SIDE.end());
     // 1 + 3r(r+1) nearest to n
-    let rings = (((n as f64 - 1.0) / 3.0 + 0.25).sqrt() - 0.5).round();
-    let rings = rings.clamp(1.0, 10.0) as usize;
+    let rings = (((n as f64 - 1.0) / 3.0 + 0.25).sqrt() - 0.5).round() as usize;
+    let rings = rings.clamp(1, *RINGS.end());
     [
-        ("line", "One row along x", Layout::Line { n: n.min(128) }),
+        (
+            "line",
+            "One row along x",
+            Layout::Line {
+                n: n.min(*LINE.end()),
+            },
+        ),
         (
             "grid",
             "Rows and columns",
@@ -649,28 +721,26 @@ pub(crate) fn layouts(l: &Layout) -> [(&'static str, &'static str, Layout); 4] {
         (
             "spiral",
             "Sunflower: trades grating lobes for a raised side-lobe floor",
-            Layout::Spiral { n: n.min(256) },
+            Layout::Spiral {
+                n: n.min(*SPIRAL.end()),
+            },
         ),
     ]
 }
 
-fn layout(ui: &mut Ui, l: &mut Layout) {
-    let now = std::mem::discriminant(l);
-    ui.horizontal_wrapped(|ui| {
-        for (name, about, new) in layouts(l) {
-            let on = std::mem::discriminant(&new) == now;
-            if ui.selectable_label(on, name).on_hover_text(about).clicked() && !on {
-                *l = new;
-            }
-        }
-    });
+fn layout(ui: &mut Ui, c: &mut Config) {
+    let before = c.spec.layout;
+    let l = &mut c.spec.layout;
+    if let Some(new) = choose(ui, l, layouts(l)) {
+        *l = new;
+    }
     match l {
         Layout::Line { n } => {
             ui.add(plain(n, LINE, "elements"));
         }
         Layout::Grid { nx, ny } => {
-            ui.add(slider(nx, SIDE).text("columns (x)").unit("", SIDE));
-            ui.add(slider(ny, SIDE).text("rows (y)").unit("", SIDE));
+            ui.add(Slider::new(nx, SIDE).text("columns (x)").unit("", SIDE));
+            ui.add(Slider::new(ny, SIDE).text("rows (y)").unit("", SIDE));
         }
         Layout::Hex { rings } => {
             ui.add(plain(rings, RINGS, "rings"));
@@ -678,6 +748,10 @@ fn layout(ui: &mut Ui, l: &mut Layout) {
         Layout::Spiral { n } => {
             ui.add(plain(n, SPIRAL, "elements"));
         }
+    }
+    if c.spec.layout != before {
+        // old numbers mean other elements now
+        c.dead.clear();
     }
 }
 
@@ -701,7 +775,6 @@ fn break_some(dead: &mut Vec<usize>, n: usize) {
 /// Plain-words trouble with this array.
 fn warnings(ui: &mut Ui, c: &Config) {
     let s = &c.spec;
-    let lambda = c.medium.wavelength(s.freq_hz);
     let across = 2.0 * s.radius;
     let room = spacing(&s.layout, s.pitch);
     if across > room * 1.001 {
@@ -714,43 +787,8 @@ fn warnings(ui: &mut Ui, c: &Config) {
             ),
         );
     }
-    if let Some(w) = worst_lobe(c) {
-        let tilt = |u: [f64; 2]| u[0].hypot(u[1]).min(1.0).asin().to_degrees();
-        let deg = |a: Option<f64>| a.map_or(90.0, f64::to_degrees);
-        let when = if c.scan == Scan::Off {
-            "Aimed"
-        } else {
-            "Scanned"
-        };
-        let how = if w.db > 1.0 {
-            format!("{} dB stronger than the beam", fmt::fixed(w.db, 0))
-        } else if w.db > -1.0 {
-            "as strong as the beam".to_owned()
-        } else {
-            format!("{} dB below the beam", fmt::fixed(-w.db, 0))
-        };
-        let mut text = format!(
-            "{when} {:.0}° off axis, a grating lobe appears at {:.0}°, {how}.",
-            tilt(w.aim),
-            tilt(w.lobe.u),
-        );
-        let (six, same) = (deg(lobe_limit(c, -6.0)), deg(lobe_limit(c, 0.0)));
-        text += &if six > 0.5 {
-            format!(" It is 6 dB down at {six:.0}° of steering and matches the beam at {same:.0}°.")
-        } else {
-            format!(" It matches the beam at {same:.0}° of steering.")
-        };
-        let whole = match s.layout {
-            // hex rows are √3/2 apart
-            Layout::Hex { .. } => 2.0 / 3f64.sqrt(),
-            _ => 1.0,
-        };
-        let sin = w.aim[0].hypot(w.aim[1]);
-        text += &format!(
-            " Pitch under {} avoids it.",
-            mm(whole * lambda / (1.0 + sin))
-        );
-        if w.db > -10.0 {
+    if let Some((text, strong)) = lobe_text(c) {
+        if strong {
             warn(ui, text);
         } else {
             note(ui, text);
@@ -770,6 +808,47 @@ fn warnings(ui: &mut Ui, c: &Config) {
     }
 }
 
+/// The worst grating lobe in words, and whether it is worth a warning.
+fn lobe_text(c: &Config) -> Option<(String, bool)> {
+    let w = worst_lobe(c)?;
+    let tilt = |u: [f64; 2]| u[0].hypot(u[1]).min(1.0).asin().to_degrees();
+    let deg = |a: Option<f64>| a.map_or(90.0, f64::to_degrees);
+    let when = if c.scan == Scan::Off {
+        "Aimed"
+    } else {
+        "Scanned"
+    };
+    let how = if w.db > 1.0 {
+        format!("{} dB stronger than the beam", fmt::fixed(w.db, 0))
+    } else if w.db > -1.0 {
+        "as strong as the beam".to_owned()
+    } else {
+        format!("{} dB below the beam", fmt::fixed(-w.db, 0))
+    };
+    let mut text = format!(
+        "{when} {:.0}° off axis, a grating lobe appears at {:.0}°, {how}.",
+        tilt(w.aim),
+        tilt(w.lobe.u),
+    );
+    let (six, same) = (deg(lobe_limit(c, -6.0)), deg(lobe_limit(c, 0.0)));
+    text += &if six > 0.5 {
+        format!(" It is 6 dB down at {six:.0}° of steering and matches the beam at {same:.0}°.")
+    } else {
+        format!(" It matches the beam at {same:.0}° of steering.")
+    };
+    let whole = match c.spec.layout {
+        // hex rows are √3/2 apart
+        Layout::Hex { .. } => 2.0 / 3f64.sqrt(),
+        _ => 1.0,
+    };
+    let sin = w.aim[0].hypot(w.aim[1]);
+    text += &format!(
+        " Pitch under {} avoids it.",
+        mm(whole * c.medium.wavelength(c.spec.freq_hz) / (1.0 + sin))
+    );
+    Some((text, w.db > -10.0))
+}
+
 pub(crate) const MEDIA: [Medium; 5] = [
     ROOM_AIR,
     Medium::Water { temp_c: 20.0 },
@@ -780,30 +859,23 @@ pub(crate) const MEDIA: [Medium; 5] = [
 
 /// Medium choice and its conditions.
 pub fn medium(ui: &mut Ui, c: &mut Config) {
-    ui.horizontal_wrapped(|ui| {
-        for m in MEDIA {
-            let on = m.name() == c.medium.name();
-            let hint = if class(&m) == class(&c.medium) {
-                "Only the medium changes"
-            } else {
-                "Moves to a usual frequency and rescales the array, \
-                 so it stays the same in wavelengths"
-            };
-            if ui
-                .selectable_label(on, m.name())
-                .on_hover_text(hint)
-                .clicked()
-                && !on
-            {
-                set_medium(c, m);
-            }
+    let hint = |m: &Medium| {
+        if class(m) == class(&c.medium) {
+            "Only the medium changes"
+        } else {
+            "Moves to a usual frequency and rescales the array, \
+             so it stays the same in wavelengths"
         }
-    });
+    };
+    let list = MEDIA.map(|m| (m.name(), hint(&m), m));
+    if let Some(m) = choose(ui, &c.medium, list) {
+        set_medium(c, m);
+    }
     match &mut c.medium {
         Medium::Air { temp_c, humidity } => {
             ui.add(plain(temp_c, AIR_C, "°C"));
             ui.add(
-                slider(humidity, HUMIDITY).text("humidity").reads(
+                Slider::new(humidity, HUMIDITY).text("humidity").reads(
                     Reads::new("%", HUMIDITY)
                         .per(0.01)
                         .shown(|v| format!("{:.0} %", 100.0 * v)),
@@ -815,7 +887,7 @@ pub fn medium(ui: &mut Ui, c: &mut Config) {
         }
         Medium::Tissue => {}
         Medium::Steel | Medium::Aluminium => {
-            note(ui, "Longitudinal waves only; shear waves left out.".into());
+            note(ui, "Longitudinal waves only; shear waves left out.");
         }
     }
 }
@@ -826,9 +898,8 @@ pub(crate) fn laws(c: &Config) -> [(&'static str, &'static str, Law); 7] {
     let lambda = c.medium.wavelength(c.spec.freq_hz);
     let at = c.law.target().unwrap_or_else(|| {
         // along the beam, one aperture out
-        let u = heading(&c.law);
-        let w = (1.0 - u[0] * u[0] - u[1] * u[1]).max(0.05).sqrt();
-        [u[0] * size, u[1] * size, w * size]
+        let [x, y, z] = c.law.direction();
+        [x * size, y * size, z.max(0.05f64.sqrt()) * size]
     });
     let tilt = at[0].hypot(at[1]).atan2(at[2]);
     let steer = if tilt > 0.02 {
@@ -882,14 +953,9 @@ pub(crate) fn laws(c: &Config) -> [(&'static str, &'static str, Law); 7] {
 pub fn drive(ui: &mut Ui, c: &mut Config) {
     let size = c.spec.aperture();
     let lambda = c.medium.wavelength(c.spec.freq_hz);
-    ui.horizontal_wrapped(|ui| {
-        for (name, about, law) in laws(c) {
-            let on = std::mem::discriminant(&law) == std::mem::discriminant(&c.law);
-            if ui.selectable_label(on, name).on_hover_text(about).clicked() && !on {
-                c.law = law;
-            }
-        }
-    });
+    if let Some(law) = choose(ui, &c.law, laws(c)) {
+        c.law = law;
+    }
     let reach = (3.0 * size).max(12.0 * lambda);
     let point = |ui: &mut Ui, p: &mut V3| {
         for (v, name) in p.iter_mut().zip(["x", "y", "z"]) {
@@ -921,7 +987,7 @@ pub fn drive(ui: &mut Ui, c: &mut Config) {
     }
     let steps = ui
         .add(
-            slider(&mut c.phase_steps, PHASE_STEPS)
+            Slider::new(&mut c.phase_steps, PHASE_STEPS)
                 .text("phase steps")
                 .reads(
                     Reads::new("", PHASE_STEPS)
@@ -980,14 +1046,9 @@ pub(crate) fn scans(size: f64) -> [(&'static str, &'static str, Scan); 4] {
 pub fn scan(ui: &mut Ui, st: &mut Setup) {
     let size = st.cfg.spec.aperture();
     let c = &mut st.cfg;
-    ui.horizontal_wrapped(|ui| {
-        for (name, about, s) in scans(size) {
-            let on = std::mem::discriminant(&s) == std::mem::discriminant(&c.scan);
-            if ui.selectable_label(on, name).on_hover_text(about).clicked() && !on {
-                c.scan = s;
-            }
-        }
-    });
+    if let Some(scan) = choose(ui, &c.scan, scans(size)) {
+        c.scan = scan;
+    }
     match &mut c.scan {
         Scan::Off => return,
         Scan::Sector { half_angle } => {
@@ -1007,11 +1068,11 @@ pub fn scan(ui: &mut Ui, st: &mut Setup) {
             ui.add(plain(lines, SCAN_LINES, "lines"));
         }
     }
-    let time = slider(&mut st.scan_time, PASS_S).text("s per pass");
+    let time = Slider::new(&mut st.scan_time, PASS_S).text("s per pass");
     ui.add(time.unit("s", PASS_S))
         .on_hover_text("Slowed to watch; real scans are far faster");
     if st.cfg.law == Law::Flat {
-        note(ui, "Flat drive has no target: pick steer or focus.".into());
+        note(ui, "Flat drive has no target: pick steer or focus.");
     }
 }
 
@@ -1073,13 +1134,9 @@ fn exposure(ui: &mut Ui, st: &mut Setup) {
         return;
     }
     let sol = st.solve();
-    let u = heading(&sol.law);
-    let w = (1.0 - u[0] * u[0] - u[1] * u[1]).max(0.0).sqrt();
-    let far = spl_db(sol.beam.pressure([u[0], u[1], w]).norm());
-    let near = sol
-        .law
-        .target()
-        .map(|p| spl_db(sol.beam.pressure(p).norm()));
+    let level = |p: V3| spl_db(sol.beam.pressure(p).norm());
+    let far = level(sol.law.direction());
+    let near = sol.law.target().map(level);
     let most = near.unwrap_or(far).max(far);
     if most > 100.0 {
         let place = near.map_or(String::new(), |n| format!("{n:.0} dB SPL at the target, "));
@@ -1201,6 +1258,37 @@ mod tests {
         assert!((near_field(&c) / 0.7525 - 1.0).abs() < 0.03);
     }
 
+    /// The last maximum of the sum of e^(−jkR)/R over the elements, on the way in.
+    #[test]
+    fn round_boards_end_their_near_field_like_a_disc() {
+        for (layout, slack) in [
+            (Layout::Hex { rings: 3 }, 0.06),
+            (Layout::Hex { rings: 5 }, 0.03),
+            (Layout::Hex { rings: 10 }, 0.03),
+            (Layout::Spiral { n: 16 }, 0.06),
+            (Layout::Spiral { n: 64 }, 0.03),
+            (Layout::Spiral { n: 256 }, 0.03),
+        ] {
+            let c = with(layout, 10e-3);
+            let k = TAU / c.medium.wavelength(c.spec.freq_hz);
+            let places = c.spec.positions();
+            let level = |z: f64| {
+                let waves = places.iter().map(|p| {
+                    let r = p[0].hypot(p[1]).hypot(z);
+                    [(k * r).cos() / r, (k * r).sin() / r]
+                });
+                let [re, im] = waves.fold([0.0; 2], |s, w| [s[0] + w[0], s[1] + w[1]]);
+                re.hypot(im)
+            };
+            let mut z = 3.0 * near_field(&c);
+            while level(0.998 * z) > level(z) {
+                z *= 0.998;
+            }
+            let ratio = near_field(&c) / z;
+            assert!((ratio - 1.0).abs() < slack, "{layout:?}: {ratio}");
+        }
+    }
+
     /// A pitch below the diameter is not what the beam is made of: 9 mm discs sit 9 mm apart.
     #[test]
     fn readouts_use_the_spacing_the_beam_has() {
@@ -1287,9 +1375,11 @@ mod tests {
     }
 
     #[test]
-    fn text_units_round_trip() {
+    fn hardware_is_read_in_millimetres() {
         assert_eq!(mm(0.0105), "10.5 mm");
         assert_eq!(mm(0.2567e-3), "0.257 mm");
+        assert_eq!(mm(45.6e-6), "45.6 µm");
+        assert_eq!(mm(1.234), "1.23 m");
     }
 
     #[test]

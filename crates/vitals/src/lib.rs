@@ -9,55 +9,54 @@ mod parse;
 mod show;
 mod system;
 
-pub use meter::{graphics_report, Meter};
+pub use meter::Meter;
 pub use show::{bar, bytes};
 
-use serde::Serialize;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
 /// The computer.
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default)]
 pub struct System {
-    pub os: String,
-    pub kernel: String,
-    pub desktop: String,
-    pub cpu: String,
-    pub cores: usize,
+    os: String,
+    kernel: String,
+    desktop: String,
+    cpu: String,
+    cores: usize,
     /// How many of `cores` are the small ones of a hybrid processor.
-    pub efficient_cores: usize,
-    pub threads: usize,
+    efficient_cores: usize,
+    threads: usize,
     /// Threads that this program may use, if fewer; can be a fraction.
-    pub thread_limit: Option<f32>,
+    thread_limit: Option<f32>,
     /// Bytes.
-    pub memory: u64,
-    pub memory_free: u64,
+    memory: u64,
+    memory_free: u64,
     /// Bytes that this program may use, if fewer.
-    pub memory_limit: Option<u64>,
-    pub swap: u64,
-    pub swap_free: u64,
-    pub gpus: Vec<Gpu>,
+    memory_limit: Option<u64>,
+    swap: u64,
+    swap_free: u64,
+    gpus: Vec<Gpu>,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
-pub struct Gpu {
-    pub name: String,
+#[derive(Clone, Debug, Default)]
+struct Gpu {
+    name: String,
     /// The kernel's name for it, and its version if it has one.
-    pub driver: String,
+    driver: String,
     /// Bytes; 0 if unknown.
-    pub memory: u64,
+    memory: u64,
     /// All that is not free, with what the driver keeps for itself.
-    pub memory_used: u64,
+    memory_used: u64,
     /// Percent, if the driver tells.
-    pub busy: Option<f32>,
+    busy: Option<f32>,
     /// °C
-    pub temperature: Option<f32>,
+    temperature: Option<f32>,
     /// Watts.
-    pub power: Option<f32>,
+    power: Option<f32>,
 }
 
 /// What this process and all its living descendants use.
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default)]
 pub struct Usage {
     /// Percent of one processor thread since the last reading: 400 is four busy threads.
     pub cpu: f32,
@@ -79,7 +78,6 @@ pub struct Usage {
     /// Living descendants, and their part of the figures above; the rest is the app itself.
     pub children: usize,
     pub children_cpu: f32,
-    pub children_cpu_time: f64,
     pub children_memory: u64,
     /// Whole computer: percent of all threads, and bytes of memory in use.
     pub machine_cpu: f32,

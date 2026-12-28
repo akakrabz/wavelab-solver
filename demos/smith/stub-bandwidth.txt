@@ -1,5 +1,6 @@
 # Two stub matches, two bandwidths
-# See: Both stubs match a load of 100 + j50 Ω exactly at f₀, in the centre, and drift away from it in beads of 2.5 %. The green one (λ/8 long, 0.199 λ from the load) stays under SWR 2 from 0.84 to 1.24 f₀, the red one (3λ/8 long, 0.375 λ away) only from 0.89 to 1.07 f₀: more line, less bandwidth.
+# See: Two ways to match 100 + j50 Ω with a stub, one bead per 2.5 % of frequency from 0.85 to 1.15 f₀. Both pass the centre at f₀. Green (stub λ/8 long, 0.199 λ from the load) stays under SWR 2 from 0.84 to 1.24 f₀, red (stub 3λ/8 long, 0.375 λ from the load) only from 0.89 to 1.07 f₀.
+# Why: A stub is a piece of line beside the main one, here shorted at its end. All lengths are fixed in metres, so in wavelengths they grow with frequency, and a line turns the point by 720° · ℓ / λ. With 10 % more frequency, 0.199 λ turn it 14° too far and 0.375 λ turn it 27° too far, and the long stub drifts three times as fast as the short one. Of several solutions, the one with the least line has the widest band.
 # Try: `set compass_circles [0.2]` draws SWR 1.5, where the green match still holds over 22 % of the frequency and the red one over 10 %.
 # Picture: 1200x800 dark 1.8
 new

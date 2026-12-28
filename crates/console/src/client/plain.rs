@@ -11,8 +11,9 @@ use rustix::io::Errno;
 
 use super::history::{self, History};
 use super::screen::{lines, source};
-use super::{foreground, own_command, wait, Link};
-use crate::wire::{Ask, Lines, Tell};
+use super::{foreground, own_command, Link};
+use crate::sockets::wait;
+use crate::wire::{Ask, Lines, Tell, ASK_LIMIT};
 use crate::{words, Kind, Note};
 
 /// Where the lines come from.
@@ -136,6 +137,13 @@ impl Plain<'_> {
                 }
                 while let Some(line) = typed.next() {
                     waiting.push_back(String::from_utf8_lossy(line).trim_end().to_owned());
+                }
+                if typed.rest().len() > ASK_LIMIT {
+                    return Err(io::Error::new(
+                        ErrorKind::InvalidData,
+                        "A line of the input is longer than 1 MB. \
+                         The console takes text with one command per line.",
+                    ));
                 }
             }
         }

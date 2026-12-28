@@ -1,40 +1,55 @@
 //! Fast sums over the elements.
 //!
-//! Model of `sonic_core::Beam`, tabulated.
+//! Model of `sonic_core::Beam`, tabulated for small elements.
 //! Values carry e^(+jk|p|): slow envelopes.
 
+use sonic_core::raster::{self, Crowd};
 use sonic_core::{Beam, C64};
 
 /// Complex number, single precision.
-pub type C = [f32; 2];
+pub(super) type C = [f32; 2];
 /// Point, metres.
-pub type P = [f32; 3];
+pub(super) type P = [f32; 3];
+
+/// |v|²
+#[inline]
+pub(super) fn power(v: C) -> f32 {
+    v[0] * v[0] + v[1] * v[1]
+}
+
+/// Distance from the array centre.
+#[inline]
+pub(super) fn len(p: &P) -> f32 {
+    (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt()
+}
 
 /// Steps of the sine table.
 const TURN: usize = 1024;
 /// Absorption table: steps per neper, range.
-const DECAY: (usize, usize) = (128, 16);
+const DECAY: (usize, usize) = (128, 80);
 /// Points summed together, fits L1.
 const BLOCK: usize = 1024;
 
 /// One array, ready for many points.
 #[derive(Clone, Debug, Default)]
-pub struct Kernel {
+pub(super) struct Kernel {
     els: Vec<P>,
     weights: Vec<C>,
     /// Cycles per metre, 1/λ.
-    per_m: f32,
+    per_m: f64,
     alpha: f32,
-    /// 2J₁(x)/x against sin²θ or sin θ.
+    /// 2J₁(x)/x against sin²θ.
     piston: Vec<f32>,
-    /// Table runs in sin θ.
-    root: bool,
+    /// Elements with a near field of their own: no tables.
+    wide: Option<Crowd>,
     turn: Vec<C>,
     /// e^(−x), no library call.
     decay: Vec<f32>,
 }
 
 /// Linear look-up at `u` steps.
+///
+/// By way of `i32`: that conversion vectorises.
 #[inline(always)]
 fn pick(table: &[f32], u: f32) -> f32 {
     let i = u as i32 as usize;
@@ -45,15 +60,10 @@ fn pick(table: &[f32], u: f32) -> f32 {
 impl Kernel {
     pub fn new(beam: &Beam) -> Self {
         let ka = beam.ka;
-        let root = ka > 30.0;
-        let n = if root { 56.0 * ka } else { 8.0 * ka * ka };
-        let n = (n as usize).clamp(256, 1 << 16);
+        let wide = (beam.disc().near_field() > 0.0).then(|| Crowd::new(beam));
+        let n = 256;
         let piston = (0..n + 2)
-            .map(|i| {
-                let q = i as f64 / n as f64;
-                let x = ka * if root { q } else { q.sqrt() };
-                sonic_core::piston(x) as f32
-            })
+            .map(|i| sonic_core::piston(ka * (i as f64 / n as f64).sqrt()) as f32)
             .collect();
         let turn = (0..TURN + 2)
             .map(|i| {
@@ -68,10 +78,10 @@ impl Kernel {
             decay,
             els: beam.elements.iter().map(|e| e.map(|x| x as f32)).collect(),
             weights: Vec::new(),
-            per_m: (beam.k / std::f64::consts::TAU) as f32,
+            per_m: beam.k / std::f64::consts::TAU,
             alpha: beam.alpha as f32,
             piston,
-            root,
+            wide,
             turn,
         };
         me.set_weights(&beam.weights);
@@ -84,7 +94,7 @@ impl Kernel {
             .extend(w.iter().map(|c| [c.re as f32, c.im as f32]));
     }
 
-    pub fn len(&self) -> usize {
+    fn len(&self) -> usize {
         self.els.len()
     }
 
@@ -96,16 +106,13 @@ impl Kernel {
             return [0.0; 2];
         }
         let rho2 = dx * dx + dy * dy;
-        let r = (rho2 + dz * dz).sqrt().max(1e-6);
+        let r = (rho2 + dz * dz).sqrt().max(1e-9);
         let inv = 1.0 / r;
-        let mut q = rho2 * inv * inv;
-        if self.root {
-            q = q.sqrt();
-        }
+        let q = rho2 * inv * inv;
         let u = q.min(1.0) * (self.piston.len() - 2) as f32;
         let far = (self.alpha * r * DECAY.0 as f32).min((DECAY.0 * DECAY.1) as f32);
         let g = pick(&self.piston, u) * pick(&self.decay, far) * inv;
-        let x = (r - r0) * self.per_m;
+        let x = (r - r0) * self.per_m as f32;
         let x = x - (x as i32) as f32;
         let x = if x < 0.0 { x + 1.0 } else { x } * TURN as f32;
         let j = x as i32 as usize;
@@ -117,8 +124,38 @@ impl Kernel {
         ]
     }
 
+    /// e^(jk|p|).
+    fn carrier(&self, p: &P) -> C {
+        let turns = p.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt() * self.per_m;
+        let (s, c) = (std::f64::consts::TAU * turns.fract()).sin_cos();
+        [c as f32, s as f32]
+    }
+
+    /// Every element's part at some points, added to `cache` one element after another.
+    fn parts(&self, points: &[P], cache: &mut Vec<C>) {
+        let Some(all) = &self.wide else {
+            for e in &self.els {
+                cache.extend(points.iter().map(|p| self.one(e, p, len(p))));
+            }
+            return;
+        };
+        let at: Vec<_> = points.iter().map(|p| p.map(f64::from)).collect();
+        let turns: Vec<C> = points.iter().map(|p| self.carrier(p)).collect();
+        let (mut re, mut im) = (vec![0.0; at.len()], vec![0.0; at.len()]);
+        for n in 0..self.len() {
+            all.one(n, &at, &mut re, &mut im);
+            let parts = re.iter().zip(&im).zip(&turns);
+            cache.extend(parts.map(|((a, b), [c, s])| [a * c - b * s, a * s + b * c]));
+        }
+    }
+
     /// Envelope p·e^(jk|p|), Pa.
     pub fn at(&self, p: &P) -> C {
+        if let Some(all) = &self.wide {
+            let [re, im] = all.at(&self.weights, p.map(f64::from));
+            let [c, s] = self.carrier(p);
+            return [re * c - im * s, re * s + im * c];
+        }
         let r0 = len(p);
         let mut s = [0.0f32; 2];
         for (e, w) in self.els.iter().zip(&self.weights) {
@@ -133,10 +170,7 @@ impl Kernel {
     ///
     /// Returns the place and |p|².
     pub fn climb(&self, start: P, step: P, lo: &P, hi: &P) -> (P, f32) {
-        let mag = |p: &P| {
-            let v = self.at(p);
-            v[0] * v[0] + v[1] * v[1]
-        };
+        let mag = |p: &P| power(self.at(p));
         let clamp = |p: P| [0, 1, 2].map(|i| p[i].clamp(lo[i], hi[i].max(lo[i])));
         let mut p = clamp(start);
         let mut best = mag(&p);
@@ -162,13 +196,9 @@ impl Kernel {
     }
 }
 
-pub fn len(p: &P) -> f32 {
-    (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt()
-}
-
 /// Envelope values on a list of points.
 #[derive(Clone, Debug, Default)]
-pub struct Field {
+pub(super) struct Field {
     pub pts: Vec<P>,
     pub val: Vec<C>,
     /// Transfers: blocks of points, per element.
@@ -176,7 +206,7 @@ pub struct Field {
 }
 
 impl Field {
-    pub fn set_points(&mut self, pts: Vec<P>) {
+    fn set_points(&mut self, pts: Vec<P>) {
         self.val.clear();
         self.val.resize(pts.len(), [0.0; 2]);
         self.pts = pts;
@@ -184,60 +214,40 @@ impl Field {
     }
 
     /// Sum without a cache, `from..to`.
-    pub fn direct(&mut self, k: &Kernel, from: usize, to: usize) {
-        for (v, p) in self.val[from..to].iter_mut().zip(&self.pts[from..to]) {
-            *v = k.at(p);
+    fn direct(&mut self, k: &Kernel, from: usize, to: usize) {
+        let (out, points) = (&mut self.val[from..to], &self.pts[from..to]);
+        let work = |start: usize, out: &mut [C]| {
+            for (v, p) in out.iter_mut().zip(&points[start..]) {
+                *v = k.at(p);
+            }
+        };
+        if k.wide.is_some() && out.len() > 64 {
+            // each part of these takes longer
+            raster::share(out, 64, work);
+        } else {
+            work(0, out);
         }
     }
 
     /// Store every element's transfer.
-    pub fn build(&mut self, k: &Kernel) {
+    fn build(&mut self, k: &Kernel) {
         self.cache.clear();
         self.cache.reserve(self.pts.len() * k.len());
         for block in self.pts.chunks(BLOCK) {
-            for e in &k.els {
-                self.cache.extend(block.iter().map(|p| k.one(e, p, len(p))));
-            }
+            k.parts(block, &mut self.cache);
         }
     }
 
     /// New drive, same geometry.
-    pub fn resum(&mut self, k: &Kernel) {
-        let n = k.len();
-        let mut rest: &[C] = &self.cache;
-        for out in self.val.chunks_mut(BLOCK) {
+    fn resum(&mut self, k: &Kernel) {
+        let blocks = self.cache.chunks(BLOCK * k.len());
+        for (out, block) in self.val.chunks_mut(BLOCK).zip(blocks) {
             let m = out.len();
-            let (block, tail) = rest.split_at(m * n);
-            rest = tail;
             out.fill([0.0; 2]);
-            for (t, w) in block.chunks(4 * m).zip(k.weights.chunks(4)) {
-                if let [a, b, c, d] = *w {
-                    let (ta, t) = t.split_at(m);
-                    let (tb, t) = t.split_at(m);
-                    let (tc, td) = t.split_at(m);
-                    let four = ta.iter().zip(tb).zip(tc.iter().zip(td));
-                    for (o, ((ta, tb), (tc, td))) in out.iter_mut().zip(four) {
-                        o[0] += a[0] * ta[0] - a[1] * ta[1] + b[0] * tb[0] - b[1] * tb[1]
-                            + c[0] * tc[0]
-                            - c[1] * tc[1]
-                            + d[0] * td[0]
-                            - d[1] * td[1];
-                        o[1] += a[0] * ta[1]
-                            + a[1] * ta[0]
-                            + b[0] * tb[1]
-                            + b[1] * tb[0]
-                            + c[0] * tc[1]
-                            + c[1] * tc[0]
-                            + d[0] * td[1]
-                            + d[1] * td[0];
-                    }
-                } else {
-                    for (t, a) in t.chunks(m).zip(w) {
-                        for (o, t) in out.iter_mut().zip(t) {
-                            o[0] += a[0] * t[0] - a[1] * t[1];
-                            o[1] += a[0] * t[1] + a[1] * t[0];
-                        }
-                    }
+            for (t, w) in block.chunks(m).zip(&k.weights) {
+                for (o, t) in out.iter_mut().zip(t) {
+                    o[0] += w[0] * t[0] - w[1] * t[1];
+                    o[1] += w[0] * t[1] + w[1] * t[0];
                 }
             }
         }
@@ -246,7 +256,7 @@ impl Field {
 
 /// How finely to sample.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Detail {
+pub(super) enum Detail {
     /// Geometry changes now: coarse, uncached.
     Moving,
     /// Only the drive changes: cached.
@@ -256,36 +266,18 @@ pub enum Detail {
 }
 
 /// Samples that sharpen when left alone.
-#[derive(Clone, Debug)]
-pub struct Adaptive<G> {
+#[derive(Clone, Debug, Default)]
+pub(super) struct Adaptive<G> {
     quick: Field,
     quick_grid: Option<G>,
     fine: Field,
     fine_grid: Option<G>,
-    cached: bool,
     /// Fine points done so far.
     next: usize,
     refined: bool,
     quiet: u8,
     geo: Option<u64>,
     drive: u64,
-}
-
-impl<G> Default for Adaptive<G> {
-    fn default() -> Self {
-        Self {
-            quick: Field::default(),
-            quick_grid: None,
-            fine: Field::default(),
-            fine_grid: None,
-            cached: false,
-            next: 0,
-            refined: false,
-            quiet: 0,
-            geo: None,
-            drive: 0,
-        }
-    }
 }
 
 impl<G> Adaptive<G> {
@@ -305,15 +297,13 @@ impl<G> Adaptive<G> {
             self.quick.set_points(pts);
             self.quick.direct(k, 0, self.quick.pts.len());
             self.quick_grid = Some(g);
-            self.cached = false;
             self.geo = Some(geo);
         } else if self.drive != drive {
-            if !self.cached {
+            if self.quick.cache.is_empty() {
                 let (g, pts) = lay(Detail::Live);
                 self.quick.set_points(pts);
                 self.quick.build(k);
                 self.quick_grid = Some(g);
-                self.cached = true;
             }
             self.quick.resum(k);
         } else {
@@ -336,7 +326,6 @@ impl<G> Adaptive<G> {
             let (g, pts) = lay(Detail::Still);
             self.fine.set_points(pts);
             self.fine_grid = Some(g);
-            self.next = 0;
         }
         let n = self.fine.pts.len();
         let to = (self.next + (quota / k.len().max(1)).max(64)).min(n);
@@ -375,7 +364,7 @@ mod tests {
     use super::*;
     use sonic_core::{ArraySpec, Law, Layout, Medium};
 
-    pub fn beam(spec: &ArraySpec, medium: &Medium, law: Law) -> Beam {
+    fn beam(spec: &ArraySpec, medium: &Medium, law: Law) -> Beam {
         let k = std::f64::consts::TAU / medium.wavelength(spec.freq_hz);
         Beam::new(spec, medium, &law.drive(&spec.positions(), k))
     }
@@ -401,7 +390,7 @@ mod tests {
                 Medium::Tissue,
                 0.03,
             ),
-            // wide pistons use the sin θ table
+            // wide pistons have a near field of their own
             (
                 ArraySpec {
                     freq_hz: 500.0e3,
@@ -502,38 +491,5 @@ mod tests {
         assert!(!a.update(1, 2, &k, lay, 1 << 20));
         assert!(a.update(2, 2, &k, lay, 0));
         assert!(a.busy());
-    }
-
-    #[test]
-    #[ignore = "timing report, run by hand"]
-    fn kernel_times() {
-        let b = beam(&ArraySpec::default(), &Medium::default(), Law::Flat);
-        let k = Kernel::new(&b);
-        let mut f = Field::default();
-        f.set_points(
-            (0..512)
-                .map(|i| [1e-5 * i as f32, 0.01, 0.05 + 2e-5 * i as f32])
-                .collect(),
-        );
-        // short windows dodge preemption
-        let time = |g: &mut dyn FnMut()| {
-            (0..400)
-                .map(|_| {
-                    let t = std::time::Instant::now();
-                    g();
-                    t.elapsed().as_secs_f64()
-                })
-                .fold(f64::INFINITY, f64::min)
-        };
-        let per = 1e9 / (512.0 * 64.0);
-        let d = time(&mut || f.direct(&k, 0, 512));
-        let c = time(&mut || f.build(&k));
-        let r = time(&mut || f.resum(&k));
-        println!(
-            "ns: direct {:.2} build {:.2} resum {:.2}",
-            d * per,
-            c * per,
-            r * per
-        );
     }
 }

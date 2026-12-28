@@ -1,5 +1,6 @@
 # Four parts, four ways to move
-# See: One part added to 25 + j25 Ω: in series (25 Ω) it moves the point along a circle of constant r, a coil clockwise and a capacitor back. In parallel (50 Ω) it moves along a circle of constant g, a capacitor clockwise and a coil back, and here the capacitor ends exactly at 50 Ω.
+# See: Four ways lead away from 25 + j25 Ω, one for each part. In series, 25 Ω each: a coil (blue) and a capacitor (pink). In parallel, 50 Ω each: a capacitor (green) and a coil (yellow). Green ends in the centre, at 50 Ω.
+# Why: A part in series adds reactance and leaves R alone, so the point stays on its circle of constant r = R / Z₀. In parallel the admittances y = 1 / z = g + jb add up: g stays, and the point runs along a circle of constant g. Here y = 1 − j1, the capacitor adds +j1, and y = 1 is a match with a single part. A coil in series and a capacitor in parallel go clockwise, the two others go back.
 # Try: `set show.impedance_grid off` leaves the orange admittance grid, where both parallel parts run on one circle, g = 1.
 # Picture: 1200x800 dark 1.8
 new

@@ -2,13 +2,9 @@
 
 use std::ops::RangeInclusive;
 
-use crate::boxes::NumberBox;
-use crate::knobs::Slider;
 use crate::settings::{Fields, Flag, Num};
 
-/// Time advanced by frame deltas.
-///
-/// Uses egui time.
+/// Time that goes on from frame to frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Clock {
     pub playing: bool,
@@ -50,27 +46,6 @@ impl Clock {
         }
     }
 
-    /// Play/pause button, speed slider, reset.
-    pub fn controls(&mut self, ui: &mut egui::Ui, speed_range: RangeInclusive<f64>) {
-        ui.horizontal(|ui| {
-            let label = if self.playing { "Pause" } else { "Play" };
-            if ui.button(label).clicked() {
-                self.playing = !self.playing;
-            }
-            if ui.button("Restart").clicked() {
-                self.t = 0.0;
-            }
-        });
-        ui.add(
-            Slider::new(&mut self.speed, speed_range.clone())
-                .logarithmic(true)
-                .text("speed")
-                .unit("", speed_range),
-        );
-    }
-}
-
-impl Clock {
     /// List every setting; returns them as read.
     pub fn settings(&self, s: &mut Fields) -> Self {
         Self {

@@ -1,5 +1,6 @@
 # λ/10 is not short
-# See: A 15 cm trace at 100 MHz on a board (velocity factor 0.5) is λ/10 long: the driver holds 1 V at one end, and the open end has 1 V / cos 36° = 1.24 V. A wire is a plain wire only below about λ/20.
+# See: A 15 cm trace on a board at 100 MHz, with an open end. The driver, left, holds 1 V. The envelope rises to 1.24 V at the open end, right.
+# Why: The wave on this board runs at half the speed of light (velocity factor 0.5), so λ = 0.5 · c / f = 1.5 m, and 15 cm are λ/10. On an open line the voltage at the end is V in / cos(360° · ℓ / λ) = 1 V / cos 36° = 1.24 V. A wire has one voltage everywhere only if it is much shorter than the wave; λ/20 is a common limit. For logic, use the highest frequency in the edges, not the clock.
 # Try: `set length_wl 0.05` makes it λ/20, and the far end is only 5 % high, 1.05 V.
 new
 theme dark

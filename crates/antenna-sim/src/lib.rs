@@ -3,19 +3,18 @@
 //! [`show`] draws the views; [`panels`] the controls.
 //! All act on one [`AntennaState`].
 
-pub mod cuts;
-pub mod factor;
-pub mod field;
-pub mod jpole;
+mod cuts;
+mod factor;
+mod field;
+mod jpole;
 pub mod panels;
-pub mod presets;
+mod presets;
 mod settings;
-pub mod sketch;
-pub mod solid;
-pub mod state;
-pub mod view;
+mod sketch;
+mod solid;
+mod state;
+mod view;
 
-pub use jpole::JSize;
-pub use presets::{Preset, PRESETS};
-pub use state::{AntennaState, ElementKind, Plane, Scale, Show, Solved, View, Which};
+pub use presets::PRESETS;
+pub use state::{AntennaState, ElementKind, View, Which};
 pub use view::show;

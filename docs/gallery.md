@@ -1,7 +1,7 @@
 # Gallery
 
-Every picture here comes out of the app, as it is. Click one for its commands. Copy a file to your own folder, change
-numbers, and run it: `wavelab-solver --run focus-256.txt`, or `run focus-256.txt` in the console.
+Every picture here comes out of the app as it is. Click one for the commands that made it. Copy such a file to your own
+folder, change the numbers and run it: `run focus-256.txt` in the console, or `wavelab-solver --run focus-256.txt`.
 
 ## Fields in 3-D
 
@@ -162,13 +162,3 @@ E and H of a wave that fades in a slightly lossy material.
 </td>
 </tr>
 </table>
-
-## Making them again
-
-```sh
-cargo build --release
-scripts/gallery.sh                 # all still pictures; scripts/gallery.sh vortex makes one
-python3 examples/gallery/beam-sweep.py --program target/release/wavelab-solver --out beam-sweep.gif
-```
-
-`pngquant`, if it is there, makes the still pictures smaller. The animations need Python 3 and ffmpeg.

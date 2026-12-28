@@ -1,0 +1,74 @@
+# Reflections and standing waves
+# About: You can tell from the voltage along a line what hangs at its end, and what the SWR says.
+new
+tab line
+set load matched
+set length_wl 1
+set probe 0.5
+set show.current off
+set show.impedance off
+set clock.t 0.1
+play
+
+## The way round the tab
+# At the top is the circuit: a generator, a 50 Ω line one wavelength long, and a load. Below it is the voltage along the line. On the left you set all three, and Display chooses the plots.
+# On the right are the numbers: Circuit for the whole, At the probe for the place marked probe, which goes where you click. In the bar at the top, Pause holds the wave; Controls and Readout open and close the two sides.
+# Point: Pause
+
+## A line with the right load
+# Under Load, on the left, Matched is chosen: 50 Ω, the same as the line. Blue is the voltage along the line now, slowed down. The wave runs to the right and ends in the load.
+# The dashed envelope is the highest value that the voltage reaches at each place. Here it is flat, 500 mV everywhere: half of the generator's 1 V, because its 50 Ω and the line share it.
+# Point: Matched
+
+## Your turn: a short circuit
+# Under Load, press Short. The voltage across a short must be 0, so the load sends back a wave that cancels the arriving one there: the same size, turned over.
+# The two together no longer travel. Blue swings up and down in place, with zeros at the load and every half wavelength before it. Halfway between the zeros the voltage reaches 1 V, twice that of one wave.
+# Point: Short
+# Goal: line.load short
+# Answer: set line.load short
+set load matched
+
+## Two waves make it stand
+# Now the two waves are drawn too, under Display on the left: the forward one, green, runs to the load, the reflected one, pink, runs back. Blue is their sum. Where the two are always equal and opposite the sum stays 0, and where they are in step it is highest.
+# The reflection is Γ = (Z − Z₀) / (Z + Z₀), reflected over arriving voltage at the load. For the short that is −1.
+# Point: Forward and reflected waves
+set load short
+set show.parts on
+
+## Your turn: an open end
+# Under Load, press Open. No current can flow at an open end, and Γ is +1: the voltage comes back with the same sign, so it is highest at the end.
+# The pattern has the same shape as for the short, moved by a quarter wavelength: the first zero is now 0.25 λ from the load. This is how you tell an open cable from a shorted one.
+# Point: Open
+# Goal: line.load open
+# Answer: set line.load open
+set load short
+
+## Between the two: SWR
+# With 100 Ω at the end a part comes back: Γ = (100 − 50) / (100 + 50) = 1/3. The envelope no longer goes to zero. It lies between 667 mV, where the waves add, and 333 mV, where they subtract.
+# The ratio of the two is the standing wave ratio, SWR = 2, under Circuit on the right. It is 1 for a matched load and ∞ for a short or an open end.
+# Point: SWR
+set load custom
+set load_r 100
+set load_x 0
+set show.parts off
+
+## Your turn: the other load with SWR 2
+# There is a second resistance that gives SWR 2, below 50 Ω. Under Load, change R and watch SWR on the right.
+# With the smaller one Γ is negative, as for a short, and the voltage at the load is lowest instead of highest. For a pure resistance the SWR is R / Z₀ or Z₀ / R, whichever is above 1.
+# Point: R
+# Goal: line.load_r 24.5..25.5
+# Answer: set line.load_r 25
+
+## Your turn: the impedance along the line
+# The load is 100 Ω again. The lower plot shows the impedance at each place, looking toward the load.
+# Click in the upper plot where the dashed envelope is lowest, V min, 0.25 λ from the load. The probe goes there, 0.75 of the line from the generator. The current is highest there, so Z = V/I, on the right, is lowest: Z₀² / R = 50² / 100 = 25 Ω.
+# Point: Z = V/I
+# Goal: line.probe 0.735..0.765
+# Answer: set line.probe 0.75
+set load_r 100
+set show.impedance on
+set probe 0.5
+
+## What you know now
+# A load other than Z₀ sends a part of the wave back, and the two waves make a pattern that stands still. The SWR tells how much comes back, and together with the place of a minimum it tells what the load is.
+# Two demos to go on with: `demo slotted-line` finds an unknown load this way, `demo swr-5-no-loss` shows that a high SWR need not cost power.

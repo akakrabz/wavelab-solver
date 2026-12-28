@@ -1,6 +1,7 @@
 # Ground radar: a pulse 1.15 m down
-# See: A 400 MHz burst in damp soil (εr = 9) runs at c/3, 10 ns per metre, and has 49 % of its height left after 1.15 m; dashed is the same burst without loss. An echo from there has the same way home.
-# Try: `set medium.conductivity 0.1` makes it wet clay: δ falls from 1.6 m to 16 cm, 53 dB per metre each way, and the radar is blind.
+# See: A 400 MHz burst runs down into damp soil. At the start it is 1.15 m deep and has 49 % of its height left. The grey dashed burst is the same one without loss.
+# Why: A wave in a material travels at v = c / √εr. Here √9 = 3, so v = c/3 and each metre takes 10 ns: a radar turns the time of an echo into a depth in this way. The soil also conducts, and the height falls as e^(−z/δ) with the skin depth δ = 1.6 m. That leaves 49 % at 1.15 m, and 24 % for an echo back at the surface, even if everything were reflected.
+# Try: `set medium.conductivity 0.1`: in wet clay δ falls from 1.6 m to 16 cm. Each metre costs 53 dB, on the way down and again on the way up, and the radar sees nothing.
 new
 theme dark
 tab media

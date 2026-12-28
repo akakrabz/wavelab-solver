@@ -301,7 +301,6 @@ mod tests {
                         .fold(0.0, f64::max)
                 };
                 let (with, without) = (error(&more), error(&[]));
-                println!("{waves} λ, wall at {wall}: {with:.1e}, nodes alone {without:.1e}");
                 // half a tile of 1.4 λ is hard at its corners: there the tests must ask for more
                 let most = if waves < 1.0 { 0.02 } else { 0.15 };
                 assert!(with < most, "{waves} λ, {wall}: {with}");

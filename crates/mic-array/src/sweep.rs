@@ -1,11 +1,10 @@
 //! Sweeps and Monte Carlo runs over the sizes of a scene, the frequency and the temperature.
 
-use crate::chance::{rank_correlation, sure_share};
+use crate::chance::{rank_correlation, Random};
 use crate::solve::{air, fine, free_memory, Ask, Solver};
-use crate::{percentile, Beam, Echoes, Free, Hears, Listed, Mode, Random, C64};
+use crate::{percentile, Beam, Echoes, Free, Hears, Listed, Mode, C64};
 use parts::{Detail, Scene, V3};
-use serde::{Deserialize, Serialize};
-use sound_solver::{memory, Options, Progress, Stop};
+use sound_solver::{memory, Options, Stop};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,7 +15,7 @@ use std::sync::{Arc, Mutex};
 /// `what` is a name of [`Scene::names`] (metres, radians), `frequency` (Hz), `temperature` (°C), or
 /// `m3.gain` (dB) and `m3.phase` (radians) for an error of microphone m3. A `*` stands for any
 /// text: `c*.height` sets all cans.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Steps {
     pub what: String,
     pub from: f64,
@@ -24,26 +23,16 @@ pub struct Steps {
     pub count: usize,
 }
 
-/// Changes at random around the value in the scene; names and units as in [`Steps`].
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Changes at random around the value in the scene; names and units as in [`Steps`]. Each name that
+/// `what` stands for changes by itself.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Spread {
     pub what: String,
-    pub kind: Spreading,
-    /// Standard deviation, or half the width of the even spread.
+    /// Standard deviation of a normal spread.
     pub size: f64,
-    /// All names that `what` stands for change by the same amount.
-    pub together: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Spreading {
-    Normal,
-    Uniform,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Vary {
     /// One or two; with two, every value of the first with every value of the second.
     Steps(Vec<Steps>),
@@ -55,8 +44,7 @@ pub enum Vary {
 }
 
 /// What the beamformer steers with.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Knows {
     /// Places and speed of sound only.
     #[default]
@@ -84,12 +72,10 @@ pub struct Plan {
     pub told: bool,
     pub echoes: Echoes,
     pub vary: Vary,
-    /// Runs at the same time; None: as many as processor and memory allow.
-    pub jobs: Option<usize>,
 }
 
 /// A column of the table. All numbers of a [`Run`] are in these units.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Column {
     pub name: String,
     pub unit: String,
@@ -124,7 +110,8 @@ pub struct Run {
     pub figures: Result<Vec<f64>, String>,
 }
 
-/// Places of the main figures in [`Table::outputs`]; two per microphone follow.
+/// Places of the main figures in [`Table::outputs`]. Two per microphone follow, against the steering for
+/// straight ahead: level (dB) and phase (degrees).
 pub mod figure {
     /// False copies as the beamformer shows them, dB: median and worst over the echo directions.
     pub const TYPICAL: usize = 0;
@@ -138,13 +125,10 @@ pub mod figure {
     pub const GAIN: usize = 5;
     /// Width of that echo's peak 3 dB down, degrees.
     pub const WIDTH: usize = 6;
-    /// Level (dB) of the first microphone against the steering, straight ahead; then its phase
-    /// (degrees), the second one's level, and so on.
-    pub const MICS: usize = 7;
 }
 
 /// The columns of [`Run::figures`].
-pub fn outputs(mics: &[String]) -> Vec<Column> {
+fn outputs<'a>(mics: impl Iterator<Item = &'a str>) -> Vec<Column> {
     let mut out = vec![
         Column::new("typical copy", "dB"),
         Column::new("worst copy", "dB"),
@@ -162,7 +146,7 @@ pub fn outputs(mics: &[String]) -> Vec<Column> {
 }
 
 /// The figures of one beam, in the order of [`outputs`].
-pub fn figures(beam: &Beam, echoes: &Echoes, stop: &Stop) -> Result<Vec<f64>, String> {
+fn figures(beam: &Beam, echoes: &Echoes, stop: &Stop) -> Result<Vec<f64>, String> {
     let survey = beam.survey(echoes, stop)?;
     let front = beam.echo(0.0, 0.0)?;
     let mut out = vec![
@@ -170,7 +154,7 @@ pub fn figures(beam: &Beam, echoes: &Echoes, stop: &Stop) -> Result<Vec<f64>, St
         survey.heard.worst,
         survey.added.typical,
         survey.added.worst,
-        survey.worst_off().to_degrees(),
+        survey.worst_off.to_degrees(),
         front.gain,
         front.width.map_or(f64::NAN, f64::to_degrees),
     ];
@@ -193,14 +177,6 @@ pub struct Table {
     pub about: String,
 }
 
-/// A figure is good up to, or from, a value.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Limit {
-    Most(f64),
-    Least(f64),
-}
-
 /// One figure over all runs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Summary {
@@ -215,8 +191,6 @@ pub struct Summary {
     pub middle: f64,
     pub high: f64,
     pub most: f64,
-    /// Share of runs within the limit and its 95 % interval; a failed run is not within it.
-    pub good: Option<(f64, f64, f64)>,
     /// What moves the figure, strongest first.
     pub drivers: Vec<Driver>,
     /// Rank correlations smaller than this are likely chance (95 %).
@@ -343,6 +317,12 @@ impl Case {
         Ok(())
     }
 
+    fn places(&self) -> Vec<V3> {
+        let scene = &self.scene;
+        scene.ports.iter().map(|p| scene.place(p).0).collect()
+    }
+
+    /// What the errors of the microphones make of their pressures.
     fn factors(&self) -> Vec<C64> {
         let one = |(gain, phase): &(f64, f64)| C64::from_polar(10f64.powf(gain / 20.0), *phase);
         self.gains.iter().map(one).collect()
@@ -382,7 +362,6 @@ impl Plan {
             told: false,
             echoes: Echoes::default(),
             vary,
-            jobs: None,
         }
     }
 
@@ -433,14 +412,8 @@ impl Plan {
                     if s.size < 0.0 || !s.size.is_finite() {
                         return Err(format!("the spread of {} must be 0 or more", s.what));
                     }
-                    let names = drawn.find(&s.what)?;
-                    if s.together {
-                        out.push(knob(&s.what, names, true));
-                    } else {
-                        for n in names {
-                            let label = n.clone();
-                            out.push(knob(&label, vec![n], true));
-                        }
+                    for n in drawn.find(&s.what)? {
+                        out.push(knob(&n.clone(), vec![n], true));
                     }
                 }
             }
@@ -450,11 +423,6 @@ impl Plan {
 
     pub fn inputs(&self) -> Result<Vec<Column>, String> {
         Ok(self.knobs()?.into_iter().map(|k| k.column).collect())
-    }
-
-    pub fn outputs(&self) -> Vec<Column> {
-        let names: Vec<String> = self.scene.ports.iter().map(|p| p.name.clone()).collect();
-        outputs(&names)
     }
 
     pub fn count(&self) -> usize {
@@ -487,24 +455,15 @@ impl Plan {
                 seed,
             } => {
                 let drawn = self.drawn();
-                let mut size = Vec::with_capacity(knobs.len());
+                let mut sizes = Vec::with_capacity(knobs.len());
                 for s in spreads {
                     let names = drawn.find(&s.what).map_or(1, |n| n.len());
-                    let own = if s.together { 1 } else { names };
-                    size.extend(std::iter::repeat_n((s.kind, s.size), own));
+                    sizes.extend(std::iter::repeat_n(s.size, names));
                 }
                 let mut random = Random::new(*seed);
-                let mut draw = |(kind, size): &(Spreading, f64)| match kind {
-                    Spreading::Normal => size * random.normal(),
-                    Spreading::Uniform => {
-                        // two steps as well, so that kinds can be changed one by one
-                        let v = size * (2.0 * random.even() - 1.0);
-                        random.even();
-                        v
-                    }
-                };
+                let mut draw = |size: &f64| size * random.normal();
                 (0..*runs)
-                    .map(|_| size.iter().map(&mut draw).collect())
+                    .map(|_| sizes.iter().map(&mut draw).collect())
                     .collect()
             }
         }
@@ -548,9 +507,7 @@ impl Plan {
             match self.mode {
                 Mode::Sum(t) => format!("sum with {t:?} weights"),
                 Mode::Corrected(t) => format!("corrected sum with {t:?} weights"),
-                Mode::Sharp { loading, smooth } =>
-                    format!("sharp mode, loading {loading} dB, subarrays of {smooth}"),
-                Mode::Sparse { most } => format!("sparse mode, at most {most} directions"),
+                Mode::Sharp { loading } => format!("sharp mode, loading {loading} dB"),
             },
             self.echoes.len()
         )
@@ -559,26 +516,10 @@ impl Plan {
     /// Run everything with the solver. `each` gets the runs as they finish, from several threads.
     /// When stopped, the finished runs are kept.
     pub fn run(&self, each: &(dyn Fn(&Run) + Sync), stop: &Stop) -> Result<Table, String> {
-        self.run_watched(each, &|_| {}, stop)
-    }
-
-    /// The same, telling also how far the solve at work is.
-    pub fn run_watched(
-        &self,
-        each: &(dyn Fn(&Run) + Sync),
-        progress: &(dyn Fn(Progress) + Sync),
-        stop: &Stop,
-    ) -> Result<Table, String> {
         let solver = Solver::new(self.options.clone());
-        let solve = |ask: &Ask| solver.listen(ask, progress);
-        let jobs = match self.jobs {
-            Some(n) => n.max(1),
-            None => {
-                let mesh = parts::mesh(&self.scene, &self.detail_for(&self.drawn()))?;
-                side_by_side(mesh.nodes.len())
-            }
-        };
-        self.run_with(&solve, jobs, each, stop)
+        let mesh = parts::mesh(&self.scene, &self.detail_for(&self.drawn()))?;
+        let jobs = side_by_side(mesh.nodes.len());
+        self.run_with(&|ask| solver.listen(ask), jobs, each, stop)
     }
 
     fn detail_for(&self, case: &Case) -> Detail {
@@ -600,7 +541,7 @@ impl Plan {
     }
 
     /// The same with any other way to find what the microphones hear.
-    pub fn run_with(
+    fn run_with(
         &self,
         solve: &(dyn Fn(&Ask) -> Result<Listed, String> + Sync),
         jobs: usize,
@@ -609,87 +550,17 @@ impl Plan {
     ) -> Result<Table, String> {
         let knobs = self.knobs()?;
         let draws = self.draws(&knobs);
-        let drawn = self.drawn();
         if self.scene.ports.len() < 2 {
             return Err("the scene needs at least two microphones".into());
         }
-        let places =
-            |c: &Case| -> Vec<V3> { c.scene.ports.iter().map(|p| c.scene.place(p).0).collect() };
-        let far = |case: &Case, looks: bool| -> Result<Arc<Listed>, String> {
-            // the beamformer looks and the echoes come in the directions of the drawn array
-            let front = Echoes::flat(0.0, 1);
-            let (mut to, see) = Beam::asks(&places(&drawn), &self.echoes, None);
-            let (ahead, across) = Beam::asks(&places(&drawn), &front, None);
-            to.extend(ahead);
-            if looks {
-                to.extend(see);
-                to.extend(across);
-            }
-            let mut seen = HashSet::new();
-            to.retain(|d| seen.insert(d.map(f64::to_bits)));
-            let detail = self.detail_for(case);
-            solve(&Ask {
-                scene: &case.scene,
-                detail: &detail,
-                air: air(case.celsius),
-                frequencies: &case.frequencies,
-                to: &to,
-                stop,
-            })
-            .map(Arc::new)
-        };
-        // the drawn scene, solved once per frequency and temperature
-        let kept: Mutex<BTreeMap<Vec<u64>, Arc<Listed>>> = Mutex::default();
-        let of_drawn = |case: &Case| -> Result<Arc<Listed>, String> {
-            let mut key = vec![case.celsius.to_bits()];
-            key.extend(case.frequencies.iter().map(|f| f.to_bits()));
-            let mut kept = kept.lock().map_err(|_| "another run failed")?;
-            if let Some(found) = kept.get(&key) {
-                return Ok(found.clone());
-            }
-            let found = far(case, self.knows != Knows::Ideal)?;
-            kept.insert(key, found.clone());
-            Ok(found)
-        };
-        let one = |case: &Case| -> Result<Vec<f64>, String> {
-            case.check()?;
-            let heard = if case.scene == self.scene {
-                of_drawn(case)?
-            } else {
-                far(case, self.knows == Knows::Own)?
-            };
-            let factors = case.factors();
-            let heard = Arc::new((*heard).clone().with_gains(&factors));
-            let known: Arc<dyn Hears> = match self.knows {
-                Knows::Own => heard.clone(),
-                Knows::Ideal => {
-                    let from = if self.told { case } else { &drawn };
-                    Arc::new(Free {
-                        places: places(from),
-                        c: air(from.celsius).c,
-                        frequencies: case.frequencies.clone(),
-                    })
-                }
-                Knows::Drawn => of_drawn(&Case {
-                    frequencies: case.frequencies.clone(),
-                    celsius: if self.told {
-                        case.celsius
-                    } else {
-                        self.celsius
-                    },
-                    ..drawn.clone()
-                })?,
-            };
-            let beam = Beam::new(heard, known, self.mode)?;
-            figures(&beam, &self.echoes, stop)
-        };
+        let bench = Bench::new(self, solve, stop);
         let next = AtomicUsize::new(0);
         let done: Mutex<Vec<Run>> = Mutex::default();
         let work = || {
             while !stop.stopped() {
                 let number = next.fetch_add(1, Ordering::Relaxed);
                 let Some(draw) = draws.get(number) else { break };
-                let figures = one(&self.case(&knobs, draw));
+                let figures = bench.figures(&self.case(&knobs, draw));
                 if stop.stopped() {
                     break;
                 }
@@ -715,12 +586,105 @@ impl Plan {
         runs.sort_by_key(|r| r.number);
         Ok(Table {
             inputs: knobs.into_iter().map(|k| k.column).collect(),
-            outputs: self.outputs(),
+            outputs: outputs(self.scene.ports.iter().map(|p| p.name.as_str())),
             runs,
             planned: draws.len(),
             about: self.about(),
         })
     }
+}
+
+/// What all runs of a plan share.
+struct Bench<'a> {
+    plan: &'a Plan,
+    solve: &'a (dyn Fn(&Ask) -> Result<Listed, String> + Sync),
+    stop: &'a Stop,
+    drawn: Case,
+    /// Where the echoes come from, and with them where the beamformer looks, for the drawn array.
+    echoes: Vec<V3>,
+    looks: Vec<V3>,
+    /// The drawn scene, solved once per frequency and temperature.
+    kept: Mutex<BTreeMap<Vec<u64>, Arc<Listed>>>,
+}
+
+impl<'a> Bench<'a> {
+    fn new(
+        plan: &'a Plan,
+        solve: &'a (dyn Fn(&Ask) -> Result<Listed, String> + Sync),
+        stop: &'a Stop,
+    ) -> Self {
+        let drawn = plan.drawn();
+        let places = drawn.places();
+        let (mut echoes, see) = Beam::asks(&places, &plan.echoes);
+        let (ahead, across) = Beam::asks(&places, &Echoes::flat(0.0, 1));
+        echoes.extend(ahead);
+        Self {
+            plan,
+            solve,
+            stop,
+            drawn,
+            looks: once(echoes.iter().copied().chain(see).chain(across)),
+            echoes: once(echoes.into_iter()),
+            kept: Mutex::default(),
+        }
+    }
+
+    /// `looks`: also in the directions that the beamformer looks to.
+    fn solved(&self, case: &Case, looks: bool) -> Result<Arc<Listed>, String> {
+        (self.solve)(&Ask {
+            scene: &case.scene,
+            detail: &self.plan.detail_for(case),
+            air: air(case.celsius),
+            frequencies: &case.frequencies,
+            to: if looks { &self.looks } else { &self.echoes },
+            stop: self.stop,
+        })
+        .map(Arc::new)
+    }
+
+    fn of_drawn(&self, case: &Case) -> Result<Arc<Listed>, String> {
+        let mut key = vec![case.celsius.to_bits()];
+        key.extend(case.frequencies.iter().map(|f| f.to_bits()));
+        let mut kept = self.kept.lock().map_err(|_| "another run failed")?;
+        if let Some(found) = kept.get(&key) {
+            return Ok(found.clone());
+        }
+        let found = self.solved(case, self.plan.knows != Knows::Ideal)?;
+        kept.insert(key, found.clone());
+        Ok(found)
+    }
+
+    fn figures(&self, case: &Case) -> Result<Vec<f64>, String> {
+        case.check()?;
+        let heard = if case.scene == self.drawn.scene {
+            self.of_drawn(case)?
+        } else {
+            self.solved(case, self.plan.knows == Knows::Own)?
+        };
+        let heard = Arc::new((*heard).clone().with_gains(&case.factors()));
+        let told = if self.plan.told { case } else { &self.drawn };
+        let known: Arc<dyn Hears> = match self.plan.knows {
+            Knows::Own => heard.clone(),
+            Knows::Ideal => Arc::new(Free {
+                places: told.places(),
+                c: air(told.celsius).c,
+                frequencies: case.frequencies.clone(),
+            }),
+            Knows::Drawn => self.of_drawn(&Case {
+                frequencies: case.frequencies.clone(),
+                celsius: told.celsius,
+                ..self.drawn.clone()
+            })?,
+        };
+        let beam = Beam::new(heard, known, self.plan.mode)?;
+        figures(&beam, &self.plan.echoes, self.stop)
+    }
+}
+
+/// Every direction once, in the order they come.
+fn once(all: impl Iterator<Item = V3>) -> Vec<V3> {
+    let mut seen = HashSet::new();
+    all.filter(|d| seen.insert(d.map(f64::to_bits))).collect()
 }
 
 /// Runs that fit side by side. A big factorisation uses all processors by itself.
@@ -745,7 +709,7 @@ impl Table {
     }
 
     /// Mean, spread and drivers of one output. None if no run gave it.
-    pub fn summary(&self, output: usize, limit: Option<Limit>) -> Option<Summary> {
+    pub fn summary(&self, output: usize) -> Option<Summary> {
         let (runs, v) = self.good(output);
         if v.is_empty() {
             return None;
@@ -770,15 +734,6 @@ impl Table {
             })
             .collect();
         drivers.sort_by(|a, b| b.strength().total_cmp(&a.strength()));
-        let good = limit.map(|limit| {
-            let fits = |x: &&f64| match limit {
-                Limit::Most(m) => **x <= m,
-                Limit::Least(m) => **x >= m,
-            };
-            let (good, all) = (v.iter().filter(fits).count(), self.runs.len());
-            let (low, high) = sure_share(good, all);
-            (good as f64 / all as f64, low, high)
-        });
         Some(Summary {
             count: v.len(),
             failed: self.runs.len() - v.len(),
@@ -793,7 +748,6 @@ impl Table {
             middle: percentile(&v, 50.0),
             high: percentile(&v, 95.0),
             most: percentile(&v, 100.0),
-            good,
             drivers,
             chance: 1.96 / (n - 1.0).max(1.0).sqrt(),
         })
@@ -844,7 +798,7 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Bodies, Body};
+    use crate::hears::tests::{Bodies, Body};
     use parts::Shape;
 
     /// Every can as a small scatterer: not true, but quick, and it moves with the scene.
@@ -877,12 +831,10 @@ mod tests {
         Listed::new(places, c, frequencies, ask.to, response)
     }
 
-    fn spread(what: &str, size: f64, together: bool) -> Spread {
+    fn spread(what: &str, size: f64) -> Spread {
         Spread {
             what: what.into(),
-            kind: Spreading::Normal,
             size,
-            together,
         }
     }
 
@@ -959,7 +911,7 @@ mod tests {
 
     #[test]
     fn the_same_seed_gives_the_same_runs_in_any_order() {
-        let plan = |runs, seed| chance(vec![spread("c*.x", 1e-3, false)], runs, seed);
+        let plan = |runs, seed| chance(vec![spread("c*.x", 1e-3)], runs, seed);
         let (a, b) = (run(&plan(12, 5), 1), run(&plan(12, 5), 3));
         assert_eq!(a, b);
         assert_ne!(a.runs[0].inputs, run(&plan(1, 6), 1).runs[0].inputs);
@@ -971,21 +923,24 @@ mod tests {
     fn a_group_moves_as_one() {
         let seen = Mutex::new(Vec::new());
         let solve = |ask: &Ask| {
-            let at = |n: &str| ask.scene.get(n).unwrap();
-            seen.lock()
-                .unwrap()
-                .push([at("c1.x") + 0.03, at("c2.x") + 0.012, at("c3.x") - 0.032]);
+            let heights =
+                ["c1", "c2", "c3"].map(|c| ask.scene.get(&format!("{c}.height")).unwrap());
+            seen.lock().unwrap().push(heights);
             dots(ask)
         };
-        let plan = chance(vec![spread("c*.x", 1e-3, true)], 5, 1);
+        let mut plan = chance(Vec::new(), 1, 0);
+        plan.vary = Vary::Steps(vec![Steps {
+            what: "c*.height".into(),
+            from: 0.01,
+            to: 0.02,
+            count: 3,
+        }]);
         let t = plan.run_with(&solve, 1, &|_| {}, &Stop::default()).unwrap();
         assert_eq!(t.inputs.len(), 1);
-        for (moved, r) in seen.lock().unwrap().iter().zip(&t.runs) {
-            assert!(
-                moved.iter().all(|m| (m * 1e3 - r.inputs[0]).abs() < 1e-9),
-                "{moved:?}"
-            );
-        }
+        assert_eq!(
+            seen.into_inner().unwrap(),
+            [[0.01; 3], [0.015; 3], [0.02; 3]]
+        );
     }
 
     /// With σ of phase error on each microphone, what is left after the common phase spreads by
@@ -993,12 +948,13 @@ mod tests {
     #[test]
     fn microphone_errors_come_out_as_they_went_in() {
         let sigma = 4f64.to_radians();
-        let mut plan = chance(vec![spread("m*.phase", sigma, false)], 400, 11);
+        let mut plan = chance(vec![spread("m*.phase", sigma)], 400, 11);
         plan.scene.parts.truncate(1);
         plan.echoes = Echoes::flat(0.0, 1);
         let t = run(&plan, 2);
         assert_eq!(t.inputs.len(), 16);
-        let s = t.summary(figure::MICS + 1, None).unwrap();
+        // the phase of the first microphone
+        let s = t.summary(figure::WIDTH + 2).unwrap();
         let expected = 4.0 * (1.0 - 1.0 / 16.0f64).sqrt();
         assert!(
             (s.spread - expected).abs() < 0.45,
@@ -1037,7 +993,7 @@ mod tests {
 
     #[test]
     fn a_calibration_holds_for_its_own_board_only() {
-        let mut plan = chance(vec![spread("c*.*", 0.5e-3, false)], 6, 2);
+        let mut plan = chance(vec![spread("c*.*", 0.5e-3)], 6, 2);
         plan.scene.parts.truncate(3);
         let worst = |plan: &Plan| {
             let t = run(plan, 2);
@@ -1046,7 +1002,7 @@ mod tests {
                 "{:?}",
                 t.runs[0].figures
             );
-            t.summary(figure::TYPICAL_ADDED, None).unwrap().middle
+            t.summary(figure::TYPICAL_ADDED).unwrap().middle
         };
         let ideal = worst(&plan);
         plan.knows = Knows::Drawn;
@@ -1054,15 +1010,12 @@ mod tests {
         println!("ideal {ideal:.1} dB, drawn board {drawn:.1} dB");
         plan.knows = Knows::Own;
         let own = Plan {
-            mode: Mode::Sharp {
-                loading: 20.0,
-                smooth: 0,
-            },
+            mode: Mode::Sharp { loading: 20.0 },
             ..plan
         };
         let t = run(&own, 2);
         // a perfect steering vector leaves only the noise floor: −(20 + 12) dB
-        let sharp = t.summary(figure::TYPICAL, None).unwrap().middle;
+        let sharp = t.summary(figure::TYPICAL).unwrap().middle;
         assert!(sharp < -28.0, "{sharp}");
     }
 
@@ -1070,10 +1023,7 @@ mod tests {
     #[test]
     fn the_solver_runs_a_plan() {
         let vary = Vary::Chance {
-            spreads: vec![
-                spread("m*.x", 0.1e-3, false),
-                spread("c1.height", 1e-3, true),
-            ],
+            spreads: vec![spread("m*.x", 0.1e-3), spread("c1.height", 1e-3)],
             runs: 2,
             seed: 4,
         };
@@ -1103,7 +1053,7 @@ mod tests {
                 stop.stop();
             }
         };
-        let plan = chance(vec![spread("c1.x", 1e-3, false)], 500, 1);
+        let plan = chance(vec![spread("c1.x", 1e-3)], 500, 1);
         let t = plan.run_with(&dots, 1, &each, &stop).unwrap();
         assert_eq!((t.runs.len(), t.planned), (3, 500));
         assert!(t.csv().contains("stopped after 3 of 500"));
@@ -1118,11 +1068,10 @@ mod tests {
                 dots(ask)
             }
         };
-        let plan = chance(vec![spread("c1.x", 1e-3, false)], 10, 1);
+        let plan = chance(vec![spread("c1.x", 1e-3)], 10, 1);
         let t = plan.run_with(&solve, 1, &|_| {}, &Stop::default()).unwrap();
-        let s = t.summary(figure::GAIN, Some(Limit::Most(100.0))).unwrap();
+        let s = t.summary(figure::GAIN).unwrap();
         assert!(s.failed > 0 && s.count + s.failed == 10);
-        assert!((s.good.unwrap().0 - s.count as f64 / 10.0).abs() < 1e-12);
         assert!(t.csv().contains("\"c1 and c2 overlap\""));
     }
 
@@ -1148,19 +1097,17 @@ mod tests {
             planned: 200,
             about: String::new(),
         };
-        let s = t.summary(0, Some(Limit::Most(0.0))).unwrap();
+        let s = t.summary(0).unwrap();
         assert!(s.drivers[0].input == 1 && s.drivers[0].signed < -0.95);
         assert!((s.spread - 9.09f64.sqrt()).abs() < 0.3);
-        let (share, low, high) = s.good.unwrap();
-        assert!(low < 0.5 && high > 0.5 && (share - 0.5).abs() < 0.1);
-        let s = t.summary(1, None).unwrap();
+        let s = t.summary(1).unwrap();
         assert!(s.drivers[0].input == 2 && s.drivers[0].size > 0.999);
         assert!(s.drivers[0].signed.abs() < 0.2);
     }
 
     #[test]
     fn unknown_names_are_refused_with_a_hint() {
-        let plan = chance(vec![spread("can1.x", 1e-3, false)], 3, 1);
+        let plan = chance(vec![spread("can1.x", 1e-3)], 3, 1);
         let e = plan
             .run_with(&dots, 1, &|_| {}, &Stop::default())
             .unwrap_err();

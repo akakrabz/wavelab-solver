@@ -113,12 +113,8 @@ pub fn draw(ui: &Ui, st: &AntennaState, sol: &Solved, outer: Rect) {
     for (at, side, text, color) in names {
         plot.boxed_text(at, side, &text, color);
     }
-    plot.dot(
-        psi,
-        ordinate(st.scale, arr.af_mag(psi * PI), st.floor_db),
-        3.5,
-        pal.mark,
-    );
+    let y = ordinate(st.scale, arr.af_mag(psi * PI), st.floor_db);
+    plot.dot(psi, y, 3.5, pal.mark);
     plot.border();
 }
 
@@ -147,7 +143,7 @@ pub fn pattern(ui: &Ui, st: &AntennaState, sol: &Solved, outer: Rect) {
         )
     });
     plot.line(pts, Stroke::new(1.8, pal.e));
-    if st.show.marks && rep.half_power.is_some() {
+    if let Some((lo, hi)) = rep.half_power.filter(|_| st.show.marks) {
         let half = ordinate(st.scale, FRAC_1_SQRT_2, st.floor_db);
         plot.hline_dashed(half, Stroke::new(1.0, pal.fwd));
         plot.boxed_text(
@@ -156,13 +152,11 @@ pub fn pattern(ui: &Ui, st: &AntennaState, sol: &Solved, outer: Rect) {
             "half power",
             pal.fwd,
         );
-        if let Some((lo, hi)) = rep.half_power {
-            for a in [lo, hi] {
-                let d = a.rem_euclid(TAU).to_degrees();
-                if d <= 180.0 {
-                    plot.vline_dashed(d, Stroke::new(1.0, pal.fwd));
-                    plot.dot(d, half, 3.0, pal.fwd);
-                }
+        for a in [lo, hi] {
+            let d = a.rem_euclid(TAU).to_degrees();
+            if d <= 180.0 {
+                plot.vline_dashed(d, Stroke::new(1.0, pal.fwd));
+                plot.dot(d, half, 3.0, pal.fwd);
             }
         }
     }

@@ -1,7 +1,8 @@
 //! Watching and stopping a long run.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::time::Duration;
 
 /// Ask a run to end early; it then returns the error [`Stop::WORDS`].
 #[derive(Clone, Debug, Default)]
@@ -23,6 +24,18 @@ impl Stop {
             Ok(())
         }
     }
+
+    /// Waits until nobody else holds `one`.
+    pub(crate) fn turn<'a>(&self, one: &'a Mutex<()>) -> Result<MutexGuard<'a, ()>, String> {
+        loop {
+            self.check()?;
+            match one.try_lock() {
+                Ok(mine) => return Ok(mine),
+                Err(TryLockError::Poisoned(p)) => return Ok(p.into_inner()),
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,7 +44,6 @@ pub enum Step {
     Matrix,
     Factor,
     Solve,
-    Refine,
 }
 
 /// How far one step is, 0 to 1.

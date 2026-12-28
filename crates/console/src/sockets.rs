@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
+use rustix::event::{poll, PollFd, Timespec};
 use rustix::fs::{flock, FlockOperation};
 
 use crate::client::App;
@@ -199,6 +200,16 @@ fn greeting(path: &Path) -> io::Result<Option<String>> {
                 _ => Some(String::new()),
             });
         }
+    }
+}
+
+/// Which are ready, or have ended? None are when the time is up.
+pub fn wait(fds: &mut [PollFd], timeout: Option<Duration>) -> io::Result<Vec<bool>> {
+    let timeout = timeout.and_then(|time| Timespec::try_from(time).ok());
+    match poll(fds, timeout.as_ref()) {
+        Ok(_) => Ok(fds.iter().map(|fd| !fd.revents().is_empty()).collect()),
+        Err(rustix::io::Errno::INTR) => Ok(vec![false; fds.len()]),
+        Err(error) => Err(error.into()),
     }
 }
 

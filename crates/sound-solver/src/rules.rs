@@ -140,6 +140,14 @@ pub fn sin_cos_f32(x: f32) -> (f32, f32) {
     )
 }
 
+/// Whether the processor has AVX2 and FMA. Code for them is compiled beside the plain one.
+pub fn has_wide() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    return is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma");
+    #[cfg(not(target_arch = "x86_64"))]
+    false
+}
+
 /// sin(x)/x.
 pub fn sinc(x: f64) -> f64 {
     if x.abs() < 1e-3 {

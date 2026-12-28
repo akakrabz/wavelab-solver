@@ -1,5 +1,6 @@
 # A quarter-wave match works at 3f too
-# See: A 100 Ω section matches 200 Ω to 50 Ω where it is λ/4 long. Here it is the same piece at three times the frequency, 3λ/4 long: Z in is 50 Ω again and 100 % arrive.
+# See: A 100 Ω section, 3λ/4 long, between a 50 Ω generator and a 200 Ω load. In the lower plot the resistance swings between 200 and 50 Ω and is 50 Ω at the generator, left: 100 % of the power arrive.
+# Why: A section λ/4 long turns a resistance R into Z₀² / R = 100² / 200 = 50 Ω. Another half wavelength changes nothing, because the impedance along a line repeats every λ/2. So λ/4, 3λ/4 and 5λ/4 all match. In metres this is one piece of cable: λ/4 long at f, 3λ/4 long at 3f. It serves both bands, but not what lies between them, and its band at 3f is narrower, measured in per cent.
 # Try: `set length_wl 0.5` is twice the frequency, where a half wave only repeats the load: Z in = 200 Ω, 64 % arrive.
 new
 theme dark

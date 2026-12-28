@@ -54,16 +54,6 @@ pub fn dress(ctx: &Context) {
     ctx.set_visuals_of(Theme::Light, visuals(false));
 }
 
-/// Contrast of two opaque colours, 1 to 21, as WCAG has it.
-pub fn contrast(a: Color32, b: Color32) -> f32 {
-    let light = |c: Color32| {
-        let [r, g, b, _] = egui::Rgba::from(c).to_array();
-        0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
-    };
-    let (a, b) = (light(a), light(b));
-    a.max(b) / a.min(b)
-}
-
 impl Palette {
     /// Colours of the theme and render style.
     pub fn of(ui: &egui::Ui) -> Self {
@@ -174,12 +164,8 @@ impl Palette {
         let stops = self.look.look.scheme().ramp().unwrap_or(own);
         let x = t.clamp(0.0, 1.0) * (stops.len() - 1) as f32;
         let i = (x as usize).min(stops.len() - 2);
-        let (a, b) = (stops[i], stops[i + 1]);
-        mix(
-            Color32::from_rgb(a[0], a[1], a[2]),
-            Color32::from_rgb(b[0], b[1], b[2]),
-            x - i as f32,
-        )
+        let [a, b] = [stops[i], stops[i + 1]].map(|[r, g, b]| Color32::from_rgb(r, g, b));
+        mix(a, b, x - i as f32)
     }
 
     /// Diverging map on −1…1.
@@ -208,6 +194,16 @@ pub fn shade(c: Color32, k: f32) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Contrast of two opaque colours, 1 to 21, as WCAG has it.
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let light = |c: Color32| {
+            let [r, g, b, _] = egui::Rgba::from(c).to_array();
+            0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+        };
+        let (a, b) = (light(a), light(b));
+        a.max(b) / a.min(b)
+    }
 
     /// Quiet text is readable everywhere, and quieter than the rest.
     #[test]

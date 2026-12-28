@@ -8,12 +8,16 @@ use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_uint, c_ulonglong, c_void, CStr, CString, OsStr};
 use std::ptr::null_mut;
 
-pub type Device = *mut c_void;
+/// An error is an `nvmlReturn_t`.
+pub type Answer<T> = Result<T, c_int>;
 
 const NOT_FOUND: c_int = 6;
 const INSUFFICIENT_SIZE: c_int = 7;
+const LIBRARY_NOT_FOUND: c_int = 12;
 const FUNCTION_NOT_FOUND: c_int = 13;
 const TEMPERATURE_GPU: c_int = 0;
+
+type Handle = *mut c_void;
 
 macro_rules! api {
     ($name:ident { $($field:ident = $symbol:literal : fn($($arg:ty),*);)* }) => {
@@ -34,36 +38,25 @@ api!(Api {
     init = b"nvmlInit_v2\0": fn();
     shutdown = b"nvmlShutdown\0": fn();
     driver = b"nvmlSystemGetDriverVersion\0": fn(*mut c_char, c_uint);
-    device = b"nvmlDeviceGetHandleByPciBusId_v2\0": fn(*const c_char, *mut Device);
-    name = b"nvmlDeviceGetName\0": fn(Device, *mut c_char, c_uint);
-    memory_v2 = b"nvmlDeviceGetMemoryInfo_v2\0": fn(Device, *mut MemoryV2);
-    memory_v1 = b"nvmlDeviceGetMemoryInfo\0": fn(Device, *mut Memory);
-    busy = b"nvmlDeviceGetUtilizationRates\0": fn(Device, *mut Utilization);
-    temperature = b"nvmlDeviceGetTemperature\0": fn(Device, c_int, *mut c_uint);
-    power = b"nvmlDeviceGetPowerUsage\0": fn(Device, *mut c_uint);
-    compute_v3 = b"nvmlDeviceGetComputeRunningProcesses_v3\0": fn(Device, *mut c_uint, *mut Process);
-    compute_v2 = b"nvmlDeviceGetComputeRunningProcesses_v2\0": fn(Device, *mut c_uint, *mut Process);
-    compute_v1 = b"nvmlDeviceGetComputeRunningProcesses\0": fn(Device, *mut c_uint, *mut ProcessV1);
-    graphics_v3 = b"nvmlDeviceGetGraphicsRunningProcesses_v3\0": fn(Device, *mut c_uint, *mut Process);
-    graphics_v2 = b"nvmlDeviceGetGraphicsRunningProcesses_v2\0": fn(Device, *mut c_uint, *mut Process);
-    graphics_v1 = b"nvmlDeviceGetGraphicsRunningProcesses\0": fn(Device, *mut c_uint, *mut ProcessV1);
-    samples = b"nvmlDeviceGetProcessUtilization\0": fn(Device, *mut Sample, *mut c_uint, c_ulonglong);
+    device = b"nvmlDeviceGetHandleByPciBusId_v2\0": fn(*const c_char, *mut Handle);
+    name = b"nvmlDeviceGetName\0": fn(Handle, *mut c_char, c_uint);
+    memory = b"nvmlDeviceGetMemoryInfo\0": fn(Handle, *mut Memory);
+    busy = b"nvmlDeviceGetUtilizationRates\0": fn(Handle, *mut Utilization);
+    temperature = b"nvmlDeviceGetTemperature\0": fn(Handle, c_int, *mut c_uint);
+    power = b"nvmlDeviceGetPowerUsage\0": fn(Handle, *mut c_uint);
+    compute_v3 = b"nvmlDeviceGetComputeRunningProcesses_v3\0": fn(Handle, *mut c_uint, *mut Process);
+    compute_v2 = b"nvmlDeviceGetComputeRunningProcesses_v2\0": fn(Handle, *mut c_uint, *mut Process);
+    compute_v1 = b"nvmlDeviceGetComputeRunningProcesses\0": fn(Handle, *mut c_uint, *mut ProcessV1);
+    graphics_v3 = b"nvmlDeviceGetGraphicsRunningProcesses_v3\0": fn(Handle, *mut c_uint, *mut Process);
+    graphics_v2 = b"nvmlDeviceGetGraphicsRunningProcesses_v2\0": fn(Handle, *mut c_uint, *mut Process);
+    graphics_v1 = b"nvmlDeviceGetGraphicsRunningProcesses\0": fn(Handle, *mut c_uint, *mut ProcessV1);
+    samples = b"nvmlDeviceGetProcessUtilization\0": fn(Handle, *mut Sample, *mut c_uint, c_ulonglong);
 });
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Memory {
     total: c_ulonglong,
-    free: c_ulonglong,
-    used: c_ulonglong,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct MemoryV2 {
-    version: c_uint,
-    total: c_ulonglong,
-    reserved: c_ulonglong,
     free: c_ulonglong,
     used: c_ulonglong,
 }
@@ -116,167 +109,42 @@ impl From<ProcessV1> for Entry {
     }
 }
 
-/// Why there is no answer.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Problem {
-    NoLibrary,
-    NoFunction,
-    /// `nvmlReturn_t`
-    Code(c_int),
-}
-
-impl std::fmt::Display for Problem {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let why = match self {
-            Self::NoLibrary => "library not found",
-            Self::NoFunction | Self::Code(FUNCTION_NOT_FOUND) => "too old for this question",
-            Self::Code(3) => "not supported by this card",
-            Self::Code(4) => "no permission",
-            Self::Code(9) => "driver not loaded",
-            Self::Code(15) => "card lost",
-            Self::Code(18) => "library and driver differ in version, restart the computer",
-            Self::Code(code) => return write!(f, "error {code}"),
-        };
-        f.write_str(why)
+fn check(code: c_int) -> Answer<()> {
+    match code {
+        0 => Ok(()),
+        code => Err(code),
     }
 }
 
-fn check(code: c_int) -> Result<(), Problem> {
-    if code == 0 {
-        Ok(())
-    } else {
-        Err(Problem::Code(code))
-    }
-}
-
+/// The library, started.
 pub struct Nvml(Api);
 
 impl Nvml {
-    pub fn open(library: &OsStr) -> Result<Self, Problem> {
+    pub fn open(library: &OsStr) -> Answer<Self> {
         // SAFETY: the driver's own library; its start-up code is what nvidia-smi runs.
-        let api = Api::load(unsafe { Library::new(library) }.map_err(|_| Problem::NoLibrary)?);
+        let library = unsafe { Library::new(library) }.map_err(|_| LIBRARY_NOT_FOUND)?;
+        let api = Api::load(library);
         // SAFETY: no arguments.
-        check(unsafe { api.init.ok_or(Problem::NoFunction)?() })?;
+        check(unsafe { api.init.ok_or(FUNCTION_NOT_FOUND)?() })?;
         Ok(Self(api))
     }
 
-    pub fn driver(&self) -> Result<String, Problem> {
-        let call = self.0.driver.ok_or(Problem::NoFunction)?;
+    /// The driver's version.
+    pub fn driver(&self) -> Answer<String> {
+        let call = self.0.driver.ok_or(FUNCTION_NOT_FOUND)?;
         // SAFETY: the function writes at most the length it is given.
         text(|to, length| unsafe { call(to, length) })
     }
 
     /// The card at a PCI address such as `0000:01:00.0`. Wakes it if it sleeps.
-    pub fn device(&self, slot: &str) -> Result<Device, Problem> {
-        let call = self.0.device.ok_or(Problem::NoFunction)?;
-        let slot = CString::new(slot).map_err(|_| Problem::Code(NOT_FOUND))?;
-        let mut device = null_mut();
+    pub fn device(&self, slot: &str) -> Answer<Device<'_>> {
+        let call = self.0.device.ok_or(FUNCTION_NOT_FOUND)?;
+        let slot = CString::new(slot).map_err(|_| NOT_FOUND)?;
+        let mut handle = null_mut();
         // SAFETY: a C string and a pointer to a live local.
-        check(unsafe { call(slot.as_ptr(), &mut device) })?;
-        Ok(device)
-    }
-
-    pub fn name(&self, device: Device) -> Result<String, Problem> {
-        let call = self.0.name.ok_or(Problem::NoFunction)?;
-        // SAFETY: as in `driver`; `device` came from `Self::device`, here and below.
-        text(|to, length| unsafe { call(device, to, length) })
-    }
-
-    /// Bytes in total, and those that are not free: used, or kept by the driver for itself.
-    pub fn memory(&self, device: Device) -> Result<(u64, u64), Problem> {
-        if let Some(call) = self.0.memory_v2 {
-            let version = size_of::<MemoryV2>() as c_uint | 2 << 24;
-            let mut m = MemoryV2 {
-                version,
-                ..Default::default()
-            };
-            // SAFETY: a live structure that names its own version.
-            if unsafe { call(device, &mut m) } == 0 {
-                // `used` leaves out what the driver keeps
-                return Ok((m.total, m.total.saturating_sub(m.free)));
-            }
-        }
-        let mut m = Memory::default();
-        // SAFETY: a live structure of the type the call writes, here and below.
-        check(unsafe { self.0.memory_v1.ok_or(Problem::NoFunction)?(device, &mut m) })?;
-        Ok((m.total, m.total.saturating_sub(m.free)))
-    }
-
-    /// Percent of the time that something ran on the card.
-    pub fn busy(&self, device: Device) -> Result<f32, Problem> {
-        let mut u = Utilization::default();
-        check(unsafe { self.0.busy.ok_or(Problem::NoFunction)?(device, &mut u) })?;
-        Ok(u.gpu.min(100) as f32)
-    }
-
-    pub fn temperature(&self, device: Device) -> Result<f32, Problem> {
-        let mut t = 0;
-        check(unsafe {
-            self.0.temperature.ok_or(Problem::NoFunction)?(device, TEMPERATURE_GPU, &mut t)
-        })?;
-        Ok(t as f32)
-    }
-
-    /// Watts.
-    pub fn power(&self, device: Device) -> Result<f32, Problem> {
-        let mut milliwatts = 0;
-        check(unsafe { self.0.power.ok_or(Problem::NoFunction)?(device, &mut milliwatts) })?;
-        Ok(milliwatts as f32 / 1000.0)
-    }
-
-    /// Bytes on the card by process number, for graphics and computing together.
-    pub fn processes(&self, device: Device) -> Result<HashMap<u32, Option<u64>>, Problem> {
+        check(unsafe { call(slot.as_ptr(), &mut handle) })?;
         let api = &self.0;
-        let compute = newest(device, [api.compute_v3, api.compute_v2], api.compute_v1);
-        let graphics = newest(device, [api.graphics_v3, api.graphics_v2], api.graphics_v1);
-        let lists = match (compute, graphics) {
-            (Err(problem), Err(_)) => return Err(problem),
-            (a, b) => [a.unwrap_or_default(), b.unwrap_or_default()],
-        };
-        // a process in both lists has the same total in both
-        let mut found = HashMap::new();
-        for (pid, memory) in lists.into_iter().flatten() {
-            let known = found.entry(pid).or_insert(memory);
-            *known = memory.max(*known);
-        }
-        Ok(found)
-    }
-
-    /// Percent of the card by process number, without idle ones.
-    ///
-    /// `after` is in microseconds of the wall clock.
-    pub fn busy_processes(&self, device: Device, after: u64) -> Result<HashMap<u32, f32>, Problem> {
-        let call = self.0.samples.ok_or(Problem::NoFunction)?;
-        let (mut samples, mut done) = (Vec::<Sample>::new(), false);
-        // more may arrive between asking how many and reading them
-        for _ in 0..3 {
-            let mut count = samples.len() as c_uint;
-            let to = if samples.is_empty() {
-                null_mut()
-            } else {
-                samples.as_mut_ptr()
-            };
-            // SAFETY: `to` has room for `count` samples, or is null to ask for the count.
-            let code = unsafe { call(device, to, &mut count, after) };
-            let count = count as usize;
-            match code {
-                NOT_FOUND => return Ok(HashMap::new()),
-                0 if count <= samples.len() => {
-                    samples.truncate(count);
-                    done = true;
-                    break;
-                }
-                0 | INSUFFICIENT_SIZE => samples = vec![Sample::default(); count.min(MOST) + 4],
-                code => return Err(Problem::Code(code)),
-            }
-        }
-        if !done {
-            return Err(Problem::Code(INSUFFICIENT_SIZE));
-        }
-        // drivers leave some entries unset or full of nonsense
-        samples.retain(|s| s.pid != 0 && s.sm <= 100 && s.time > after);
-        samples.sort_by_key(|s| s.time);
-        Ok(samples.iter().map(|s| (s.pid, s.sm as f32)).collect())
+        Ok(Device { api, handle })
     }
 }
 
@@ -289,49 +157,146 @@ impl Drop for Nvml {
     }
 }
 
+/// A card of the started library.
+///
+/// `handle` came from `api`, which is why the calls below may be given it.
+pub struct Device<'a> {
+    api: &'a Api,
+    handle: Handle,
+}
+
+impl Device<'_> {
+    pub fn name(&self) -> Answer<String> {
+        let call = self.api.name.ok_or(FUNCTION_NOT_FOUND)?;
+        // SAFETY: the function writes at most the length it is given.
+        text(|to, length| unsafe { call(self.handle, to, length) })
+    }
+
+    /// Bytes in total, and those that are not free: used, or kept by the driver for itself.
+    pub fn memory(&self) -> Answer<(u64, u64)> {
+        let call = self.api.memory.ok_or(FUNCTION_NOT_FOUND)?;
+        let mut m = Memory::default();
+        // SAFETY: a live structure of the type that the call writes.
+        check(unsafe { call(self.handle, &mut m) })?;
+        Ok((m.total, m.total.saturating_sub(m.free)))
+    }
+
+    /// Percent of the time that something ran on the card.
+    pub fn busy(&self) -> Answer<f32> {
+        let call = self.api.busy.ok_or(FUNCTION_NOT_FOUND)?;
+        let mut u = Utilization::default();
+        // SAFETY: a live structure of the type that the call writes.
+        check(unsafe { call(self.handle, &mut u) })?;
+        Ok(u.gpu.min(100) as f32)
+    }
+
+    /// °C
+    pub fn temperature(&self) -> Answer<f32> {
+        let call = self.api.temperature.ok_or(FUNCTION_NOT_FOUND)?;
+        let mut t = 0;
+        // SAFETY: a live number of the type that the call writes.
+        check(unsafe { call(self.handle, TEMPERATURE_GPU, &mut t) })?;
+        Ok(t as f32)
+    }
+
+    /// Watts.
+    pub fn power(&self) -> Answer<f32> {
+        let call = self.api.power.ok_or(FUNCTION_NOT_FOUND)?;
+        let mut milliwatts = 0;
+        // SAFETY: a live number of the type that the call writes.
+        check(unsafe { call(self.handle, &mut milliwatts) })?;
+        Ok(milliwatts as f32 / 1000.0)
+    }
+
+    /// Bytes on the card by process number, for graphics and computing together.
+    pub fn processes(&self) -> Answer<HashMap<u32, Option<u64>>> {
+        let api = self.api;
+        let compute = self.newest([api.compute_v3, api.compute_v2], api.compute_v1);
+        let graphics = self.newest([api.graphics_v3, api.graphics_v2], api.graphics_v1);
+        let lists = match (compute, graphics) {
+            (Err(code), Err(_)) => return Err(code),
+            (a, b) => [a.unwrap_or_default(), b.unwrap_or_default()],
+        };
+        // a process in both lists has the same total in both
+        let mut found = HashMap::new();
+        for (pid, memory) in lists.into_iter().flatten() {
+            let known = found.entry(pid).or_insert(memory);
+            *known = memory.max(*known);
+        }
+        Ok(found)
+    }
+
+    /// Asks the newest function that both the library and the driver have.
+    fn newest(&self, new: [List<Process>; 2], old: List<ProcessV1>) -> Answer<Vec<Entry>> {
+        for call in new {
+            match self.list(call) {
+                Err(FUNCTION_NOT_FOUND) => continue,
+                answer => return answer,
+            }
+        }
+        self.list(old)
+    }
+
+    fn list<T: Copy + Default + Into<Entry>>(&self, call: List<T>) -> Answer<Vec<Entry>> {
+        let call = call.ok_or(FUNCTION_NOT_FOUND)?;
+        let mut size = 32;
+        for _ in 0..3 {
+            // twice the room, since drivers 530 to 535 write longer entries than nvml.h says
+            let mut entries = vec![T::default(); 2 * size];
+            let mut count = size as c_uint;
+            // SAFETY: there is room for more than `count` entries.
+            match unsafe { call(self.handle, &mut count, entries.as_mut_ptr()) } {
+                0 => {
+                    entries.truncate(size.min(count as usize));
+                    return Ok(entries.into_iter().map(Into::into).collect());
+                }
+                INSUFFICIENT_SIZE => size = (count as usize).clamp(size, MOST) + 8,
+                code => return Err(code),
+            }
+        }
+        Err(INSUFFICIENT_SIZE)
+    }
+
+    /// Percent of the card by process number, without idle ones.
+    ///
+    /// `after` is in microseconds of the wall clock.
+    pub fn busy_processes(&self, after: u64) -> Answer<HashMap<u32, f32>> {
+        let call = self.api.samples.ok_or(FUNCTION_NOT_FOUND)?;
+        let mut samples = Vec::<Sample>::new();
+        // more may arrive between asking how many and reading them
+        for _ in 0..3 {
+            let mut count = samples.len() as c_uint;
+            let to = if samples.is_empty() {
+                null_mut()
+            } else {
+                samples.as_mut_ptr()
+            };
+            // SAFETY: `to` has room for `count` samples, or is null to ask for the count.
+            let code = unsafe { call(self.handle, to, &mut count, after) };
+            let count = count as usize;
+            match code {
+                NOT_FOUND => return Ok(HashMap::new()),
+                0 if count <= samples.len() => {
+                    samples.truncate(count);
+                    // drivers leave some entries unset or full of nonsense
+                    samples.retain(|s| s.pid != 0 && s.sm <= 100 && s.time > after);
+                    samples.sort_by_key(|s| s.time);
+                    return Ok(samples.iter().map(|s| (s.pid, s.sm as f32)).collect());
+                }
+                0 | INSUFFICIENT_SIZE => samples = vec![Sample::default(); count.min(MOST) + 4],
+                code => return Err(code),
+            }
+        }
+        Err(INSUFFICIENT_SIZE)
+    }
+}
+
 /// No card has as many processes; a wrong count must not fill the memory.
 const MOST: usize = 1 << 16;
 
-type List<T> = Option<unsafe extern "C" fn(Device, *mut c_uint, *mut T) -> c_int>;
+type List<T> = Option<unsafe extern "C" fn(Handle, *mut c_uint, *mut T) -> c_int>;
 
-/// Asks the newest function that both the library and the driver have.
-fn newest(
-    device: Device,
-    new: [List<Process>; 2],
-    old: List<ProcessV1>,
-) -> Result<Vec<Entry>, Problem> {
-    for call in new.into_iter().flatten() {
-        match list(device, call) {
-            Err(Problem::Code(FUNCTION_NOT_FOUND)) => continue,
-            answer => return answer,
-        }
-    }
-    list(device, old.ok_or(Problem::NoFunction)?)
-}
-
-fn list<T: Copy + Default + Into<Entry>>(
-    device: Device,
-    call: unsafe extern "C" fn(Device, *mut c_uint, *mut T) -> c_int,
-) -> Result<Vec<Entry>, Problem> {
-    let mut size = 32;
-    for _ in 0..3 {
-        // twice the room, since drivers 530 to 535 write longer entries than nvml.h says
-        let mut entries = vec![T::default(); 2 * size];
-        let mut count = size as c_uint;
-        // SAFETY: there is room for more than `count` entries.
-        match unsafe { call(device, &mut count, entries.as_mut_ptr()) } {
-            0 => {
-                entries.truncate(size.min(count as usize));
-                return Ok(entries.into_iter().map(Into::into).collect());
-            }
-            INSUFFICIENT_SIZE => size = (count as usize).clamp(size, MOST) + 8,
-            code => return Err(Problem::Code(code)),
-        }
-    }
-    Err(Problem::Code(INSUFFICIENT_SIZE))
-}
-
-fn text(call: impl FnOnce(*mut c_char, c_uint) -> c_int) -> Result<String, Problem> {
+fn text(call: impl FnOnce(*mut c_char, c_uint) -> c_int) -> Answer<String> {
     let mut buffer = [0 as c_char; 128];
     // one less, so that the text always ends
     check(call(buffer.as_mut_ptr(), buffer.len() as c_uint - 1))?;

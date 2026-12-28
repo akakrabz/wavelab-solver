@@ -4,11 +4,11 @@
 //! All act on one [`MediaState`].
 
 pub mod panels;
-pub mod presets;
+mod presets;
 mod settings;
-pub mod state;
-pub mod view;
+mod state;
+mod view;
 
-pub use presets::{Preset, PRESETS};
+pub use presets::PRESETS;
 pub use state::{MediaState, Scene, Show, Signal, View};
 pub use view::show;

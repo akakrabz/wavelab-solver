@@ -1,7 +1,9 @@
 //! What the tab saves, and what the console can set. Parts and microphones go by their names.
 
 use lab_ui::scene3d::{v3, Camera, Projection};
-use lab_ui::settings::{Degrees, Each, Fields, Flag, List, Num, OneOf, Or, Text};
+use lab_ui::settings::{
+    load, save, Degrees, Each, Fields, Flag, List, Num, OneOf, Or, Table, Text,
+};
 use parts::{Part, Port, Scene, Shape};
 use sound_solver::Method;
 use std::f64::consts::PI;
@@ -311,6 +313,13 @@ fn scene(now: &Scene, s: &mut Fields) -> Scene {
     out
 }
 
+/// The scene with every size within the range of its setting, as a project would keep it.
+pub fn held(it: &Scene) -> Result<Scene, String> {
+    let table = save("scene", |s| scene(it, s));
+    let blank = Scene::default();
+    load("scene", Table::new(), |s| scene(&blank, s), table, false)
+}
+
 impl Setup {
     /// List every setting; returns them as read.
     pub fn settings(&self, s: &mut Fields) -> Self {
@@ -326,6 +335,7 @@ impl Setup {
         let method = s.get("solve_on", self.method, OneOf(&METHODS));
         let sound = s.get("sound", self.sound, OneOf(&Sound::WORDS));
         let mic = s.get("microphone", self.mic.clone(), Text(40));
+        let mut turned = false;
         let mut out = Self {
             view,
             frequency,
@@ -337,7 +347,10 @@ impl Setup {
             sound,
             mic,
             show: s.group("show", |s| show(&self.show, s)),
-            slice: s.group("slice", |s| slice(&self.slice, s)),
+            slice: s.group("slice", |s| {
+                turned = s.is_alone("plane");
+                slice(&self.slice, s)
+            }),
             pattern: s.group("pattern", |s| pattern(&self.pattern, s)),
             array: s.group("array", |s| array(&self.array, s)),
             study: s.group("study", |s| study(&self.study, s)),
@@ -349,13 +362,18 @@ impl Setup {
         if out.chosen().is_none() && !out.mic.is_empty() && s.is_new("microphone") {
             let names = out.scene.ports.iter().take(20).map(|p| p.name.as_str());
             let names: Vec<_> = names.collect();
-            let e = match names.is_empty() {
-                true => "has none to choose from".to_owned(),
-                false => format!("must be one of {}", names.join(", ")),
+            let e = if names.is_empty() {
+                "has none to choose from".to_owned()
+            } else {
+                format!("must be one of {}", names.join(", "))
             };
             s.refuse("microphone", &e);
         }
         out.settle();
+        if turned {
+            // as the buttons for the plane do
+            out.slice.at = out.slice_through_mic();
+        }
         out
     }
 }
@@ -497,7 +515,6 @@ fn camera(c: &Camera, s: &mut Fields) -> Camera {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lab_ui::settings::{load, save, Table};
 
     fn table(m: &Setup) -> Table {
         save("acoustics", |s| m.settings(s))
@@ -524,7 +541,7 @@ mod tests {
             m.scene.parts.push(p);
         }
         m.settle();
-        let text = toml_text(&table(&m));
+        let text = table(&m).to_string();
         let back = read(&Setup::default(), text.parse().unwrap()).unwrap();
         let near = |a: &Scene, b: &Scene| {
             assert_eq!(a.names(), b.names());
@@ -542,8 +559,27 @@ mod tests {
         assert_eq!(back.mic, "p");
     }
 
-    fn toml_text(t: &Table) -> String {
-        t.to_string()
+    #[test]
+    fn a_plane_set_by_hand_goes_through_the_microphone() {
+        let blank = Setup::default();
+        let set = |plane: &str, at: f64, by_hand: bool| {
+            let mut t = table(&blank);
+            let slice = t["slice"].as_table_mut().unwrap();
+            slice.insert("plane".into(), plane.into());
+            slice.insert("at".into(), at.into());
+            let new = load(
+                "acoustics",
+                table(&blank),
+                |s| blank.settings(s),
+                t,
+                by_hand,
+            );
+            new.unwrap().slice.at
+        };
+        let old = blank.slice.at;
+        assert_eq!(set("x-y", old, true), 0.01, "over the board, not in it");
+        assert_eq!(set("y-z", old, true), blank.scene.get("m8.x").unwrap());
+        assert_eq!(set("x-y", old, false), old, "a file says where it is");
     }
 
     #[test]

@@ -3,7 +3,9 @@ name = "tline-viz"
 description = "Transmission-line circuit visualizer for egui"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+publish.workspace = true
 
 [dependencies]
 egui.workspace = true

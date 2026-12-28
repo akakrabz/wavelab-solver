@@ -1,5 +1,6 @@
 # bat16 hears a horseshoe bat twice
-# See: a greater horseshoe bat calls near 82 kHz. At that pitch the microphones are 1.02 λ apart, and a beam at 30° has a twin at −28° that is just as strong: left or right, bat16 cannot say.
+# See: A greater horseshoe bat calls near 82 kHz. At that pitch bat16, a row of 16 microphones steered to 30°, has two beams of the same strength, one at 30° and one at −28°.
+# Why: The microphones add up in the wanted direction, and also where the path from one to the next differs by a whole wavelength more. Such a copy of the beam is a grating lobe. It lies at sin θ₂ = sin θ₁ − λ/d. Here λ is 4.2 mm and the spacing d is 4.3 mm, so sin θ₂ = 0.50 − 0.98 = −0.48, about −28°. An echo from there looks like one from 30°. With a spacing below λ/2 there is no copy at any angle.
 # Try: `set ultrasound.array.frequency 45kHz`: a common pipistrelle. The spacing is 0.56 λ, and there is one beam up to 51°.
 # Picture: 1200x800 dark 1.2
 new

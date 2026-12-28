@@ -4,7 +4,7 @@
 //! Array at the left, z rightwards.
 
 use std::f64::consts::{PI, TAU};
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeInclusive};
 
 use egui::{
     pos2, vec2, Align2, Color32, ColorImage, FontId, Painter, Pos2, Rect, Sense, Shape as Mark,
@@ -16,17 +16,17 @@ use lab_ui::settings::{Degrees, Each, Fields, Flag, List, Num, OneOf, Or, Rule, 
 use lab_ui::theme::mix;
 use lab_ui::{fmt, NumberBox, Palette, Plot, Reads};
 use sonic_core::fdtd::{Fdtd, Fill, GridSpec, Pulse, Shape, Shot, Strip, LAYER};
-use sonic_core::{norm, ArraySpec, Drive, Law, Medium, C64, V3};
+use sonic_core::{norm, ArraySpec, Drive, Law, Medium, Scan, C64, V3};
 
-use super::{num, on, View, ViewCtx};
-use crate::panels::{note, slider, warn};
-use crate::setup::Config;
+use super::{num, on, within, View, ViewCtx};
+use crate::panels::{degrees, laws_met, note, plain, warn};
+use crate::setup::{Config, Solved};
 
 /// Clock seconds for sound to cross.
 const CROSSING: f64 = 2.2;
 /// Cell updates per frame, at most.
 const WORK: f64 = 1.6e6;
-/// Cell updates that a report may take, some seconds.
+/// Cell updates up to a clock at rest, at most: some seconds.
 const PATIENCE: f64 = 1.0e10;
 /// Cells per wavelength, worst and best.
 const COARSE: f64 = 10.0;
@@ -56,11 +56,16 @@ const PLACE: RangeInclusive<f64> = -1000.0..=1000.0;
 const RADIUS: RangeInclusive<f64> = 1e-7..=2.0;
 /// Most dabs of paint a file may hold.
 const DABS: usize = 5000;
+const TOOLS: [(Tool, &str); 3] = [
+    (Tool::Look, "read"),
+    (Tool::Draw, "draw"),
+    (Tool::Erase, "erase"),
+];
 const GRIDS: [(usize, &str); 3] = [(0, "fast"), (1, "normal"), (2, "fine")];
 
 /// What the map shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Quantity {
+pub(crate) enum Quantity {
     /// Pressure over its own glow.
     Trail,
     Pressure,
@@ -70,7 +75,7 @@ pub enum Quantity {
 
 /// What the elements play.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Signal {
+pub(crate) enum Signal {
     Continuous,
     Burst,
     Chirp,
@@ -80,7 +85,7 @@ pub enum Signal {
 
 /// Ready-made obstacles, placed at the target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Obstacle {
+pub(crate) enum Obstacle {
     Wall,
     Cylinder,
     Corner,
@@ -268,16 +273,6 @@ fn flat_law(law: Law) -> Law {
     }
 }
 
-/// Path length per column, metres.
-fn path(law: &Law, i: usize, x: f64) -> f64 {
-    let to = |p: V3| norm([p[0] - x, 0.0, p[2]]);
-    match *law {
-        Law::Steer { theta, .. } => -x * theta.sin(),
-        Law::TwoFoci { a, b } => to(if i.is_multiple_of(2) { a } else { b }),
-        _ => law.target().map_or(0.0, to),
-    }
-}
-
 /// How the columns fire and listen.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Aim {
@@ -304,55 +299,36 @@ fn aim(cfg: &Config, law: Law, drive: &Drive, cols: &[Column], true_delay: bool)
             ph
         }
     };
-    let exact = law.drive(&at, k).phase;
-    let paths: Vec<f64> = at
-        .iter()
-        .enumerate()
-        .map(|(i, p)| path(&law, i, p[0]))
-        .collect();
-    // whatever the path does not explain
-    let extra = paths.iter().zip(&exact).map(|(r, ph)| ph - k * r);
-    let own = |i: usize| {
-        let m = &cols[i].members;
-        let sum: f64 = m.iter().filter_map(|&e| drive.amp.get(e)).sum();
-        sum / m.len() as f64
-    };
-    let centre = match law {
-        Law::TwoFoci { a, .. } => norm(a),
-        _ => path(&law, 0, 0.0),
-    };
-    let shift = paths.iter().map(|r| (r - centre) / c).collect();
-    let (mut delay, mut weight) = (Vec::new(), Vec::new());
-    let mut lead = 0.0;
+    let paths = law.paths(&at);
+    let mut phase = law.drive(&at, k).phase;
+    let centre = law.target().map_or(0.0, norm);
+    let (mut delay, mut lead) = (vec![0.0; cols.len()], 0.0);
     if true_delay {
         let steps: Vec<f64> = paths.iter().map(|r| snap(k * r) / k).collect();
         let far = steps.iter().copied().fold(f64::MIN, f64::max);
         lead = (far - centre) / c;
-        delay.extend(steps.iter().map(|r| (far - r) / c));
-        weight.extend(
-            extra
-                .enumerate()
-                .map(|(i, ph)| C64::from_polar(own(i), snap(ph))),
-        );
-    } else {
-        delay.resize(cols.len(), 0.0);
-        weight.extend(
-            exact
-                .iter()
-                .enumerate()
-                .map(|(i, ph)| C64::from_polar(own(i), snap(*ph))),
-        );
+        delay = steps.iter().map(|r| (far - r) / c).collect();
+        // whatever the path does not explain
+        for (ph, r) in phase.iter_mut().zip(&paths) {
+            *ph -= k * r;
+        }
     }
-    let angle = match law {
-        Law::Steer { theta, .. } => theta,
-        _ => law.target().map_or(0.0, |t| t[0].atan2(t[2])),
+    let own = |col: &Column| {
+        let sum: f64 = col.members.iter().filter_map(|&e| drive.amp.get(e)).sum();
+        sum / col.members.len() as f64
     };
+    let weight = cols.iter().zip(phase);
     Aim {
         delay,
-        weight,
-        shift,
+        weight: weight
+            .map(|(col, ph)| C64::from_polar(own(col), snap(ph)))
+            .collect(),
+        shift: paths.iter().map(|r| (r - centre) / c).collect(),
         lead,
-        angle,
+        angle: match law {
+            Law::Steer { theta, .. } => theta,
+            _ => law.target().map_or(0.0, |t| t[0].atan2(t[2])),
+        },
     }
 }
 
@@ -375,23 +351,13 @@ struct Plan {
 ///
 /// `extra`: what obstacles add.
 fn reach(cfg: &Config, lam: f64, extra: (f64, f64)) -> (f64, f64) {
-    let half = half_width(&cfg.spec);
-    let centre = cfg.law.target().unwrap_or([0.0, 0.0, 0.1]);
-    let still = cfg.scan == sonic_core::Scan::Off;
-    let n = if still { 1 } else { 48 };
-    let open = (2.2 * half).max(14.0 * lam);
+    let open = (2.2 * half_width(&cfg.spec)).max(14.0 * lam);
     let (mut z, mut x) = (0.0f64, 0.0f64);
-    for i in 0..n {
-        let law = if still {
-            cfg.law
-        } else {
-            let to = cfg.scan.at(centre, i as f64 / n as f64);
-            cfg.law.aimed_at(to)
-        };
-        let mut add = |p: V3| {
-            z = z.max(p[2]);
-            x = x.max(p[0].abs());
-        };
+    let mut add = |p: V3| {
+        z = z.max(p[2]);
+        x = x.max(p[0].abs());
+    };
+    for law in laws_met(cfg) {
         match flat_law(law) {
             Law::Steer { theta, .. } => add([0.7 * open * theta.tan().clamp(-1.4, 1.4), 0.0, open]),
             Law::TwoFoci { a, b } => {
@@ -479,8 +445,9 @@ struct Trace {
 const STRIDE: usize = 2;
 
 impl Trace {
-    fn new(shot: &Shot, aim: &Aim, cols: &[Column], grid: &Fdtd, freq: f64) -> Self {
-        let len = shot.pulse.length(freq);
+    /// Nothing heard yet of the pulse that `aim` sends at `start`.
+    fn new(pulse: Pulse, start: f64, aim: &Aim, cols: &[Column], grid: &Fdtd, freq: f64) -> Self {
+        let len = pulse.length(freq);
         let (c, dt) = (grid.c0, grid.dt);
         let mut probe = Vec::new();
         if len.is_finite() {
@@ -488,8 +455,7 @@ impl Trace {
             probe = (0..(len / step) as usize + 1)
                 .map(|m| {
                     let t = (m as f64 + 0.5) * step;
-                    let e = shot.pulse.envelope(freq, t);
-                    e * C64::from_polar(1.0, TAU * freq * t)
+                    pulse.envelope(freq, t) * C64::from_polar(1.0, TAU * freq * t)
                 })
                 .collect();
         }
@@ -502,7 +468,7 @@ impl Trace {
         }
         Self {
             first: grid.t + dt,
-            start: shot.start,
+            start,
             dt,
             aim: aim.clone(),
             probe,
@@ -624,8 +590,10 @@ struct Sim {
     key: Key,
     plan: Plan,
     cols: Vec<Column>,
+    /// What the numbers in the cells stand for.
+    fills: Vec<Fill>,
     /// Visible rows of the grid.
-    shown: std::ops::Range<usize>,
+    shown: Range<usize>,
     shots: Vec<Shot>,
     /// When to fire next.
     next: f64,
@@ -634,7 +602,8 @@ struct Sim {
     ghost: Option<Trace>,
     /// Loudest expected, relative to p₀.
     top: f64,
-    drive_gen: u64,
+    /// The aim is new and not in force yet.
+    pending: bool,
     /// Obstacle colours, RGBA, top row first.
     cover: Vec<[u8; 4]>,
 }
@@ -652,7 +621,8 @@ impl Sim {
         };
         let mut grid = Fdtd::new(spec, m.c(), m.rho(), m.alpha_np(cfg.spec.freq_hz));
         let fills = materials(m, cfg.spec.freq_hz);
-        grid.set_fills(&fills.iter().map(|f| f.1).collect::<Vec<_>>());
+        let fills: Vec<Fill> = fills.iter().map(|f| f.1).collect();
+        grid.set_fills(&fills);
         let cols = columns(&cfg.spec);
         let strips: Vec<Strip> = cols
             .iter()
@@ -669,13 +639,14 @@ impl Sim {
             key,
             plan,
             cols,
+            fills,
             shots: Vec::new(),
             next: 0.0,
             aim: Aim::default(),
             trace: Trace::default(),
             ghost: None,
             top: 1.0,
-            drive_gen: 0,
+            pending: true,
             cover: Vec::new(),
         }
     }
@@ -683,6 +654,11 @@ impl Sim {
     /// Cells computed per step.
     fn size(&self) -> usize {
         self.grid.rows * self.grid.cols
+    }
+
+    /// Seconds simulated per second of the clock.
+    fn rate(&self) -> f64 {
+        self.plan.z / self.grid.c0 / CROSSING
     }
 
     fn restart(&mut self) {
@@ -717,29 +693,19 @@ impl Sim {
         let freq = self.key.spec.freq_hz;
         let start = self.next;
         self.next += period;
+        let steady = pulse == Pulse::Cw;
         // continuous: only the record restarts
-        if self.shots.is_empty() || pulse != Pulse::Cw {
-            let turn = C64::from_polar(1.0, TAU * freq * start);
-            let steady = pulse == Pulse::Cw;
+        if self.shots.is_empty() || !steady {
+            let turn = C64::from_polar(1.0, if steady { TAU * freq * start } else { 0.0 });
             self.shots.push(Shot {
                 start,
                 stop: f64::INFINITY,
                 pulse,
                 delay: self.aim.delay.clone(),
-                weight: self
-                    .aim
-                    .weight
-                    .iter()
-                    .map(|w| if steady { w * turn } else { *w })
-                    .collect(),
+                weight: self.aim.weight.iter().map(|w| w * turn).collect(),
             });
         }
-        let shot = self.shots.last().expect("just fired");
-        let shot = Shot {
-            start,
-            ..shot.clone()
-        };
-        let new = Trace::new(&shot, &self.aim, &self.cols, &self.grid, freq);
+        let new = Trace::new(pulse, start, &self.aim, &self.cols, &self.grid, freq);
         let mut old = std::mem::replace(&mut self.trace, new);
         if !old.sum.is_empty() {
             old.raw = Vec::new();
@@ -747,7 +713,7 @@ impl Sim {
         }
     }
 
-    /// Blend a tone into the new law.
+    /// Blend a tone into the new law; false while the last change goes on.
     fn retune(&mut self) -> bool {
         let freq = self.key.spec.freq_hz;
         let t = self.grid.t;
@@ -806,7 +772,7 @@ impl Sim {
     }
 
     /// Recolour obstacles in some grid rows.
-    fn paint_cover(&mut self, rows: std::ops::Range<usize>, fills: &[Fill], pal: &Palette) {
+    fn paint_cover(&mut self, rows: Range<usize>, pal: &Palette) {
         let g = &self.grid;
         let (w, h) = (g.spec.nz, g.spec.nx);
         self.cover.resize(w * h, [0; 4]);
@@ -829,7 +795,7 @@ impl Sim {
                     || id(j, i + 1) != me
                     || (i > 0 && id(j, i - 1) != me);
                 let stripe = (i + j) % 7 < 2;
-                let (c, a) = match fills.get(me as usize) {
+                let (c, a) = match self.fills.get(me as usize) {
                     Some(Fill::Rigid) | None if edge => (line, 255),
                     Some(Fill::Rigid) | None => {
                         (mix(pal.bg, pal.ink, if stripe { 0.42 } else { 0.27 }), 255)
@@ -839,17 +805,12 @@ impl Sim {
                     // absorber: same speed, lossy
                     Some(Fill::Matter { .. }) if me == 2 => {
                         let dots = i % 5 < 2 && j % 5 < 2;
-                        let c = mix(pal.bg, pal.ink, 0.5);
-                        (
-                            c,
-                            if edge {
-                                230
-                            } else if dots {
-                                170
-                            } else {
-                                60
-                            },
-                        )
+                        let a = match (edge, dots) {
+                            (true, _) => 230,
+                            (_, true) => 170,
+                            _ => 60,
+                        };
+                        (mix(pal.bg, pal.ink, 0.5), a)
                     }
                     Some(Fill::Matter { .. }) => (pal.fwd, if edge { 235 } else { 46 }),
                 };
@@ -949,33 +910,29 @@ fn log_index(v: f32) -> usize {
 }
 
 pub struct PulseView {
-    pub quantity: Quantity,
-    pub signal: Signal,
-    pub cycles: f64,
+    pub(crate) quantity: Quantity,
+    pub(crate) signal: Signal,
+    cycles: f64,
     /// Chirp span over carrier.
-    pub sweep: f64,
+    sweep: f64,
     /// Transducer quality factor.
-    pub q: f64,
+    q: f64,
     /// True delays, else wrapped phases.
-    pub true_delay: bool,
+    true_delay: bool,
     /// Rigid board, else absorbing.
-    pub board: bool,
-    pub gain: f32,
+    board: bool,
+    gain: f32,
     /// Peak-hold time in crossings.
-    pub hold: f64,
+    hold: f64,
     /// Time between shots, two-way trips.
-    pub every: Option<f64>,
+    every: Option<f64>,
     /// Name in the material list.
-    pub material: &'static str,
+    material: &'static str,
     /// Column listened to; none: all.
-    pub listen: Option<usize>,
+    listen: Option<usize>,
     /// The map alone, no echo trace.
-    pub solo: bool,
+    solo: bool,
     obstacle: Option<Obstacle>,
-    /// Simulated seconds a frozen view starts at.
-    start: Option<f64>,
-    /// Materials of the obstacles drawn.
-    fills: Vec<Fill>,
     turn: f64,
     /// Where the obstacle was put, z and x; none: at the target.
     placed: Option<(f64, f64)>,
@@ -989,40 +946,65 @@ pub struct PulseView {
     /// Brush radius, wavelengths.
     brush: f64,
     quality: usize,
-    // running state
+    /// What went with the last medium.
+    note: Option<String>,
+    told: bool,
+    /// Achieved share of the asked speed.
+    pace: f64,
+    /// Width over height of the map when last drawn.
+    aspect: f64,
+    y_top: f32,
+    run: Run,
+}
+
+/// The simulation going on and what it has shown.
+#[derive(Default)]
+struct Run {
     sim: Option<Sim>,
+    /// Simulated seconds a frozen view starts at.
+    start: Option<f64>,
     tables: Tables,
     texture: Option<TextureHandle>,
     /// Set-up of the last frame, unless settings came in between.
     seen: Option<(ArraySpec, Medium, Law)>,
     /// Array and medium that paint and receiver were checked for.
     suited: Option<(ArraySpec, Medium)>,
-    /// What went with the last medium.
-    note: Option<String>,
-    told: bool,
     /// Where the obstacle is on the grid.
     stands: Option<(f64, f64)>,
     /// Obstacles need drawing afresh.
     stale: bool,
     restart: bool,
+    /// Steps asked for by hand.
     single: usize,
     last_t: Option<f64>,
     /// Simulated seconds still to run.
     owed: f64,
     catching_up: bool,
-    /// Achieved share of the asked speed.
-    pace: f64,
     /// Measured slow motion, natural log.
     slow: f64,
     /// Last pointer position while painting.
     stroke_at: Option<(f64, f64)>,
+    /// Step and look that the texture shows.
     painted: Option<(u64, u64)>,
     /// Bumped when colours must change.
     look: u64,
     geometry_gen: u64,
-    /// Width over height of the map when last drawn.
-    aspect: f64,
-    y_top: f32,
+}
+
+impl Run {
+    /// Whether to begin again, and the simulated seconds from there to clock time `t`.
+    fn to_go(&self, t: f64) -> (bool, f64) {
+        let Some(sim) = &self.sim else {
+            return (false, 0.0);
+        };
+        match (self.last_t, self.start) {
+            (Some(last), _) if last <= t && sim.grid.t > 0.0 => {
+                (false, self.owed + (t - last) * sim.rate())
+            }
+            (None, Some(start)) => (true, start),
+            _ => (true, t * sim.rate()),
+        }
+    }
 }
 
 impl Default for PulseView {
@@ -1042,8 +1024,6 @@ impl Default for PulseView {
             listen: None,
             solo: false,
             obstacle: Some(Obstacle::Cylinder),
-            start: None,
-            fills: Vec::new(),
             turn: 0.0,
             placed: None,
             moved: false,
@@ -1053,28 +1033,12 @@ impl Default for PulseView {
             tool: Tool::Look,
             brush: 0.8,
             quality: 1,
-            sim: None,
-            tables: Tables::default(),
-            texture: None,
-            seen: None,
-            suited: None,
             note: None,
             told: true,
-            stands: None,
-            stale: true,
-            restart: false,
-            single: 0,
-            last_t: None,
-            owed: 0.0,
-            catching_up: false,
             pace: 1.0,
-            slow: 0.0,
-            stroke_at: None,
-            painted: None,
-            look: 0,
-            geometry_gen: 0,
             aspect: 1.4,
             y_top: 0.05,
+            run: Run::default(),
         }
     }
 }
@@ -1202,16 +1166,16 @@ impl PulseView {
     /// Leave out what this array and medium do not have, and say so.
     fn suit(&mut self, cfg: &Config) {
         let now = (cfg.spec, cfg.medium);
-        if self.suited == Some(now) {
+        if self.run.suited == Some(now) {
             return;
         }
         let columns = columns(&cfg.spec).len();
         self.listen = self.listen.filter(|m| *m < columns);
         let other = |old: (ArraySpec, Medium)| old.1.name() != cfg.medium.name();
-        if self.suited.is_none_or(other) {
+        if self.run.suited.is_none_or(other) {
             self.note = None;
         }
-        self.suited = Some(now);
+        self.run.suited = Some(now);
         let list = materials(&cfg.medium, cfg.spec.freq_hz);
         let known = |name: &str| name == NOTHING || number_of(&list, name).is_some();
         let (mut names, mut news) = (Vec::new(), Vec::new());
@@ -1239,7 +1203,7 @@ impl PulseView {
             let medium = cfg.medium.name();
             let (names, news) = (names.join(" or "), news.join(" and "));
             self.note = Some(format!("{medium} has no {names}: {news}."));
-            (self.told, self.full, self.stale) = (false, false, true);
+            (self.told, self.full, self.run.stale) = (false, false, true);
         }
     }
 
@@ -1272,7 +1236,7 @@ impl PulseView {
     /// Aiming by hand in this view leaves an obstacle where it is.
     fn aim_past(&mut self, cfg: &Config) {
         let now = (cfg.spec, cfg.medium, cfg.law);
-        let Some((spec, medium, law)) = self.seen.replace(now) else {
+        let Some((spec, medium, law)) = self.run.seen.replace(now) else {
             return;
         };
         let automatic = self.placed.is_none() && self.left(cfg).is_none();
@@ -1280,7 +1244,7 @@ impl PulseView {
         if !same || !automatic || self.obstacle.is_none() || aimed(&law) == aimed(&cfg.law) {
             return;
         }
-        self.left = self.stands.map(|at| Left { spec, medium, at });
+        self.left = self.run.stands.map(|at| Left { spec, medium, at });
     }
 
     /// Choose an obstacle and, of the materials, one that suits it.
@@ -1294,14 +1258,24 @@ impl PulseView {
     }
 
     /// Replace all obstacles by this one.
-    pub fn set_obstacle(&mut self, o: Option<Obstacle>) {
+    pub(crate) fn set_obstacle(&mut self, o: Option<Obstacle>) {
         self.obstacle = o;
-        (self.placed, self.left, self.stands) = (None, None, None);
+        (self.placed, self.left, self.run.stands) = (None, None, None);
         self.turn = 0.0;
         self.dabs.clear();
         (self.note, self.full) = (None, false);
-        self.stale = true;
-        self.restart = true;
+        self.run.stale = true;
+        self.run.restart = true;
+    }
+
+    /// What is sent, and how: another one starts anew.
+    fn sending(&self) -> (Pulse, bool, bool, Option<f64>) {
+        (self.pulse(), self.true_delay, self.board, self.every)
+    }
+
+    /// What stands in the way.
+    fn drawn(&self) -> (Option<Obstacle>, &str, &[Dab]) {
+        (self.obstacle, self.material, &self.dabs)
     }
 
     fn pulse(&self) -> Pulse {
@@ -1353,8 +1327,9 @@ impl PulseView {
         2.0 * sim.plan.z / sim.grid.c0 + sim.aim.lead + own
     }
 
-    fn period(&self, sim: &Sim, scanning: bool) -> f64 {
-        let auto = if scanning { 0.22 } else { 1.0 };
+    /// Seconds from shot to shot; a scan does not wait for the echoes.
+    fn period(&self, sim: &Sim, scan: Scan) -> f64 {
+        let auto = if scan == Scan::Off { 1.0 } else { 0.22 };
         let trips = match self.signal {
             Signal::Continuous => 1.0,
             _ => self.every.unwrap_or(auto),
@@ -1368,14 +1343,14 @@ impl PulseView {
         self.suit(cfg);
         self.aim_past(cfg);
         let key = self.key(cfg);
-        if ctx.geometry_gen != self.geometry_gen {
-            self.geometry_gen = ctx.geometry_gen;
-            self.stale |= self.sim.as_ref().is_some_and(|s| s.key != key);
+        if ctx.geometry_gen != self.run.geometry_gen {
+            self.run.geometry_gen = ctx.geometry_gen;
+            self.run.stale |= self.run.sim.as_ref().is_some_and(|s| s.key != key);
         }
         let extra = self.obstacle.map_or((0.0, 0.0), Obstacle::extra);
         let want = plan(cfg, key.finest, key.quality, aspect, extra);
-        let painting = self.stroke_at.is_some();
-        let keep = self.sim.as_ref().is_some_and(|s| {
+        let painting = self.run.stroke_at.is_some();
+        let keep = self.run.sim.as_ref().is_some_and(|s| {
             // a stroke in progress keeps its grid
             if painting || (s.key == key && s.plan == want) {
                 return true;
@@ -1388,68 +1363,59 @@ impl PulseView {
             s.key == key && fits && snug && calm && want.limited == s.plan.limited
         });
         if !keep {
-            self.sim = Some(Sim::new(key, want, cfg));
-            self.stale = true;
-            self.restart = true;
+            self.run.sim = Some(Sim::new(key, want, cfg));
+            self.run.stale = true;
+            self.run.restart = true;
         }
-        let pulse = self.pulse();
-        let true_delay = self.true_delay;
-        let sim = self.sim.as_mut().expect("just built");
-        let new = aim(
-            cfg,
-            ctx.solved.law,
-            &ctx.solved.drive,
-            &sim.cols,
-            true_delay,
-        );
+        let (pulse, true_delay) = (self.pulse(), self.true_delay);
+        let Some(sim) = &mut self.run.sim else { return };
+        let Solved { law, drive, .. } = ctx.solved;
+        let new = aim(cfg, *law, drive, &sim.cols, true_delay);
         if new != sim.aim {
             sim.aim = new;
             let k = TAU / ctx.solved.wavelength;
             sim.predict(k, cfg.medium.alpha_np(cfg.spec.freq_hz));
-            sim.drive_gen = 0;
+            sim.pending = true;
         }
-        if sim.drive_gen == 0 {
-            let scanning = cfg.scan != sonic_core::Scan::Off;
+        if sim.pending {
             if pulse == Pulse::Cw {
-                if sim.retune() {
-                    sim.drive_gen = 1;
-                }
-            } else if scanning {
+                sim.pending = !sim.retune();
+            } else if cfg.scan != Scan::Off {
                 // the next shot will use it
-                sim.drive_gen = 1;
+                sim.pending = false;
             } else if !ctx.interacting {
-                self.restart = true;
-                sim.drive_gen = 1;
+                self.run.restart = true;
+                sim.pending = false;
             }
         }
         if self.obstacle.is_some() {
             let plan = sim.plan;
             let at = Some(self.place(cfg, &plan));
-            if self.stands != at {
-                self.stands = at;
-                (self.stale, self.restart) = (true, true);
+            if self.run.stands != at {
+                self.run.stands = at;
+                (self.run.stale, self.run.restart) = (true, true);
             }
         }
-        if self.stale {
+        if self.run.stale {
             self.lay_obstacles(ctx);
         }
-        if self.restart {
-            self.restart = false;
-            self.owed = 0.0;
-            if let Some(s) = &mut self.sim {
+        if self.run.restart {
+            self.run.restart = false;
+            self.run.owed = 0.0;
+            if let Some(s) = &mut self.run.sim {
                 s.restart();
             }
-            self.look += 1;
+            self.run.look += 1;
         }
     }
 
     /// Redraw every obstacle on the grid.
     fn lay_obstacles(&mut self, ctx: &ViewCtx) {
-        self.stale = false;
-        let Some(sim) = &mut self.sim else { return };
+        self.run.stale = false;
+        let Some(sim) = &mut self.run.sim else { return };
         sim.grid.cells_mut().fill(0);
         let list = materials(&ctx.cfg.medium, ctx.cfg.spec.freq_hz);
-        if let (Some(o), Some((z0, x0))) = (self.obstacle, self.stands) {
+        if let (Some(o), Some((z0, x0))) = (self.obstacle, self.run.stands) {
             let lam = ctx.solved.wavelength;
             let id = number_of(&list, self.material).unwrap_or(1) as u8;
             for s in o.shapes(z0, x0, lam, half_width(&ctx.cfg.spec)) {
@@ -1462,11 +1428,8 @@ impl PulseView {
             sim.grid.stamp(&d.shape, id);
         }
         sim.grid.refresh();
-        let fills: Vec<Fill> = list.iter().map(|f| f.1).collect();
-        sim.cover.clear();
-        sim.paint_cover(0..sim.grid.rows, &fills, &ctx.pal);
-        self.fills = fills;
-        self.look += 1;
+        sim.paint_cover(0..sim.grid.rows, &ctx.pal);
+        self.run.look += 1;
     }
 
     /// Paint from the last point to here.
@@ -1478,10 +1441,10 @@ impl PulseView {
             _ => NOTHING,
         };
         let id = number_of(&list, of).unwrap_or(0) as u8;
-        let Some(sim) = &mut self.sim else { return };
-        let from = self.stroke_at.unwrap_or((z, x));
+        let Some(sim) = &mut self.run.sim else { return };
+        let from = self.run.stroke_at.unwrap_or((z, x));
         let far = (z - from.0).hypot(x - from.1);
-        if self.stroke_at.is_some() && far < 0.25 * r {
+        if self.run.stroke_at.is_some() && far < 0.25 * r {
             return;
         }
         let n = (far / (0.4 * r)).ceil().max(1.0) as usize;
@@ -1501,102 +1464,94 @@ impl PulseView {
             (a, b) = (a.min(rows.0), b.max(rows.1));
             self.dabs.push(Dab { shape, of });
         }
-        self.stroke_at = Some((z, x));
+        self.run.stroke_at = Some((z, x));
         if a < b {
             sim.grid.refresh_rows(a, b);
-            let fills: Vec<Fill> = list.iter().map(|f| f.1).collect();
-            sim.paint_cover(a.saturating_sub(1)..b + 1, &fills, &ctx.pal);
+            sim.paint_cover(a.saturating_sub(1)..b + 1, &ctx.pal);
         }
-        self.look += 1;
+        self.run.look += 1;
     }
 
     /// Follow the tab's clock.
-    fn run(&mut self, ui: &Ui, ctx: &ViewCtx) {
-        let scanning = ctx.cfg.scan != sonic_core::Scan::Off;
-        let Some(sim) = &self.sim else { return };
-        let rate = sim.plan.z / sim.grid.c0 / CROSSING;
-        let period = self.period(sim, scanning);
+    fn follow(&mut self, ui: &Ui, ctx: &ViewCtx) {
+        let set = !ctx.playing && self.run.last_t != Some(ctx.t);
+        let (again, to_go) = self.run.to_go(ctx.t);
+        let Some(sim) = &mut self.run.sim else { return };
+        let rate = sim.rate();
         let (dt, size) = (sim.grid.dt, sim.size() as f64);
-        match self.last_t {
-            None if !ctx.playing => {
-                // opened on a frozen clock
-                self.owed = self.start.unwrap_or(ctx.t * rate);
-                self.catching_up = true;
+        match self.run.last_t {
+            _ if set => {
+                // a clock at rest shows the moment it is set to, over many frames if need be
+                if again {
+                    sim.restart();
+                    self.run.look += 1;
+                }
+                self.run.owed = to_go.min(PATIENCE / size * dt);
+                self.run.catching_up = true;
             }
             Some(t) if ctx.t < t => {
-                if let Some(s) = &mut self.sim {
-                    s.restart();
-                }
-                self.look += 1;
+                sim.restart();
+                self.run.look += 1;
             }
-            Some(t) => self.owed += (ctx.t - t) * rate,
+            Some(t) => self.run.owed += (ctx.t - t) * rate,
             None => {}
         }
-        self.last_t = Some(ctx.t);
+        self.run.last_t = Some(ctx.t);
         // slow drawing leaves room for more
         let frame = ui.input(|i| i.stable_dt) as f64;
         let share = (60.0 * frame).clamp(0.7, 2.0);
-        let most = if self.catching_up { 4.0 } else { share };
+        let most = if self.run.catching_up { 4.0 } else { share };
         let most = (most * WORK / size).ceil();
-        let asked = (self.owed / dt).floor();
+        let asked = (self.run.owed / dt).floor();
         let steps = asked.min(most);
-        self.owed -= steps * dt;
-        if self.catching_up {
-            self.catching_up = asked > most;
+        self.run.owed -= steps * dt;
+        if self.run.catching_up {
+            self.run.catching_up = asked > most;
             ui.ctx().request_repaint();
         } else {
             if asked > 0.0 {
                 self.pace += 0.05 * (steps / asked - self.pace);
             }
-            self.owed = self.owed.min(most * dt);
+            self.run.owed = self.run.owed.min(most * dt);
         }
-        let steps = steps as usize + std::mem::take(&mut self.single);
-        let fade = fading(self.hold, dt, rate);
+        let steps = steps as usize + std::mem::take(&mut self.run.single);
         if ctx.playing && steps > 0 && frame > 0.0 {
             // seconds shown per second simulated
             let slow = (frame / (steps as f64 * dt)).ln();
-            let mix = if self.slow == 0.0 { 1.0 } else { 0.03 };
-            self.slow += mix * (slow - self.slow);
+            let mix = if self.run.slow == 0.0 { 1.0 } else { 0.03 };
+            self.run.slow += mix * (slow - self.run.slow);
         }
-        let pulse = self.pulse();
-        let listen = self.listen;
-        if let Some(sim) = &mut self.sim {
-            sim.grid.fade = fade;
-            sim.advance(steps, pulse, period);
-            sim.trace.update(listen);
-        }
+        self.step(steps, ctx.cfg.scan);
     }
 
-    /// All steps up to a clock at rest, which `run` spreads over frames.
+    /// Take steps, firing and listening.
+    fn step(&mut self, steps: usize, scan: Scan) {
+        let Some(sim) = &self.run.sim else { return };
+        let period = self.period(sim, scan);
+        let fade = fading(self.hold, sim.grid.dt, sim.rate());
+        let (pulse, listen) = (self.pulse(), self.listen);
+        let Some(sim) = &mut self.run.sim else { return };
+        sim.grid.fade = fade;
+        sim.advance(steps, pulse, period);
+        sim.trace.update(listen);
+    }
+
+    /// All steps up to a clock at rest, which `follow` spreads over frames.
     fn reach_now(&mut self, ctx: &ViewCtx) {
-        let Some(sim) = &self.sim else { return };
-        let rate = sim.plan.z / sim.grid.c0 / CROSSING;
-        let (from, owed) = match self.last_t {
-            Some(t) if t <= ctx.t && sim.grid.t > 0.0 => (t, self.owed),
-            _ => (0.0, 0.0),
-        };
-        let fresh = from == 0.0;
-        let owed = match self.start.filter(|_| self.last_t.is_none()) {
-            Some(t) => t,
-            None => owed + (ctx.t - from) * rate,
-        };
+        let (again, owed) = self.run.to_go(ctx.t);
+        let Some(sim) = &mut self.run.sim else { return };
         let steps = (owed / sim.grid.dt).floor();
         // too long a wait for a few numbers: they stay as they are
         if steps < 1.0 || steps * sim.size() as f64 > PATIENCE {
             return;
         }
-        let period = self.period(sim, ctx.cfg.scan != sonic_core::Scan::Off);
-        let (pulse, listen) = (self.pulse(), self.listen);
-        let Some(sim) = &mut self.sim else { return };
-        if fresh {
+        self.run.owed = owed - steps * sim.grid.dt;
+        if again {
             sim.restart();
         }
-        sim.grid.fade = fading(self.hold, sim.grid.dt, rate);
-        sim.advance(steps as usize, pulse, period);
-        sim.trace.update(listen);
-        self.owed = owed - steps * sim.grid.dt;
-        self.last_t = Some(ctx.t);
-        self.look += 1;
+        self.step(steps as usize, ctx.cfg.scan);
+        self.run.last_t = Some(ctx.t);
+        self.run.look += 1;
     }
 
     /// Pressure that saturates the colours.
@@ -1606,19 +1561,18 @@ impl PulseView {
 
     /// Fields to pixels, only when changed.
     fn draw_texture(&mut self, ui: &Ui, pal: &Palette) {
-        if self.tables.update(pal) {
-            self.look += 1;
-            if let Some(sim) = &mut self.sim {
-                sim.cover.clear();
-                sim.paint_cover(0..sim.grid.rows, &self.fills, pal);
+        if self.run.tables.update(pal) {
+            self.run.look += 1;
+            if let Some(sim) = &mut self.run.sim {
+                sim.paint_cover(0..sim.grid.rows, pal);
             }
         }
-        let Some(sim) = &self.sim else { return };
-        let stamp = (sim.grid.steps, self.look);
-        if self.painted == Some(stamp) && self.texture.is_some() {
+        let Some(sim) = &self.run.sim else { return };
+        let stamp = (sim.grid.steps, self.run.look);
+        if self.run.painted == Some(stamp) && self.run.texture.is_some() {
             return;
         }
-        self.painted = Some(stamp);
+        self.run.painted = Some(stamp);
         let g = &sim.grid;
         let (w, h) = (g.spec.nz, g.spec.nx);
         let inv = 1.0 / self.scale(sim);
@@ -1633,7 +1587,7 @@ impl PulseView {
             let from = pixels.len();
             let at = (sim.shown.end - 1 - row) * g.cols + g.left;
             let (p, m) = (&g.pressure()[at..at + w], &g.peak()[at..at + w]);
-            let t = &self.tables;
+            let t = &self.run.tables;
             match self.quantity {
                 Quantity::Trail => pixels.extend(p.iter().zip(m).map(|(p, m)| {
                     let glow = ((m * inv).min(1.0) * glow_top) as usize;
@@ -1661,10 +1615,10 @@ impl PulseView {
         }
         let size = [w.div_ceil(skip_w), h.div_ceil(skip_h)];
         let image = ColorImage::new(size, pixels);
-        match &mut self.texture {
+        match &mut self.run.texture {
             Some(t) => t.set(image, TextureOptions::LINEAR),
             None => {
-                self.texture = Some(ui.ctx().load_texture(
+                self.run.texture = Some(ui.ctx().load_texture(
                     "pulse_map",
                     image,
                     TextureOptions::LINEAR,
@@ -1674,10 +1628,10 @@ impl PulseView {
     }
 
     /// The field, array, axes and pointer.
-    fn draw_map(&mut self, ui: &mut Ui, ctx: &ViewCtx, frame: Rect) {
+    fn draw_map(&mut self, ui: &mut Ui, ctx: &ViewCtx, frame: Rect, key_above: bool) {
         let pal = ctx.pal;
         let hit = ui.allocate_rect(frame, Sense::click_and_drag());
-        let Some(plan) = self.sim.as_ref().map(|s| s.plan) else {
+        let Some(plan) = self.run.sim.as_ref().map(|s| s.plan) else {
             return;
         };
         let map = Map {
@@ -1686,22 +1640,22 @@ impl PulseView {
             x: plan.x,
         };
         if self.tool == Tool::Look {
-            self.stroke_at = None;
+            self.run.stroke_at = None;
         } else if let Some(p) = hit
             .interact_pointer_pos()
             .filter(|_| ui.input(|i| i.pointer.primary_down()))
         {
             let (z, x) = map.at(p);
             self.dab(ctx, z, x);
-        } else if self.stroke_at.take().is_some() {
+        } else if self.run.stroke_at.take().is_some() {
             // the grid may refine now
             ui.ctx().request_repaint();
         }
         self.draw_texture(ui, &pal);
-        let Some(sim) = &self.sim else { return };
+        let Some(sim) = &self.run.sim else { return };
         let painter = ui.painter().clone();
         let clip = painter.with_clip_rect(frame.intersect(painter.clip_rect()));
-        if let Some(t) = &self.texture {
+        if let Some(t) = &self.run.texture {
             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
             clip.image(t.id(), frame, uv, Color32::WHITE);
         }
@@ -1713,9 +1667,9 @@ impl PulseView {
         }
         // time and slow motion
         let mut text = format!("t = {}", fmt::si(sim.grid.t, "s"));
-        if ctx.playing && self.slow > 0.0 {
+        if ctx.playing && self.run.slow > 0.0 {
             // two digits: it wobbles
-            let slow = self.slow.exp();
+            let slow = self.run.slow.exp();
             let unit = 10f64.powf(slow.log10().floor() - 1.0);
             let slow = (slow / unit).round() * unit;
             text += &if slow < 1e6 {
@@ -1739,7 +1693,7 @@ impl PulseView {
                 &pal,
             );
         }
-        self.draw_scale(&painter, sim, frame, &pal);
+        self.draw_scale(&painter, sim, frame, key_above, &pal);
         if let Some(p) = hit.hover_pos() {
             self.draw_pointer(&clip, ctx, sim, &map, p);
         }
@@ -1757,7 +1711,7 @@ impl PulseView {
         if self.board {
             painter.line_segment([*edge.start(), *edge.end()], Stroke::new(2.0, pal.frame));
         }
-        let half = map.length(self.radius(sim)).max(1.2);
+        let half = map.length(sim.key.spec.radius).max(1.2);
         for ((c, v), w) in sim.cols.iter().zip(sim.drive_now()).zip(&sim.aim.weight) {
             if c.x.abs() > map.x {
                 continue;
@@ -1773,10 +1727,6 @@ impl PulseView {
             let c = mix(mix(pal.bg, pal.ink, 0.3), hue, v.abs().min(1.0).sqrt());
             painter.rect_filled(r, 1.5, c);
         }
-    }
-
-    fn radius(&self, sim: &Sim) -> f64 {
-        sim.key.spec.radius
     }
 
     /// Target, beam axis, detected echo.
@@ -1830,25 +1780,23 @@ impl PulseView {
         sim.trace.echo()
     }
 
-    /// Colour key in the top-right corner.
-    ///
-    /// Above the map in quiet pictures.
-    fn draw_scale(&self, clip: &Painter, sim: &Sim, frame: Rect, pal: &Palette) {
-        let quiet = pal.look.quiet;
+    /// Colour key in the top-right corner, or above the map.
+    fn draw_scale(&self, clip: &Painter, sim: &Sim, frame: Rect, above: bool, pal: &Palette) {
         let top = self.scale(sim);
-        let (w, h) = (110.0, 7.0);
-        let at = if quiet {
-            pos2(frame.right() - w, frame.top() - 13.0)
+        let h = 7.0;
+        let (w, at) = if above {
+            let w = 110f32.min(0.4 * frame.width());
+            (w, pos2(frame.right() - w, frame.top() - 13.0))
         } else {
-            pos2(frame.right() - w - 12.0, frame.top() + 24.0)
+            (110.0, pos2(frame.right() - 122.0, frame.top() + 24.0))
         };
         let bar = Rect::from_min_size(at, vec2(w, h));
-        if !quiet {
+        if !above {
             let back = Rect::from_min_max(bar.min - vec2(34.0, 21.0), bar.max + vec2(8.0, 6.0));
             clip.rect_filled(back, 3.0, Palette::fade(pal.bg, 0.8));
         }
-        let n = if quiet { 220 } else { 44 };
-        let t = &self.tables;
+        let n = if above { 220 } else { 44 };
+        let t = &self.run.tables;
         for i in 0..n {
             let u = (i as f32 + 0.5) / n as f32;
             let c = match self.quantity {
@@ -1869,7 +1817,7 @@ impl PulseView {
             Quantity::PeakDb => (format!("peak, dB re {top} p₀"), "−40"),
         };
         let font = FontId::proportional(11.0);
-        if quiet {
+        if above {
             let at = pos2(bar.left() - 6.0, bar.center().y);
             clip.text(at, Align2::RIGHT_CENTER, what, font, pal.ink);
             return;
@@ -1917,9 +1865,10 @@ impl PulseView {
     /// What the elements hear, by range.
     fn draw_trace(&mut self, ui: &Ui, ctx: &ViewCtx, frame: Rect) {
         let pal = ctx.pal;
-        let Some(sim) = &self.sim else { return };
+        let Some(sim) = &self.run.sim else { return };
         let c = sim.grid.c0;
         let tone = self.signal == Signal::Continuous;
+        let frame = self.caption_trace(ui.painter(), frame, tone, &pal);
         // same horizontal scale as the map
         let mm = (0.0, sim.plan.z * 1e3);
         let tr = &sim.trace;
@@ -1986,14 +1935,20 @@ impl PulseView {
             let at = frame.left_bottom() + vec2(6.0, -4.0);
             plot.boxed_text(at, Align2::LEFT_BOTTOM, "blind: own burst", pal.weak);
         }
-        let scanning = ctx.cfg.scan != sonic_core::Scan::Off;
         let trip = 2.0 * sim.plan.reach.0 / c;
-        if !tone && !sim.plan.limited && self.period(sim, scanning) < trip + tr.aim.lead {
+        let period = self.period(sim, ctx.cfg.scan);
+        if !tone && !sim.plan.limited && period < trip + tr.aim.lead {
             let at = frame.center() + vec2(0.15 * frame.width(), 0.0);
             let what = "next shot fires before echoes return";
             plot.boxed_text(at, Align2::CENTER_CENTER, what, pal.weak);
         }
         plot.border();
+    }
+
+    /// Whose trace it is, and which line is what, in one row below it or in two.
+    ///
+    /// Returns what that leaves of the trace.
+    fn caption_trace(&self, p: &Painter, mut frame: Rect, tone: bool, pal: &Palette) -> Rect {
         let who = match self.listen {
             Some(m) => format!("heard by column {m}"),
             None => "heard by all, delayed and summed".to_owned(),
@@ -2003,19 +1958,21 @@ impl PulseView {
         } else {
             format!("{who}, p₀; range = c·t/2")
         };
-        let ink = pal.weak;
-        let at = pos2(frame.right(), frame.bottom() + 3.0);
         let font = FontId::proportional(11.0);
-        plot.painter()
-            .text(at, Align2::RIGHT_TOP, what, font.clone(), ink);
+        let what = p.layout_no_wrap(what, font.clone(), pal.weak);
+        // the names of the lines are 145 wide
+        let one = tone || what.size().x + 150.0 < frame.width();
+        let row = if one { 0.0 } else { 13.0 };
+        frame.max.y -= row;
+        let at = frame.right_bottom() + vec2(-what.size().x, 3.0 + row);
+        p.galley(at, what, pal.weak);
         if !tone {
             let y = frame.bottom() + 9.5;
             let mut x = frame.left();
             for (name, hue) in [("signal", pal.e), ("matched filter", pal.h)] {
                 let a = pos2(x, y);
-                plot.painter()
-                    .line_segment([a, a + vec2(14.0, 0.0)], Stroke::new(2.0, hue));
-                let r = plot.painter().text(
+                p.line_segment([a, a + vec2(14.0, 0.0)], Stroke::new(2.0, hue));
+                let r = p.text(
                     a + vec2(18.0, 0.0),
                     Align2::LEFT_CENTER,
                     name,
@@ -2024,6 +1981,153 @@ impl PulseView {
                 );
                 x = r.right() + 12.0;
             }
+        }
+        frame
+    }
+
+    fn signal_controls(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            let s = &mut self.signal;
+            ui.selectable_value(s, Signal::Burst, "burst")
+                .on_hover_text("Hann-windowed tone, ideal elements");
+            ui.selectable_value(s, Signal::Ringing, "transducer")
+                .on_hover_text("Plain burst; resonance rings on");
+            ui.selectable_value(s, Signal::Chirp, "chirp")
+                .on_hover_text("Swept tone, compressed on receive");
+            ui.selectable_value(s, Signal::Continuous, "continuous");
+        });
+        if self.signal != Signal::Continuous {
+            ui.add(plain(&mut self.cycles, CYCLES, "cycles"));
+        }
+        if self.signal == Signal::Chirp {
+            ui.weak("twice as long, swept");
+            ui.add(
+                Slider::new(&mut self.sweep, SPAN)
+                    .text("span / f")
+                    .unit("", SPAN),
+            );
+        }
+        if self.signal == Signal::Ringing {
+            ui.add(Slider::new(&mut self.q, Q).text("Q").unit("", Q))
+                .on_hover_text("Transmit only; receivers are ideal");
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.true_delay, true, "true delays")
+                .on_hover_text("Each element starts late as needed");
+            ui.selectable_value(&mut self.true_delay, false, "phase only")
+                .on_hover_text("All start together, phases wrapped");
+        });
+        if self.signal != Signal::Continuous {
+            let mut own = self.every.is_some();
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut own, "set shot spacing");
+                self.every = own.then(|| self.every.unwrap_or(0.5));
+            });
+            if let Some(e) = &mut self.every {
+                ui.add(plain(e, TRIPS, "two-way trips"));
+            }
+        }
+        ui.checkbox(&mut self.board, "board reflects")
+            .on_hover_text("Rigid plane between the elements");
+    }
+
+    fn obstacle_controls(&mut self, ui: &mut Ui, cfg: &Config) {
+        let mut pick = None;
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .selectable_label(self.obstacle.is_none(), "none")
+                .clicked()
+            {
+                pick = Some(None);
+            }
+            for (o, name, tip) in Obstacle::ALL {
+                let on = self.obstacle == Some(o);
+                if ui.selectable_label(on, name).on_hover_text(tip).clicked() {
+                    pick = Some(Some(o));
+                }
+            }
+        });
+        let list = materials(&cfg.medium, cfg.spec.freq_hz);
+        if let Some(o) = pick {
+            self.pick(o, &list);
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.weak("made of");
+            for (i, (name, fill)) in list.iter().enumerate().skip(1) {
+                let tip = match fill {
+                    Fill::Rigid => "Any solid, seen from a gas".to_owned(),
+                    Fill::Soft => "Pressure release: echo inverted".to_owned(),
+                    Fill::Matter { .. } if i == 2 => "Ideal: matched and lossy".to_owned(),
+                    Fill::Matter { c, rho, .. } => format!("{c:.0} m/s, {rho} kg/m³"),
+                };
+                let on = self.material == *name;
+                if ui.selectable_label(on, *name).on_hover_text(tip).clicked() && !on {
+                    self.material = name;
+                    self.note = None;
+                    self.run.stale |= self.obstacle.is_some();
+                    self.run.restart |= self.obstacle.is_some();
+                }
+            }
+        });
+        if let Some(text) = &self.note {
+            note(ui, text);
+        }
+        if self.obstacle.is_some() {
+            let turn = Slider::new(&mut self.turn, TURN)
+                .text("turn")
+                .reads(degrees(TURN).shown(|v| format!("{:.0}°", v.to_degrees())));
+            if ui.add(turn).changed() {
+                self.run.stale = true;
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.weak("mouse");
+            for (tool, name) in TOOLS {
+                ui.selectable_value(&mut self.tool, tool, name);
+            }
+            if ui.button("Clear all").clicked() {
+                self.set_obstacle(None);
+            }
+        });
+        if self.tool != Tool::Look {
+            ui.add(
+                Slider::new(&mut self.brush, BRUSH)
+                    .logarithmic(true)
+                    .text("brush, λ")
+                    .unit("λ", BRUSH),
+            );
+        }
+        if self.full {
+            let text = format!(
+                "A project holds {DABS} dabs of paint and this one is full. \
+                 Clear all, then paint with a larger brush."
+            );
+            warn(ui, text);
+        }
+    }
+
+    /// `count`: columns that can listen.
+    fn receiver_controls(&mut self, ui: &mut Ui, count: usize) {
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .selectable_label(self.listen.is_none(), "all, summed")
+                .on_hover_text("Delays of the transmit law, reused")
+                .clicked()
+            {
+                self.listen = None;
+            }
+            if ui
+                .selectable_label(self.listen.is_some(), "one column")
+                .clicked()
+                && self.listen.is_none()
+            {
+                self.listen = Some(count / 2);
+            }
+        });
+        if let Some(m) = &mut self.listen {
+            let last = count.saturating_sub(1);
+            *m = (*m).min(last);
+            ui.add(Slider::new(m, 0..=last).text("column").unit("", 0..=last));
         }
     }
 }
@@ -2126,11 +2230,6 @@ impl View for PulseView {
             (Signal::Chirp, "chirp"),
             (Signal::Continuous, "continuous"),
         ];
-        let tools = [
-            (Tool::Look, "read"),
-            (Tool::Draw, "draw"),
-            (Tool::Erase, "erase"),
-        ];
         let obstacles = Obstacle::ALL.map(|(o, name, _)| (o, name));
         let spacing = Or("auto", Num(TRIPS, "two-way trips"));
         let place = Or("target", Each(Num(PLACE, "m")));
@@ -2168,7 +2267,7 @@ impl View for PulseView {
                 .map(|[x, z]: [f64; 2]| (z, x)),
             moved: s.is_new("obstacle_at"),
             dabs: self.painted_by_hand(cfg, s),
-            tool: s.get("mouse", self.tool, OneOf(&tools)),
+            tool: s.get("mouse", self.tool, OneOf(&TOOLS)),
             brush: s.get("brush_wl", self.brush, Num(BRUSH, "wavelengths")),
             quality: s.get("grid", self.quality, OneOf(&GRIDS)),
             ..Self::default()
@@ -2185,38 +2284,28 @@ impl View for PulseView {
         let Some(old) = old.as_any_mut().downcast_mut::<Self>() else {
             return;
         };
-        let signal = |v: &Self| (v.pulse(), v.true_delay, v.board, v.every);
         if !self.moved && self.obstacle == old.obstacle {
             // a place that nobody chose is still none
             (self.placed, self.left) = (old.placed, old.left);
         }
-        let drawn = |v: &Self| {
-            let dabs: Vec<Dab> = v.dabs.clone();
-            (v.obstacle, v.material, dabs)
-        };
-        self.stale = old.stale || drawn(self) != drawn(old) || self.turn != old.turn;
-        self.restart = old.restart || signal(self) != signal(old) || drawn(self) != drawn(old);
-        (self.start, self.stands, self.suited) = (old.start, old.stands, old.suited);
+        let redrawn = self.drawn() != old.drawn();
+        let resent = self.sending() != old.sending();
         if (self.obstacle, self.material) == (old.obstacle, old.material) {
             (self.note, self.told) = (old.note.take(), old.told);
         }
         self.full = old.full && self.dabs.len() >= DABS;
-        self.sim = old.sim.take();
-        self.tables = std::mem::take(&mut old.tables);
-        self.texture = old.texture.take();
-        self.fills = std::mem::take(&mut old.fills);
-        (self.last_t, self.owed) = (old.last_t, old.owed);
-        self.catching_up = old.catching_up;
-        (self.pace, self.slow) = (old.pace, old.slow);
-        (self.geometry_gen, self.y_top) = (old.geometry_gen, old.y_top);
-        self.aspect = old.aspect;
-        self.look = old.look + 1;
+        (self.pace, self.aspect, self.y_top) = (old.pace, old.aspect, old.y_top);
+        self.run = std::mem::take(&mut old.run);
+        self.run.stale |= redrawn || self.turn != old.turn;
+        self.run.restart |= redrawn || resent;
+        (self.run.seen, self.run.stroke_at) = (None, None);
+        self.run.look += 1;
     }
 
     fn settle(&mut self, cfg: &Config) {
         self.suit(cfg);
         // whatever moves the target now is no hand in this view
-        self.seen = None;
+        self.run.seen = None;
     }
 
     fn work_out(&mut self, ctx: &ViewCtx) {
@@ -2230,16 +2319,16 @@ impl View for PulseView {
     fn controls(&mut self, ui: &mut Ui, ctx: &ViewCtx) {
         ui.horizontal(|ui| {
             if ui.button("Restart").clicked() {
-                self.restart = true;
+                self.run.restart = true;
             }
             let tip = "One solver step; pause first";
             if ui.button("Step").on_hover_text(tip).clicked() {
-                self.single = 1;
+                self.run.single = 1;
                 ui.ctx().request_repaint();
             }
             let tip = "Ten solver steps";
             if ui.button("Step 10").on_hover_text(tip).clicked() {
-                self.single = 10;
+                self.run.single = 10;
                 ui.ctx().request_repaint();
             }
         });
@@ -2254,16 +2343,16 @@ impl View for PulseView {
             ui.selectable_value(&mut self.quantity, Quantity::PeakDb, "peak, dB");
         });
         ui.add(
-            slider(&mut self.gain, GAIN)
+            Slider::new(&mut self.gain, GAIN)
                 .logarithmic(true)
                 .text("brightness")
                 .unit("", GAIN),
         );
         if look != (self.quantity, self.gain) {
-            self.look += 1;
+            self.run.look += 1;
         }
         ui.add(
-            slider(&mut self.hold, HOLD)
+            Slider::new(&mut self.hold, HOLD)
                 .logarithmic(true)
                 .text("hold, crossings")
                 .reads(
@@ -2278,154 +2367,15 @@ impl View for PulseView {
 
         ui.separator();
         ui.strong("Signal");
-        let before = (self.pulse(), self.true_delay, self.board, self.every);
-        ui.horizontal_wrapped(|ui| {
-            let s = &mut self.signal;
-            ui.selectable_value(s, Signal::Burst, "burst")
-                .on_hover_text("Hann-windowed tone, ideal elements");
-            ui.selectable_value(s, Signal::Ringing, "transducer")
-                .on_hover_text("Plain burst; resonance rings on");
-            ui.selectable_value(s, Signal::Chirp, "chirp")
-                .on_hover_text("Swept tone, compressed on receive");
-            ui.selectable_value(s, Signal::Continuous, "continuous");
-        });
-        if self.signal != Signal::Continuous {
-            ui.add(crate::panels::plain(&mut self.cycles, CYCLES, "cycles"));
-        }
-        if self.signal == Signal::Chirp {
-            ui.weak("twice as long, swept");
-            ui.add(
-                slider(&mut self.sweep, SPAN)
-                    .text("span / f")
-                    .unit("", SPAN),
-            );
-        }
-        if self.signal == Signal::Ringing {
-            ui.add(slider(&mut self.q, Q).text("Q").unit("", Q))
-                .on_hover_text("Transmit only; receivers are ideal");
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.true_delay, true, "true delays")
-                .on_hover_text("Each element starts late as needed");
-            ui.selectable_value(&mut self.true_delay, false, "phase only")
-                .on_hover_text("All start together, phases wrapped");
-        });
-        if self.signal != Signal::Continuous {
-            let mut own = self.every.is_some();
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut own, "set shot spacing");
-                self.every = own.then(|| self.every.unwrap_or(0.5));
-            });
-            if let Some(e) = &mut self.every {
-                ui.add(crate::panels::plain(e, TRIPS, "two-way trips"));
-            }
-        }
-        ui.checkbox(&mut self.board, "board reflects")
-            .on_hover_text("Rigid plane between the elements");
-        let after = (self.pulse(), self.true_delay, self.board, self.every);
-        if before != after {
-            self.restart = true;
-        }
-
+        let before = self.sending();
+        self.signal_controls(ui);
+        self.run.restart |= before != self.sending();
         ui.separator();
         ui.strong("Obstacles");
-        let mut pick = None;
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .selectable_label(self.obstacle.is_none(), "none")
-                .clicked()
-            {
-                pick = Some(None);
-            }
-            for (o, name, tip) in Obstacle::ALL {
-                let on = self.obstacle == Some(o);
-                if ui.selectable_label(on, name).on_hover_text(tip).clicked() {
-                    pick = Some(Some(o));
-                }
-            }
-        });
-        let list = materials(&ctx.cfg.medium, ctx.cfg.spec.freq_hz);
-        if let Some(o) = pick {
-            self.pick(o, &list);
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.weak("made of");
-            for (i, (name, fill)) in list.iter().enumerate().skip(1) {
-                let tip = match fill {
-                    Fill::Rigid => "Any solid, seen from a gas".to_owned(),
-                    Fill::Soft => "Pressure release: echo inverted".to_owned(),
-                    Fill::Matter { .. } if i == 2 => "Ideal: matched and lossy".to_owned(),
-                    Fill::Matter { c, rho, .. } => format!("{c:.0} m/s, {rho} kg/m³"),
-                };
-                let on = self.material == *name;
-                if ui.selectable_label(on, *name).on_hover_text(tip).clicked() && !on {
-                    self.material = name;
-                    self.note = None;
-                    self.stale |= self.obstacle.is_some();
-                    self.restart |= self.obstacle.is_some();
-                }
-            }
-        });
-        if let Some(text) = &self.note {
-            note(ui, text.clone());
-        }
-        if self.obstacle.is_some() {
-            let turn = slider(&mut self.turn, TURN)
-                .text("turn")
-                .reads(crate::panels::degrees(TURN).shown(|v| format!("{:.0}°", v.to_degrees())));
-            if ui.add(turn).changed() {
-                self.stale = true;
-            }
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.weak("mouse");
-            ui.selectable_value(&mut self.tool, Tool::Look, "read");
-            ui.selectable_value(&mut self.tool, Tool::Draw, "draw");
-            ui.selectable_value(&mut self.tool, Tool::Erase, "erase");
-            if ui.button("Clear all").clicked() {
-                self.set_obstacle(None);
-            }
-        });
-        if self.tool != Tool::Look {
-            ui.add(
-                slider(&mut self.brush, BRUSH)
-                    .logarithmic(true)
-                    .text("brush, λ")
-                    .unit("λ", BRUSH),
-            );
-        }
-        if self.full {
-            let text = format!(
-                "A project holds {DABS} dabs of paint and this one is full. \
-                 Clear all, then paint with a larger brush."
-            );
-            warn(ui, text);
-        }
-
+        self.obstacle_controls(ui, ctx.cfg);
         ui.separator();
         ui.strong("Receiver");
-        let count = columns(&ctx.cfg.spec).len();
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .selectable_label(self.listen.is_none(), "all, summed")
-                .on_hover_text("Delays of the transmit law, reused")
-                .clicked()
-            {
-                self.listen = None;
-            }
-            if ui
-                .selectable_label(self.listen.is_some(), "one column")
-                .clicked()
-                && self.listen.is_none()
-            {
-                self.listen = Some(count / 2);
-            }
-        });
-        if let Some(m) = &mut self.listen {
-            let last = count.saturating_sub(1);
-            *m = (*m).min(last);
-            ui.add(Slider::new(m, 0..=last).text("column").unit("", 0..=last));
-        }
+        self.receiver_controls(ui, columns(&ctx.cfg.spec).len());
         ui.horizontal(|ui| {
             ui.weak("grid");
             for (i, name) in GRIDS {
@@ -2437,8 +2387,13 @@ impl View for PulseView {
     fn show(&mut self, ui: &mut Ui, ctx: &ViewCtx) {
         let area = ui.available_rect_before_wrap();
         // room for tick labels and the array
-        let (left, right, head, foot) = (58.0, 12.0, 20.0, 22.0);
+        let (left, right, mut head, foot) = (58.0, 12.0, 20.0, 22.0);
         let quiet = ctx.pal.look.quiet;
+        // on a narrow map the colour key would cover the time and the target
+        let narrow = area.width() < 400.0;
+        if narrow && !quiet {
+            head += 18.0;
+        }
         // the map alone keeps its axis room
         let trace_h = if self.solo {
             -foot
@@ -2455,8 +2410,8 @@ impl View for PulseView {
         let aspect = (room.width() / room.height()) as f64;
         self.aspect = aspect.clamp(0.6, 2.6);
         self.prepare(ctx, self.aspect);
-        self.run(ui, ctx);
-        let Some(plan) = self.sim.as_ref().map(|s| s.plan) else {
+        self.follow(ui, ctx);
+        let Some(plan) = self.run.sim.as_ref().map(|s| s.plan) else {
             return;
         };
         let scale = (room.width() / plan.z as f32).min(room.height() / (2.0 * plan.x) as f32);
@@ -2478,12 +2433,12 @@ impl View for PulseView {
         if matches!(ctx.cfg.medium, Medium::Steel | Medium::Aluminium) {
             note += "; longitudinal waves only";
         }
-        let at = pos2(frame.right(), frame.top() - 4.0);
+        let at = pos2(frame.right(), area.top() + 16.0);
         let font = FontId::proportional(11.0);
         if !quiet || plan.limited {
             ui.painter().text(at, Align2::RIGHT_BOTTOM, note, font, hue);
         }
-        self.draw_map(ui, ctx, frame);
+        self.draw_map(ui, ctx, frame, quiet || narrow);
         if self.solo {
             return;
         }
@@ -2496,7 +2451,7 @@ impl View for PulseView {
     }
 
     fn readout(&self, ctx: &ViewCtx) -> Vec<(String, String)> {
-        let Some(sim) = &self.sim else {
+        let Some(sim) = &self.run.sim else {
             return Vec::new();
         };
         let g = &sim.grid;
@@ -2505,7 +2460,6 @@ impl View for PulseView {
         let k = TAU / ctx.solved.wavelength;
         // piston: p at 1 m is p₀·ka²/2
         let face = 2.0 * spec.source_pa_m / (k * spec.radius * spec.radius);
-        let scanning = ctx.cfg.scan != sonic_core::Scan::Off;
         let mut rows = vec![
             ("Face pressure p₀ = ρc·v".into(), fmt::si(face, "Pa")),
             (
@@ -2536,7 +2490,7 @@ impl View for PulseView {
             }
         }
         if self.signal != Signal::Continuous {
-            let period = self.period(sim, scanning);
+            let period = self.period(sim, ctx.cfg.scan);
             rows.push((
                 "Shots every".into(),
                 format!("{} ({})", fmt::si(period, "s"), fmt::si(1.0 / period, "Hz")),
@@ -2581,10 +2535,10 @@ impl View for PulseView {
             }
             ("pane", ..) => self.solo = value == "map",
             // microseconds after the shot
-            ("at", Some(v), _) if v >= 0.0 => self.start = Some(v * 1e-6),
-            ("gain", Some(v), _) => self.gain = v.clamp(0.3, 30.0) as f32,
-            ("hold", Some(v), _) => self.hold = v.clamp(0.3, FOREVER),
-            ("cycles", Some(v), _) => self.cycles = v.clamp(1.5, 20.0),
+            ("at", Some(v), _) if v >= 0.0 => self.run.start = Some(v * 1e-6),
+            ("gain", Some(v), _) => self.gain = (v as f32).clamp(*GAIN.start(), *GAIN.end()),
+            ("hold", Some(v), _) => self.hold = within(HOLD, v),
+            ("cycles", Some(v), _) => self.cycles = within(CYCLES, v),
             ("board", _, Some(v)) => self.board = v,
             ("grid", ..) => {
                 self.quality = GRIDS.iter().find(|g| g.1 == value).map_or(1, |g| g.0);
@@ -2595,8 +2549,8 @@ impl View for PulseView {
             }
             _ => {}
         }
-        self.look += 1;
-        self.restart = true;
+        self.run.look += 1;
+        self.run.restart = true;
     }
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
@@ -2608,7 +2562,8 @@ impl View for PulseView {
 mod tests {
     use super::*;
     use crate::setup::Setup;
-    use sonic_core::{Layout, Scan};
+    use crate::views::tests::{collisions, words};
+    use sonic_core::Layout;
 
     fn medical() -> Config {
         Config {
@@ -2686,7 +2641,7 @@ mod tests {
     #[test]
     fn a_report_at_rest_is_of_the_time_that_is_set() {
         let mut s = Setup::default();
-        s.cfg.spec.layout = sonic_core::Layout::Line { n: 8 };
+        s.cfg.spec.layout = Layout::Line { n: 8 };
         (s.clock.t, s.clock.playing) = (4.4, false);
         s.solve();
         let mut v = PulseView {
@@ -2696,15 +2651,8 @@ mod tests {
         v.set_obstacle(Some(Obstacle::Cylinder));
         let rows = |v: &mut PulseView, s: &Setup, playing: bool| {
             let ctx = ViewCtx {
-                cfg: &s.cfg,
-                solved: s.solved(),
-                geometry_gen: s.geometry_gen,
-                drive_gen: s.drive_gen,
-                t: s.clock.t,
                 playing,
-                scan_phase: 0.0,
-                pal: Palette::new(true),
-                interacting: false,
+                ..s.still()
             };
             v.work_out(&ctx);
             v.readout(&ctx)
@@ -2721,24 +2669,54 @@ mod tests {
         let range: f64 = echo.split(' ').next().unwrap().parse().unwrap();
         assert!((range - 10.0).abs() < 0.2, "{echo}");
         assert_ne!(of(&late, "Blind to").as_deref(), Some("–"));
-        let t = v.sim.as_ref().unwrap().grid.t;
+        let t = v.run.sim.as_ref().unwrap().grid.t;
         assert_eq!(of(&late, "At the moment t"), Some(fmt::si(t, "s")));
         // asked again, the same; set back, the earlier moment
         assert_eq!(rows(&mut v, &s, false), late);
         s.clock.t = 2.2;
         assert_eq!(of(&rows(&mut v, &s, false), "Strongest echo").unwrap(), "–");
-        let half = v.sim.as_ref().unwrap().grid.t;
+        let half = v.run.sim.as_ref().unwrap().grid.t;
         assert!((half / t - 0.5).abs() < 0.01, "{half} {t}");
         s.clock.t = 4.4;
         let again = of(&rows(&mut v, &s, false), "Strongest echo");
         assert_eq!(again.unwrap(), echo);
     }
 
+    /// In the window too, over some frames: a clock set on or back while it stands.
+    #[test]
+    fn a_window_at_rest_shows_the_time_that_is_set() {
+        let mut s = Setup::default();
+        s.cfg.spec.layout = Layout::Line { n: 8 };
+        s.clock.playing = false;
+        let new = || PulseView {
+            quality: 0,
+            ..Default::default()
+        };
+        let time = |v: &PulseView| v.run.sim.as_ref().unwrap().grid.t;
+        let mut v = new();
+        words(&mut v, &mut s, [800.0, 600.0]);
+        for t in [2.2, 4.4, 1.1] {
+            s.clock.t = t;
+            for _ in 0..60 {
+                words(&mut v, &mut s, [800.0, 600.0]);
+            }
+            let mut whole = new();
+            whole.aspect = v.aspect;
+            whole.work_out(&s.still());
+            let (got, want) = (time(&v), time(&whole));
+            let step = v.run.sim.as_ref().unwrap().grid.dt;
+            assert!(
+                want > 0.0 && (got - want).abs() < 1.5 * step,
+                "{t}: {got} {want}"
+            );
+        }
+    }
+
     #[test]
     fn the_name_of_an_axis_covers_no_number() {
         for n in [3, 4, 5, 6, 7, 8] {
             let mut s = Setup::default();
-            s.cfg.spec.layout = sonic_core::Layout::Line { n };
+            s.cfg.spec.layout = Layout::Line { n };
             s.cfg.law = Law::Focus {
                 at: [0.0, 0.0, 0.039],
             };
@@ -2747,10 +2725,38 @@ mod tests {
                 solo: true,
                 ..Default::default()
             };
-            let words = crate::views::tests::words(&mut v, &mut s, [800.0, 533.0]);
+            let words = words(&mut v, &mut s, [800.0, 533.0]);
             assert!(words.iter().any(|w| w.0 == "x, mm"), "{words:?}");
-            let bad = crate::views::tests::collisions(&words);
+            let bad = collisions(&words);
             assert!(bad.is_empty(), "{n}: {bad:?}");
+        }
+    }
+
+    /// The view of a window of 900x600 with both panels open.
+    #[test]
+    fn a_narrow_view_keeps_its_words_apart() {
+        let mut s = Setup::default();
+        s.cfg.law = Law::Focus {
+            at: [0.0, 0.0, 0.15],
+        };
+        for quantity in [Quantity::Pressure, Quantity::Peak, Quantity::PeakDb] {
+            let mut v = PulseView {
+                quality: 0,
+                quantity,
+                ..Default::default()
+            };
+            let words = words(&mut v, &mut s, [290.0, 370.0]);
+            assert!(words.iter().any(|w| w.0 == "matched filter"), "{words:?}");
+            let bad = collisions(&words);
+            assert!(bad.is_empty(), "{quantity:?}: {bad:?}");
+            // the time is in the map, the colour key above it
+            let place = |text: &str| words.iter().find(|w| w.0.starts_with(text)).unwrap().1;
+            let key = place(if quantity == Quantity::Pressure {
+                "pressure"
+            } else {
+                "peak"
+            });
+            assert!(key.bottom() < place("t = ").top());
         }
     }
 
@@ -2759,7 +2765,7 @@ mod tests {
     fn rods_answer_in_order_of_range() {
         let cfg = Config {
             spec: ArraySpec {
-                layout: sonic_core::Layout::Line { n: 1 },
+                layout: Layout::Line { n: 1 },
                 radius: 5e-3,
                 ..ArraySpec::default()
             },
@@ -2853,6 +2859,32 @@ mod tests {
         assert!(!plan(&cases[0], 8.6e-3, 0, 1.3, (0.0, 0.0)).limited);
         assert!(!plan(&cases[1], 0.5133e-3, 1, 1.3, (0.0, 0.0)).limited);
         assert!(plan(&cases[4], 0.154e-3, 2, 1.3, (0.0, 0.0)).limited);
+    }
+
+    /// A sector scan swings about the steered beam, here from 5° to 75°.
+    #[test]
+    fn a_steered_scan_stays_on_the_grid() {
+        let mut s = Setup::default();
+        s.cfg.law = Law::Steer {
+            theta: 40f64.to_radians(),
+            phi: 0.0,
+        };
+        s.cfg.scan = Scan::Sector {
+            half_angle: 35f64.to_radians(),
+        };
+        let lam = s.cfg.medium.wavelength(s.cfg.spec.freq_hz);
+        let scanned = reach(&s.cfg, lam, (0.0, 0.0)).1;
+        // the clock's own law at every moment
+        for i in 0..100 {
+            s.clock.t = 0.01 * i as f64 * s.scan_time;
+            let now = Config {
+                law: s.solve().law,
+                scan: Scan::Off,
+                ..s.cfg.clone()
+            };
+            let x = reach(&now, lam, (0.0, 0.0)).1;
+            assert!(x <= 1.001 * scanned, "{i}: {x} beyond {scanned}");
+        }
     }
 
     #[test]

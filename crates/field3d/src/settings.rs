@@ -42,9 +42,7 @@ impl FieldState {
             ..Self::default()
         }
     }
-}
 
-impl FieldState {
     /// Defaults for settings left out.
     ///
     /// The emitter stays, as when it is unlinked by hand.
@@ -59,7 +57,7 @@ impl FieldState {
     /// Take settings over as if made in the panels.
     pub fn take(&mut self, new: Self) {
         if new.half != self.half {
-            self.touch();
+            self.generation += 1;
         }
         self.set_linked(new.linked);
         if !new.linked {

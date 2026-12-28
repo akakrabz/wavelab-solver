@@ -1,6 +1,7 @@
 # How a cell tower looks down
-# See: eight dipoles on a mast, 0.8 λ apart, with a phase step of 40°. The beam points 8° below the horizon on every side at once, 8° wide, and D stays at 12.8.
-# Try: `set field.phase_deg 0` and `set field.tilt_deg 8`: a mast that leans looks down on the right, and up on the left.
+# See: A mast of eight dipoles, 0.8 λ apart, seen from the side. The bright part of the waves leaves 8° below the horizon, to the left and to the right alike. Directivity 12.8.
+# Why: Each dipole is fed 40° ahead of the one below it. Their waves are in step where a longer path makes up for that lead: 360° · (d/λ) · sin β = 40°, with β the angle below the horizon. With d = 0.8 λ this gives β = 8°. The mast stands upright, so it is 8° on every side at once. The beam is 8° thick as well. A cell tower looks down like this, so that its power reaches its own cell and not the next one.
+# Try: `set field.phase_deg 0` and `set field.tilt_deg 8`: a mast that leans and has no phase step. It looks down on the right and up on the left.
 new
 theme dark
 tab field

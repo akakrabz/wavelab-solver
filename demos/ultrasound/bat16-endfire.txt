@@ -1,5 +1,6 @@
 # bat16 cannot look along itself
-# See: steered to 75°. The beam is 8.7° wide straight ahead and 12° at 45°, but here it is smeared out to the end of the row, and at −90° a second one is only 1.4 dB weaker.
+# See: bat16, a row of 16 microphones, is steered to 75°. In the pattern, bottom left, the beam does not end: at 90°, in line with the row, it is still within 1.2 dB of its peak. At −90° there is a second beam, only 1.4 dB weaker.
+# Why: The width of a beam depends on the length of the row as seen from its direction, D · cos θ. Straight ahead the beam is 8.7° wide, at 45° it is 12.3°, and at 75° only a quarter of the length is left. The second beam comes from the spacing of λ/2. In line with the row, the waves of two neighbours are half a period apart, and half a period early is the same as half a period late. So both ends of the row look nearly alike.
 # Try: `set ultrasound.drive.off_axis_deg 60`: just usable, 18° wide and with the back quiet again.
 # Picture: 1200x800 dark 1.2
 new

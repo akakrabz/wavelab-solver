@@ -1,57 +1,48 @@
 //! The mesher against exact volumes, on many scenes.
 
-use parts::{mesh, norm, refine_from, sub, Detail, Mesh, Part, Port, Scene, Shape, Spot, V3};
+use parts::{cross, dot, mesh, norm, sub, Detail, Mesh, Part, Port, Scene, Shape, Spot, V3};
 use std::f64::consts::PI;
 use std::sync::Arc;
 
 const MM: f64 = 1e-3;
 
+/// Smallest angle of a triangle, radians.
+fn least_angle([a, b, c]: [V3; 3]) -> f64 {
+    let at = |p: V3, q: V3, r: V3| {
+        let (u, v) = (sub(q, p), sub(r, p));
+        norm(cross(u, v)).atan2(dot(u, v))
+    };
+    at(a, b, c).min(at(b, c, a)).min(at(c, a, b))
+}
+
+fn longest_edge(m: &Mesh) -> f64 {
+    let edge = |t| {
+        let [a, b, c] = m.corners(t);
+        norm(sub(a, b)).max(norm(sub(b, c))).max(norm(sub(c, a)))
+    };
+    (0..m.triangles.len()).map(edge).fold(0.0, f64::max)
+}
+
 /// Smallest angle in degrees, and the share of triangles with one below 20.
 fn angles(m: &Mesh) -> (f64, f64) {
-    let all: Vec<f64> = (0..m.triangles.len()).map(|t| m.least_angle(t)).collect();
+    let all: Vec<f64> = (0..m.triangles.len())
+        .map(|t| least_angle(m.corners(t)))
+        .collect();
     let few = all.iter().filter(|a| a.to_degrees() < 20.0).count();
     let least = all.iter().copied().fold(f64::INFINITY, f64::min);
     (least.to_degrees(), few as f64 / all.len() as f64)
 }
 
-fn middle(m: &Mesh, t: usize) -> V3 {
-    let [a, b, c] = m.corners(t);
-    [0, 1, 2].map(|k| (a[k] + b[k] + c[k]) / 3.0)
-}
-
 #[test]
-fn ten_rounds_round_a_port_keep_the_angles() {
-    let scene = Scene::bat16();
-    let mut m = mesh(&scene, &Detail::even(4.0 * MM)).unwrap();
-    let port = scene.place(&scene.ports[3]).0;
-    let volume = m.volume();
-    let area = m.whole_area();
-    for round in 0..10 {
-        let reach = 2.0 * MM * 0.6f64.powi(round);
-        let marked: Vec<bool> = (0..m.triangles.len())
-            .map(|t| {
-                let near = m.corners(t).iter().any(|&p| norm(sub(p, port)) < reach);
-                near || norm(sub(middle(&m, t), port)) < reach
-            })
-            .collect();
-        let old = m.clone();
-        let (new, from) = refine_from(&scene, &m, &marked, 100_000).unwrap();
-        assert_eq!(from.len(), new.nodes.len());
-        for (i, &[a, b]) in from.iter().enumerate() {
-            let [p, q] = [a, b].map(|v| old.nodes[v as usize]);
-            let half = [0, 1, 2].map(|k| 0.5 * (p[k] + q[k]));
-            assert!(norm(sub(new.nodes[i], half)) <= 0.08 * norm(sub(p, q)) + 1e-4 * MM);
-        }
-        m = new;
-        let (least, few) = angles(&m);
-        eprintln!(
-            "round {round}: {} triangles, {least:.1} {few:.4}",
-            m.triangles.len()
-        );
-        assert!(least > 18.0);
-    }
-    assert!((m.volume() / volume - 1.0).abs() < 1e-5);
-    assert!((m.whole_area() / area - 1.0).abs() < 1e-3);
+fn bat16_is_closed_and_has_the_right_volume() {
+    let m = mesh(&Scene::bat16(), &Detail::even(MM)).unwrap();
+    let board = (0.13 * 0.085 - (4.0 - PI) * 4e-6) * 1.6e-3;
+    let cans = 3.0 * PI * 6.25e-3f64.powi(2) * 20e-3;
+    assert!((m.volume() / (board + cans) - 1.0).abs() < 1e-4);
+    let longest = longest_edge(&m);
+    assert!(longest <= MM, "{longest}");
+    let (least, few) = angles(&m);
+    assert!(least > 20.0 && few == 0.0, "{least} {few}");
 }
 
 /// Reproducible numbers from 0 to 1 (SplitMix64).
@@ -229,9 +220,9 @@ fn many_random_scenes_are_closed_and_right() {
         assert!(off < most, "scene {i}: volume off by {off}\n{scene:#?}");
         assert!(!inside || skin < 1e-2, "scene {i}: area off by {skin}");
         assert!(
-            m.longest() <= detail.size * (1.0 + 1e-9),
+            longest_edge(&m) <= detail.size * (1.0 + 1e-9),
             "scene {i}: {}",
-            m.longest()
+            longest_edge(&m)
         );
         if few > 0.0 {
             eprintln!(
@@ -246,28 +237,6 @@ fn many_random_scenes_are_closed_and_right() {
     );
     // Outlines that cross at 3 degrees leave a triangle of 3 degrees between them.
     assert!(sharpest > 2.0 && slim < 0.002);
-}
-
-#[test]
-fn refining_everything_comes_closer_to_the_circle() {
-    let mut scene = Scene::bat16();
-    scene.parts[1].bottom = true;
-    let mut m = mesh(&scene, &Detail::even(5.0 * MM)).unwrap();
-    let board = |m: &Mesh| m.volume() - 3.0 * PI * (6.25 * MM).powi(2) * 20.0 * MM;
-    let right = (130.0 * 85.0 - (4.0 - PI) * 4.0) * 1.6 * MM.powi(3);
-    let before = (board(&m) / right - 1.0).abs();
-    for _ in 0..2 {
-        let all = vec![true; m.triangles.len()];
-        m = refine_from(&scene, &m, &all, 200_000).unwrap().0;
-    }
-    let after = (board(&m) / right - 1.0).abs();
-    eprintln!(
-        "{} triangles, board {before:e} then {after:e}, {:?}",
-        m.triangles.len(),
-        angles(&m)
-    );
-    assert!(after < before / 5.0);
-    assert!(angles(&m).0 > 18.0);
 }
 
 fn board(width: f64, depth: f64) -> Part {
@@ -340,7 +309,7 @@ fn good(s: &Scene, d: &Detail) -> Mesh {
         "{} triangles, {least:.1} degrees, {few:.4}, volume {off:.1e}",
         m.triangles.len()
     );
-    assert!(m.longest() <= d.size * (1.0 + 1e-9));
+    assert!(longest_edge(&m) <= d.size * (1.0 + 1e-9));
     m
 }
 
@@ -739,18 +708,10 @@ fn parts_over_the_edge_of_the_board() {
             let count = m.triangles.len();
             eprintln!("{name}: {count} triangles, {least:.1} degrees, {few:.4}, volume {off:.1e}");
             let near = if name.contains("can") { 2e-2 } else { 1.5e-3 };
-            let marked: Vec<bool> = (0..count).map(|t| t % 7 == 0).collect();
-            let finer = refine_from(&s, &m, &marked, 100_000).unwrap().0;
-            let good = off.abs() < near
-                && m.longest() <= detail.size * (1.0 + 1e-9)
-                && few < 0.01
-                && angles(&finer).0 > 0.5 * least;
+            let good =
+                off.abs() < near && longest_edge(&m) <= detail.size * (1.0 + 1e-9) && few < 0.01;
             if !good {
-                eprintln!(
-                    "  WRONG: longest {}, finer {}",
-                    m.longest(),
-                    angles(&finer).0
-                );
+                eprintln!("  WRONG: longest {}", longest_edge(&m));
             }
             wrong += usize::from(!good);
         }

@@ -1,6 +1,7 @@
 # What the solver sees
-# See: only surfaces are cut into triangles, none of the air: 1,345 corners, one unknown each. At 20 kHz the edges may be 1/4 of a wavelength, 4.3 mm; they are finer along the rim of the board and round the microphone, where the pressure changes fast.
-# Try: `set acoustics.detail fine`, then `solve`: triangles of 1/8 of a wavelength, 2,950 unknowns, and the picture stays nearly the same.
+# See: The triangles that were solved at 20 kHz, with 1,345 corners. They are finer along the rim of the board and round the microphone m1. Only surfaces are cut up, none of the air.
+# Why: Once the pressure on all surfaces is known, the pressure anywhere in the air follows from it. So the method, boundary elements, has one unknown for each corner of a triangle and none for the air. A triangle must be small against the wavelength to follow the wave: here λ = c / f = 17.2 mm, and coarse allows edges of λ/4 = 4.3 mm. At the rim and round the microphone the pressure changes over shorter distances, so the triangles are smaller there.
+# Try: `set acoustics.detail fine`, then `solve`: edges of λ/8 at most and 2,950 unknowns, and the picture stays nearly the same.
 new
 theme dark
 tab acoustics

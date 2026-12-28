@@ -22,7 +22,6 @@ pub struct Search {
 }
 
 /// A terminal as some setting names it.
-#[derive(Debug, PartialEq)]
 struct Setting {
     words: Vec<String>,
     /// Words before the command, for a terminal we do not know.
@@ -116,33 +115,28 @@ impl Search {
     }
 }
 
-/// The terminals the lists in `dirs` name, not their exclusions.
-fn xdg_list(env: &Env, dirs: &[PathBuf]) -> Vec<String> {
-    let mut names: Vec<String> = env
-        .desktops()
-        .iter()
-        .map(|d| format!("{d}-xdg-terminals.list"))
-        .collect();
-    names.push(XDG_LIST.into());
+/// The files called `name` in `dirs`; in each, one for the running desktop comes first.
+fn lists(env: &Env, dirs: &[PathBuf], name: &str) -> Vec<String> {
+    let desktops = env.desktops().into_iter();
+    let own = desktops.map(|d| format!("{d}-{name}"));
+    let names: Vec<String> = own.chain([name.into()]).collect();
     dirs.iter()
-        .flat_map(|dir| names.iter().map(move |n| dir.join(n)))
-        .filter_map(|file| read(&file))
-        .flat_map(|text| {
-            text.lines()
-                .map(|l| l.trim().to_string())
-                .collect::<Vec<_>>()
-        })
-        .filter(|l| !l.is_empty() && !l.starts_with(['#', '/', '-', '+']))
+        .flat_map(|dir| names.iter().filter_map(move |n| read(&dir.join(n))))
         .collect()
 }
 
+/// The first terminal that the lists in `dirs` name and that is here; not their exclusions.
 fn xdg_choice(env: &Env, dirs: &[PathBuf]) -> Option<Setting> {
-    let list = xdg_list(env, dirs);
-    if !list.is_empty() && env.program("xdg-terminal-exec").is_some() {
+    let texts = lists(env, dirs, XDG_LIST);
+    let lines = texts.iter().flat_map(|text| text.lines()).map(str::trim);
+    let mut list = lines
+        .filter(|l| !l.is_empty() && !l.starts_with(['#', '/', '-', '+']))
+        .peekable();
+    list.peek()?;
+    if env.program("xdg-terminal-exec").is_some() {
         return Some(Setting::new("xdg-terminal-exec"));
     }
-    list.iter()
-        .filter_map(|line| desktop_entry(env, line.split(':').next()?))
+    list.filter_map(|line| desktop_entry(env, line.split(':').next()?))
         .find(|s| s.words.first().is_some_and(|w| env.program(w).is_some()))
 }
 
@@ -233,17 +227,9 @@ fn gsettings(env: &Env, schema: &str) -> Option<Setting> {
 
 /// The choice COSMIC and some tools for small desktops store.
 fn mime_default(env: &Env) -> Option<Setting> {
-    let desktops = env.desktops();
-    let mut names: Vec<String> = desktops
+    lists(env, &env.config_dirs(), "mimeapps.list")
         .iter()
-        .map(|d| format!("{d}-mimeapps.list"))
-        .collect();
-    names.push("mimeapps.list".into());
-    env.config_dirs()
-        .iter()
-        .flat_map(|dir| names.iter().map(move |n| dir.join(n)))
-        .filter_map(|file| read(&file))
-        .find_map(|text| ini_value(&text, "Default Applications", "x-scheme-handler/terminal"))?
+        .find_map(|text| ini_value(text, "Default Applications", "x-scheme-handler/terminal"))?
         .split(';')
         .find_map(|id| desktop_entry(env, id))
 }

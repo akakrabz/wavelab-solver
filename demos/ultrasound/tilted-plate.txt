@@ -1,5 +1,6 @@
 # A smooth wall hides at an angle
-# See: bat16 scans a smooth plate, 25 cm long and tilted by 25°. Like a mirror it throws the sound away, and only its two ends send an echo back: it looks like two things with nothing between.
+# See: The row of 16 scans a smooth plate, 25 cm long and tilted by 25°, drawn as a blue line. The image shows two spots, one at each end, and nothing between.
+# Why: A surface that is smooth compared with the wavelength, here 8.6 mm, is a mirror. The sound leaves at the angle at which it came, and from a tilted plate that is away from the array. Only an edge sends sound in all directions, so only the two ends answer. An image of echoes shows what sends sound back, not what is there. This is why a scan looks at a crack or a bone from more than one side.
 # Try: `set ultrasound.imaging.plate_tilt_deg 0`: facing the array, it answers from its middle.
 new
 theme dark

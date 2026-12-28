@@ -1,6 +1,7 @@
 # More field outside, yet less power
-# See: A wave leaves water (εr = 80) for air, and E grows to 1.80 times the incoming field, with its maximum at the surface. Still only 36 % of the power gets out, because H falls to 0.20 and power needs both.
-# Try: `set medium_1.eps_r 1` and then `set medium.eps_r 80` turns the way round: the same 36 % cross, but now E falls to 0.20 and has its minimum at the surface.
+# See: A wave comes out of water (left, εr = 80) into air (right). At the surface E swings to 1.80 times the incoming field and H (orange) to 0.20 times. The yellow line below shows that 36 % of the power gets out.
+# Why: E and H have the same value on both sides of the surface, but their ratio η must change from 42 Ω in water, 377 Ω / √80, to 377 Ω in air. So E grows, by τ = 2η₂ / (η₂ + η₁) = 1.80, and H shrinks to 0.20. Power is the product of the two: 1.80 × 0.20 = 36 %. The other 64 % goes back into the water. A larger E is not more power when H is small.
+# Try: `set medium_1.eps_r 1` and then `set medium.eps_r 80`: the way round is turned, from air into water. The same 36 % crosses, but now E falls to 0.20 and has its minimum at the surface.
 new
 theme dark
 tab media

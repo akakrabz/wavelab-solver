@@ -1,5 +1,6 @@
 # Steered 60°, a second beam wakes up
-# See: Sixteen dipoles 0.6 λ apart, with the beam 60° off broadside (30° from the row). The limit for that is λ/(1 + sin 60°) = 0.54 λ, so a grating lobe as strong as the beam leaves at 143°, off to the left.
+# See: Sixteen dipoles 0.6 λ apart, steered 60° away from broadside, the direction at right angles to the row. That leaves 30° from the row. A second beam, just as strong, leaves to the left at 143°. Both are drawn as dashed lines, with their mirror images.
+# Why: A row has a full beam wherever the path to the next element and its phase step add up to whole turns. From one such direction to the next, cos φ changes by λ/d. Here λ/d = 1.67, and cos 30° − 1.67 = −0.80, which is φ = 143°: a grating lobe. It stays away as long as d is below λ / (1 + sin 60°) = 0.54 λ. For this reason antennas that steer far to the side have elements λ/2 apart.
 # Try: `set spacing_wl 0.5` and then `set steer_deg 30` removes the second beam, and the gain rises from 11.0 to 12.9 dBi.
 # Picture: 1200x720
 new

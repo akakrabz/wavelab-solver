@@ -2,24 +2,24 @@
 <component type="desktop-application">
   <id>io.github.akakrabz.wavelab_solver</id>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>MIT</project_license>
+  <project_license>NCSA</project_license>
   <name>Wavelab Solver</name>
-  <summary>Simulate and explore waves, lines, antennas and fields</summary>
+  <summary>Compute and draw transmission lines, waves, antennas and sound</summary>
   <developer id="io.github.akakrabz">
     <name>akakrabz</name>
   </developer>
   <description>
     <p>
-      Wavelab Solver shows how electromagnetic waves behave, and lets you
-      change them while you watch. A window draws the results, and a console in
-      your own terminal takes simple commands.
+      A window with seven tabs draws the results. Every value can be changed
+      there, or typed in a console that opens in your own terminal.
     </p>
     <ul>
       <li>Smith chart and matching</li>
-      <li>Transmission lines and pulses</li>
-      <li>Antennas and arrays</li>
-      <li>Fields in three dimensions</li>
-      <li>Ultrasound</li>
+      <li>Plane waves in lossy materials and at a boundary</li>
+      <li>Transmission lines: standing waves, steps and pulses</li>
+      <li>Antennas and arrays, and their fields in 3-D</li>
+      <li>Ultrasonic arrays: beams, focus, echoes and images</li>
+      <li>Sound round a circuit board with parts and microphones</li>
     </ul>
   </description>
   <launchable type="desktop-id">wavelab-solver.desktop</launchable>

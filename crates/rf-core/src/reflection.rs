@@ -55,15 +55,6 @@ pub fn swr(mag: f64) -> f64 {
     }
 }
 
-/// |Γ| from a standing-wave ratio.
-pub fn swr_to_mag(s: f64) -> f64 {
-    if !s.is_finite() {
-        1.0
-    } else {
-        ((s - 1.0) / (s + 1.0)).abs()
-    }
-}
-
 /// Return loss in dB, positive.
 pub fn return_loss_db(mag: f64) -> f64 {
     -20.0 * mag.log10()
@@ -76,11 +67,6 @@ pub fn mismatch_loss_db(mag: f64) -> f64 {
     } else {
         -10.0 * ((1.0 - mag) * (1.0 + mag)).log10()
     }
-}
-
-/// Fraction of incident power reflected.
-pub fn reflected_power(mag: f64) -> f64 {
-    mag * mag
 }
 
 /// Everything a chart point tells you.
@@ -119,7 +105,7 @@ impl Readout {
             swr: swr(mag),
             return_loss_db: return_loss_db(mag),
             mismatch_loss_db: mismatch_loss_db(mag),
-            reflected_power: reflected_power(mag),
+            reflected_power: mag * mag,
             wtg: crate::line::wtg(gamma),
             wtl: crate::line::wtl(gamma),
             d_vmax: crate::line::dist_to_vmax(gamma),
@@ -173,8 +159,6 @@ mod tests {
         assert!(close(g.re, 0.2));
         assert!(close(swr(0.2), 1.5));
         assert!((return_loss_db(0.2) - 13.979).abs() < 1e-3);
-        assert!(close(reflected_power(0.2), 0.04));
-        assert!(close(swr_to_mag(1.5), 0.2));
     }
 
     /// |Γ| = |jx − 1|/|jx + 1| = 1, whichever way its last bit falls.

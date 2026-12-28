@@ -1,5 +1,6 @@
 # One focus is not enough
-# See: a 3 MHz sector scan whose sending beam is focused at 15 mm. The points near that depth are sharp; the deeper ones grow whiskers, and the last is 2.2 mm wide.
+# See: A 3 MHz sector scan of small points in tissue. The beam that is sent is focused at 15 mm. The points near that depth are sharp; the deeper ones grow whiskers, and the last is 2.2 mm wide.
+# Why: The delays of a shot are fixed when it leaves, so it is focused at one depth only. The echoes can be stored and focused afterwards for every depth, but where the sent beam is wide, that is only half of the work. In total focus each element sends alone, 64 shots instead of 101, and all elements listen. The computer then adds the stored echoes with the delays of each point of the image, for sending and for listening. So everything is in focus.
 # Try: `set ultrasound.imaging.method total-focus`: each element sends once and the computer focuses on every point. The whiskers vanish, the last point is 1.6 mm wide.
 new
 theme dark

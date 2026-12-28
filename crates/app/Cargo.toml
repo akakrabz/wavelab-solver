@@ -10,7 +10,6 @@ publish.workspace = true
 [dependencies]
 eframe.workspace = true
 egui.workspace = true
-serde.workspace = true
 toml.workspace = true
 rf-core.workspace = true
 smith-chart.workspace = true
@@ -26,6 +25,8 @@ console.workspace = true
 terminal.workspace = true
 vitals.workspace = true
 gpu-bench.workspace = true
+# copy and paste between the window and other programs; eframe's own feature needs one more library
+egui-winit = { version = "0.37", default-features = false, features = ["arboard"] }
 png = "0.18"
 rfd = "0.18"
 libc = "0.2"

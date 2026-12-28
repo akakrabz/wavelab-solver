@@ -1,5 +1,6 @@
 # Coarse and fine agree far away
-# See: a microphone 12 mm beside a can on a 40 mm board at 20 kHz, solved twice. With 992 unknowns it hears +8.6 dB straight up and a deepest dip of −5.4 dB; with 1,915, on the screen, the same to a tenth of a dB.
+# See: What a microphone hears at 20 kHz on a 40 mm board, 12 mm from the middle of a can, solved twice. With 992 unknowns it is +8.6 dB straight up and −5.4 dB in the deepest dip. With 1,915, on the screen, both are the same to a tenth of a dB.
+# Why: The solver cuts the surface into triangles and finds the pressure at each corner, one unknown each. Coarse allows edges of λ/4, fine λ/8; here λ = c / f = 17.2 mm. The level far away is a sum over the whole surface, in which the errors of single triangles partly cancel, so it settles before the pressure on the surface does. Solving takes about n³ steps for n unknowns: on a large board twice as many take up to eight times as long. So begin coarse.
 # Try: `set acoustics.detail coarse`, then `solve`: the curves do not visibly move.
 new
 theme dark

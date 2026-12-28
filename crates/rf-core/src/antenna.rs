@@ -70,7 +70,7 @@ impl Element {
     }
 
     /// Same, from sin θ and cos θ.
-    pub fn field_sc(&self, sin: f64, cos: f64) -> f64 {
+    fn field_sc(&self, sin: f64, cos: f64) -> f64 {
         match *self {
             Element::Isotropic => 1.0,
             Element::Hertzian => sin,
@@ -85,7 +85,7 @@ impl Element {
     }
 
     /// `∫ F² sin θ dθ` over 0…π.
-    pub fn power_integral(&self) -> f64 {
+    fn power_integral(&self) -> f64 {
         let n = nodes_for(self.bandwidth());
         gauss_legendre(n)
             .iter()
@@ -109,7 +109,7 @@ impl Element {
         };
         Some(Resistance {
             at_max,
-            at_feed: (feed > 1e-6).then(|| at_max / feed),
+            at_feed: (feed > 1e-6).then_some(at_max / feed),
         })
     }
 }
@@ -190,7 +190,7 @@ pub struct LinearArray {
 
 impl LinearArray {
     /// One element: no array at all.
-    pub const SINGLE: Self = Self {
+    const SINGLE: Self = Self {
         n: 1,
         spacing_wl: 0.5,
         phase: 0.0,
@@ -228,15 +228,6 @@ impl LinearArray {
     /// `ψ = kd·cos γ + α`.
     pub fn psi(&self, cos_gamma: f64) -> f64 {
         self.kd() * cos_gamma + self.phase
-    }
-
-    /// Complex `AF = Σ aₙ·e^{jnψ}`; peak 1.
-    pub fn af(&self, psi: f64) -> C64 {
-        self.weights()
-            .iter()
-            .enumerate()
-            .map(|(i, w)| C64::from_polar(*w, i as f64 * psi))
-            .sum()
     }
 
     /// `|AF(ψ)|`, closed form.
@@ -292,7 +283,7 @@ impl LinearArray {
 
     /// `(m, cos γ)` of each full-height lobe.
     ///
-    /// ψ = 2πm inside the visible region.
+    /// ψ = 2πm inside the visible region: `cos γ = (2πm − α)/kd`.
     pub fn lobes(&self) -> Vec<(i32, f64)> {
         let (lo, hi) = self.visible();
         let slack = 1e-9;
@@ -336,13 +327,6 @@ impl LinearArray {
     /// More than one full-height lobe.
     pub fn has_grating_lobes(&self) -> bool {
         self.n > 1 && self.lobes().len() > 1
-    }
-
-    /// Largest spacing free of grating lobes.
-    ///
-    /// Beam at γ₀: `d/λ < 1/(1+|cos γ₀|)`.
-    pub fn grating_free_spacing(&self) -> Option<f64> {
-        self.beam_cos().map(spacing_limit)
     }
 }
 
@@ -661,8 +645,9 @@ impl Antenna {
 
     /// Peak, beamwidth, side lobe and nulls.
     ///
-    /// `floor`: fields below it count as nulls.
-    pub fn cut(&self, cut: &Cut, floor: f64) -> CutReport {
+    /// `floor`: fields below it count as nulls. `aim`: cos γ of the beam
+    /// that is wanted; it counts as the peak if no other is higher.
+    pub fn cut(&self, cut: &Cut, floor: f64, aim: Option<f64>) -> CutReport {
         let m = self.cut_samples();
         let step = TAU / m as f64;
         let along_x = self.array.n > 1 && self.array.axis == ArrayAxis::X;
@@ -714,7 +699,19 @@ impl Antenna {
             k0 = k;
         }
         // a flat top keeps its grid angle
-        let (peak_angle, peak) = polish(f, ang(k0 - 1), ang(k0 + 1), &[ang(k0)]);
+        let top_near = |k: i64| polish(f, ang(k - 1), ang(k + 1), &[ang(k)]);
+        let (mut peak_angle, peak) = top_near(k0);
+        if let Some(aim) = aim {
+            let off = |t: f64| (self.cos_gamma(cut.direction(t)) - aim).abs();
+            for k in 0..m as i64 {
+                if v(k) > v(k - 1) && v(k) >= v(k + 1) && v(k) > 0.9 * peak {
+                    let (t, high) = top_near(k);
+                    if high >= peak * (1.0 - 1e-9) && off(t) < off(peak_angle) - 1e-6 {
+                        (k0, peak_angle) = (k, t);
+                    }
+                }
+            }
+        }
         if peak <= floor {
             // the whole cut is a null
             return CutReport {
@@ -922,7 +919,7 @@ fn nodes_for(omega: f64) -> usize {
 /// Gauss–Legendre nodes and weights on [−1, 1].
 ///
 /// Nodes in falling order.
-pub fn gauss_legendre(n: usize) -> Vec<(f64, f64)> {
+pub(crate) fn gauss_legendre(n: usize) -> Vec<(f64, f64)> {
     let n = n.max(1);
     let nf = n as f64;
     let mut rule = vec![(0.0, 0.0); n];
@@ -1138,7 +1135,7 @@ mod tests {
     }
 
     fn elevation(a: &Antenna) -> CutReport {
-        a.cut(&Cut::Elevation { phi: 0.0 }, 1e-9)
+        a.cut(&Cut::Elevation { phi: 0.0 }, 1e-9, None)
     }
 
     /// Simpson reference, independent of the solver.
@@ -1200,7 +1197,7 @@ mod tests {
         assert!(cut.nulls.iter().any(|t| same_angle(*t, 0.0, 1e-6)));
         assert!(cut.nulls.iter().any(|t| same_angle(*t, PI, 1e-6)));
         // omnidirectional in azimuth
-        let az = a.cut(&Cut::AZIMUTH, 1e-9);
+        let az = a.cut(&Cut::AZIMUTH, 1e-9, None);
         assert_eq!(az.half_power, None);
         assert!(az.nulls.is_empty());
         // 80π² with η₀ = 120π
@@ -1436,7 +1433,7 @@ mod tests {
             assert!(near(a.pattern(side), 1.0, 1e-15));
             assert!(near(a.radiation().directivity(), 2.0, 1e-9));
         }
-        let cut = iso(2, 0.5, 0.0, ArrayAxis::X).cut(&Cut::AZIMUTH, 1e-9);
+        let cut = iso(2, 0.5, 0.0, ArrayAxis::X).cut(&Cut::AZIMUTH, 1e-9, None);
         assert_eq!(cut.nulls.len(), 2);
         assert!(cut.nulls.iter().any(|t| same_angle(*t, 0.0, 1e-6)));
         assert!(cut.nulls.iter().any(|t| same_angle(*t, PI, 1e-6)));
@@ -1458,7 +1455,7 @@ mod tests {
         assert!(a.pattern(Direction::new(FRAC_PI_2, FRAC_PI_2)) < 1e-15);
         assert!(a.array.has_grating_lobes());
         // the y–z plane is one big null
-        let dead = a.cut(&Cut::Elevation { phi: FRAC_PI_2 }, 1e-9);
+        let dead = a.cut(&Cut::Elevation { phi: FRAC_PI_2 }, 1e-9, None);
         assert!(dead.peak < 1e-12);
         assert_eq!(dead.half_power, None);
     }
@@ -1476,7 +1473,7 @@ mod tests {
             let want = (PI / 4.0 * (p.cos() - 1.0)).cos();
             assert!(near(a.pattern(Direction::new(FRAC_PI_2, p)), want, 1e-14));
         }
-        let cut = a.cut(&Cut::AZIMUTH, 1e-9);
+        let cut = a.cut(&Cut::AZIMUTH, 1e-9, None);
         assert_eq!(cut.nulls.len(), 1);
         assert!(near(cut.nulls[0], PI, 1e-6));
         // flat-topped maximum: looser
@@ -1497,17 +1494,17 @@ mod tests {
             let w = a.array.weights();
             assert!(near(w.iter().sum::<f64>(), 1.0, 1e-14));
             assert!(near(w[0], 0.5f64.powi(n as i32 - 1), 1e-18));
-            let cut = a.cut(&Cut::AZIMUTH, 1e-9);
+            let cut = a.cut(&Cut::AZIMUTH, 1e-9, None);
             assert_eq!(cut.side_lobe, None, "n = {n}");
             // only the end-fire nulls remain
             assert_eq!(cut.nulls.len(), 2);
         }
         // the uniform array does have them
-        let u = iso(5, 0.5, 0.0, ArrayAxis::X).cut(&Cut::AZIMUTH, 1e-9);
+        let u = iso(5, 0.5, 0.0, ArrayAxis::X).cut(&Cut::AZIMUTH, 1e-9, None);
         assert!(near(u.side_lobe_db().unwrap(), -12.04, 0.01));
         assert_eq!(u.nulls.len(), 8);
         // large N tends to −13.26 dB
-        let u = iso(32, 0.5, 0.0, ArrayAxis::X).cut(&Cut::AZIMUTH, 1e-9);
+        let u = iso(32, 0.5, 0.0, ArrayAxis::X).cut(&Cut::AZIMUTH, 1e-9, None);
         assert!(near(u.side_lobe_db().unwrap(), -13.26, 0.03));
     }
 
@@ -1519,9 +1516,12 @@ mod tests {
                     taper,
                     ..array(n, 0.5, 0.0, ArrayAxis::Z)
                 };
+                let w = arr.weights();
                 for k in -40..=40 {
                     let psi = k as f64 * 0.173;
-                    assert!(near(arr.af(psi).norm(), arr.af_mag(psi), 1e-12));
+                    let wave = |(i, w): (usize, &f64)| C64::from_polar(*w, i as f64 * psi);
+                    let sum: C64 = w.iter().enumerate().map(wave).sum();
+                    assert!(near(sum.norm(), arr.af_mag(psi), 1e-12));
                 }
                 assert!(near(arr.af_mag(0.0), 1.0, 1e-15));
                 assert!(near(arr.af_mag(TAU), 1.0, 1e-12));
@@ -1539,7 +1539,7 @@ mod tests {
             element: Element::Isotropic,
             array: arr,
         };
-        let cut = a.cut(&Cut::AZIMUTH, 1e-9);
+        let cut = a.cut(&Cut::AZIMUTH, 1e-9, None);
         let peak = cut.peak_angle.rem_euclid(TAU);
         assert!(near(peak.min(TAU - peak), 60.0 * DEG, 1e-6));
         assert!(near(cut.peak, 1.0, 1e-12));
@@ -1575,13 +1575,15 @@ mod tests {
         // end-fire at λ/2 is two-ended
         assert!(array(8, 0.5, 180.0, ArrayAxis::X).has_grating_lobes());
         assert!(!array(8, 0.4, 144.0, ArrayAxis::X).has_grating_lobes());
-        // d < λ/(1 + |cos γ₀|)
-        let steered = array(8, 0.5, -90.0, ArrayAxis::X);
-        assert!(near(
-            steered.grating_free_spacing().unwrap(),
-            1.0 / 1.5,
-            1e-12
-        ));
+        // d < λ/(1 + |cos γ₀|), at 60°
+        for (d, more) in [
+            (0.99 * spacing_limit(0.5), false),
+            (1.01 * spacing_limit(0.5), true),
+        ] {
+            let mut arr = array(8, d, 0.0, ArrayAxis::X);
+            arr.phase = arr.phase_for(60.0 * DEG);
+            assert_eq!(arr.has_grating_lobes(), more, "{d}");
+        }
         assert!(!LinearArray::SINGLE.has_grating_lobes());
     }
 
@@ -1688,7 +1690,7 @@ mod tests {
                 assert!(near(r.beam.theta, FRAC_PI_2, 1e-12), "{n} {:?}", r.beam);
                 assert!(near(r.beam.phi, phi, 1e-12), "{n} {:?}", r.beam);
                 assert!(near(r.peak, a.element.field(FRAC_PI_2), 1e-12));
-                let cut = a.cut(&Cut::AZIMUTH, 1e-9);
+                let cut = a.cut(&Cut::AZIMUTH, 1e-9, None);
                 assert!(same_angle(cut.peak_angle, phi, 1e-12));
             }
             // along z: the poles
@@ -1743,8 +1745,33 @@ mod tests {
         let (m, c) = arr.lobe_near(30.0 * DEG).unwrap();
         assert_eq!(m, 1);
         assert!(near(c, (30.0 * DEG).cos(), 1e-12));
-        assert!(near(spacing_limit(c), 1.0 / (1.0 + c), 1e-15));
         assert_eq!(array(4, 0.2, 120.0, ArrayAxis::Z).lobe_near(0.0), None);
+    }
+
+    /// Eight sources 1 λ apart send along the row, both ways, and across it.
+    #[test]
+    fn of_equal_beams_the_wanted_one_is_measured() {
+        let a = iso(8, 1.0, 0.0, ArrayAxis::X);
+        // sin 4ψ / (8 sin ψ/2) = 1/√2 at ψ = 0.35026, and cos γ moves by ψ / 2π
+        let off = 0.350_26 / TAU;
+        for (aim, at, width) in [
+            (1.0, 0.0, 2.0 * (1.0 - off).acos()),
+            (0.0, FRAC_PI_2, 2.0 * off.asin()),
+            (-1.0, PI, 2.0 * (1.0 - off).acos()),
+        ] {
+            let cut = a.cut(&Cut::AZIMUTH, 1e-9, Some(aim));
+            assert!(same_angle(cut.peak_angle, at, 1e-6), "{aim}");
+            assert!(near(cut.hpbw().unwrap(), width, 1e-4), "{aim}");
+        }
+        // off the grid: cos γ = cos 45° − 1
+        let mut b = iso(8, 1.0, 0.0, ArrayAxis::X);
+        b.array.phase = b.array.phase_for(45.0 * DEG);
+        let aim = (45.0 * DEG).cos() - 1.0;
+        let cut = b.cut(&Cut::AZIMUTH, 1e-9, Some(aim));
+        assert!(same_angle(cut.peak_angle, aim.acos(), 1e-6));
+        // a side lobe is no beam
+        let cut = iso(8, 0.5, 0.0, ArrayAxis::X).cut(&Cut::AZIMUTH, 1e-9, Some(1.0));
+        assert!(same_angle(cut.peak_angle, FRAC_PI_2, 1e-6));
     }
 
     #[test]

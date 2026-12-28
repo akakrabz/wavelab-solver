@@ -1,5 +1,6 @@
 # Moving the can hardly helps
-# See: echoes almost along the board, eight microphones at y = 13 mm, and a can that moves from 10 to 25 mm behind them. The typical false copy stays between −9.7 and −12.7 dB: at two and a half times the distance the can still sends the echo on at nearly the same strength.
+# See: False copies that eight microphones show for echoes almost along the board, while a can moves away behind them: from 10 mm (c1.y = 3 mm, right end) to 25 mm (c1.y = −12 mm, left end). The typical copy (blue, the median over all directions of the echo) stays between −9.7 and −12.7 dB.
+# Why: The can scatters the echo, and the array takes the scattered sound for a second echo from elsewhere, a false copy. At 40 kHz λ = c / f = 8.6 mm, so the can is 20 mm = 2.3 λ tall. At such short distances it scatters like a long cylinder, and its wave falls only as 1/√r. From 10 to 25 mm that is 20·log₁₀(√2.5) = 4 dB. The ups and downs come from the phase, which makes a full turn for each wavelength of way.
 # Try: `part remove c1`, `solve`, then `set acoustics.view array`: without the can the typical copy of the plain way is −28.5 dB.
 new
 theme dark

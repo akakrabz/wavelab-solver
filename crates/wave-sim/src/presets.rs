@@ -1,15 +1,9 @@
 //! Ready-made media and scenes.
 
+use lab_ui::Preset;
 use rf_core::Material;
 
 use crate::state::{MediaState, Scene, Signal};
-
-/// A scenario to load in one click.
-pub struct Preset {
-    pub title: &'static str,
-    pub about: &'static str,
-    pub apply: fn(&mut MediaState),
-}
 
 /// The same media and layers whatever was open.
 ///
@@ -38,7 +32,7 @@ fn boundary(st: &mut MediaState, f: f64, m1: Material, m2: Material) {
     st.medium = m2;
 }
 
-pub const PRESETS: &[Preset] = &[
+pub const PRESETS: &[Preset<MediaState>] = &[
     Preset {
         title: "Free space, 1 GHz",
         about: "Lossless: constant amplitude, E and H in phase, η = 377 Ω.",

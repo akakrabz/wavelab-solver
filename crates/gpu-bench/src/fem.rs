@@ -112,9 +112,9 @@ fn element(path: [usize; 3]) -> ([[f64; 6]; 6], [[f64; 6]; 6]) {
     (k, m)
 }
 
-/// A block of `8t x 8t x t` unit cubes, like a piece of circuit board.
-pub fn board(t: usize, elements_per_wavelength: f64) -> Problem {
-    let k = 2.0 * std::f64::consts::PI / elements_per_wavelength;
+/// A block of `8t x 8t x t` unit cubes, like a piece of circuit board, 20 cubes to a wavelength.
+pub fn board(t: usize) -> Problem {
+    let k = std::f64::consts::TAU / 20.0;
     block([8 * t, 8 * t, t], 1.0, -k * k)
 }
 

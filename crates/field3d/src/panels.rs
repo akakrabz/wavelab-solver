@@ -3,13 +3,16 @@
 use egui::{RichText, Ui};
 use lab_ui::knobs::Slider;
 use lab_ui::scene3d::{CameraPreset, Projection};
-use lab_ui::widgets::{joined, si_slider, table};
-use lab_ui::{fmt, NumberBox, Palette, Reads};
+use lab_ui::widgets::{joined, line, si_slider, table};
+use lab_ui::{fmt, NumberBox, Palette};
 use rf_core::{ArrayAxis, Element, Taper};
-use std::f64::consts::TAU;
 use std::ops::RangeInclusive;
 
+use crate::layers::probe::{fraunhofer, reactive_limit};
+use crate::layers::Rows;
+use crate::model::describe;
 use crate::state::{FieldState, HALF_RANGE};
+use crate::vec3::len;
 
 pub(crate) const FREQUENCY: RangeInclusive<f64> = 1e6..=1e11;
 /// Dipole length, wavelengths.
@@ -22,6 +25,10 @@ pub(crate) const TILT_DEG: RangeInclusive<f64> = 0.0..=180.0;
 pub(crate) const AZIMUTH_DEG: RangeInclusive<f64> = -180.0..=180.0;
 pub(crate) const ROLL_DEG: RangeInclusive<f64> = -180.0..=180.0;
 
+/// Most elements of a local copy.
+const ELEMENTS: RangeInclusive<usize> = 1..=16;
+const PHASE_DEG: RangeInclusive<f64> = -180.0..=180.0;
+
 /// Requests from the panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -30,7 +37,6 @@ pub enum Action {
 
 /// Link toggle, summary, local editor.
 pub fn emitter(ui: &mut Ui, st: &mut FieldState) -> Option<Action> {
-    let mut act = None;
     let mut linked = st.linked;
     if ui
         .checkbox(&mut linked, "Linked to Antennas tab")
@@ -39,20 +45,15 @@ pub fn emitter(ui: &mut Ui, st: &mut FieldState) -> Option<Action> {
     {
         st.set_linked(linked);
     }
-    ui.label(RichText::new(st.summary()).strong());
-    if ui.button("Open Antennas tab").clicked() {
-        act = Some(Action::OpenAntennas);
-    }
+    ui.label(RichText::new(describe(&st.antenna)).strong());
+    let open = ui.button("Open Antennas tab").clicked();
     if st.linked {
-        ui.label(
-            RichText::new("Unlink to edit a local copy here.")
-                .weak()
-                .small(),
-        );
-        return act;
+        let how = "Unlink to edit a local copy here.";
+        ui.label(RichText::new(how).weak().small());
+    } else {
+        local_editor(ui, st);
     }
-    local_editor(ui, st);
-    act
+    open.then_some(Action::OpenAntennas)
 }
 
 /// Section length and gap of a J-pole, usual ones for the rest.
@@ -69,18 +70,8 @@ fn local_editor(ui: &mut Ui, st: &mut FieldState) {
     let len = ant.element.wire_wl().unwrap_or(0.5);
     ui.horizontal_wrapped(|ui| {
         let e = &mut ant.element;
-        if ui
-            .selectable_label(*e == Element::Isotropic, "Isotropic")
-            .clicked()
-        {
-            *e = Element::Isotropic;
-        }
-        if ui
-            .selectable_label(*e == Element::Hertzian, "Hertzian")
-            .clicked()
-        {
-            *e = Element::Hertzian;
-        }
+        ui.selectable_value(e, Element::Isotropic, "Isotropic");
+        ui.selectable_value(e, Element::Hertzian, "Hertzian");
         let is_dipole = matches!(e, Element::Dipole { .. });
         if ui.selectable_label(is_dipole, "Dipole").clicked() {
             *e = Element::Dipole { len_wl: len };
@@ -92,50 +83,19 @@ fn local_editor(ui: &mut Ui, st: &mut FieldState) {
         }
     });
     if let Element::Dipole { len_wl } = &mut ant.element {
-        ui.horizontal(|ui| {
-            ui.label("L");
-            ui.add(
-                Slider::new(len_wl, LENGTH_WL)
-                    .clamping(egui::SliderClamping::Edits)
-                    .suffix(" λ")
-                    .reads(Reads::new("λ", LENGTH_WL).fixed(2)),
-            );
-        });
+        line(ui, "L", len_wl, LENGTH_WL, "λ", 2);
     }
     let arr = &mut ant.array;
     ui.horizontal(|ui| {
         ui.label("N");
-        ui.add(
-            Slider::new(&mut arr.n, 1..=16)
-                .clamping(egui::SliderClamping::Edits)
-                .unit("", 1..=16),
-        );
+        ui.add(Slider::new(&mut arr.n, ELEMENTS).unit("", ELEMENTS));
     });
     if arr.n > 1 {
-        ui.horizontal(|ui| {
-            ui.label("d");
-            ui.add(
-                Slider::new(&mut arr.spacing_wl, SPACING_WL)
-                    .clamping(egui::SliderClamping::Edits)
-                    .suffix(" λ")
-                    .reads(Reads::new("λ", SPACING_WL).fixed(2)),
-            );
-        });
+        line(ui, "d", &mut arr.spacing_wl, SPACING_WL, "λ", 2);
         let mut deg = arr.phase.to_degrees();
-        ui.horizontal(|ui| {
-            ui.label("α");
-            if ui
-                .add(
-                    Slider::new(&mut deg, -180.0..=180.0)
-                        .clamping(egui::SliderClamping::Edits)
-                        .suffix("°")
-                        .reads(Reads::new("°", -180.0..=180.0).fixed(0)),
-                )
-                .changed()
-            {
-                arr.phase = deg.to_radians();
-            }
-        });
+        if line(ui, "α", &mut deg, PHASE_DEG, "°", 0).inner.changed() {
+            arr.phase = deg.to_radians();
+        }
         ui.horizontal(|ui| {
             ui.label("axis");
             ui.selectable_value(&mut arr.axis, ArrayAxis::X, "x' (side by side)");
@@ -157,16 +117,8 @@ fn local_editor(ui: &mut Ui, st: &mut FieldState) {
 /// Emitter centre sliders.
 pub fn position(ui: &mut Ui, st: &mut FieldState) {
     let h = st.half;
-    for (i, name) in ["x", "y", "z"].iter().enumerate() {
-        ui.horizontal(|ui| {
-            ui.label(*name);
-            ui.add(
-                Slider::new(&mut st.pose.position[i], -h..=h)
-                    .clamping(egui::SliderClamping::Edits)
-                    .suffix(" λ")
-                    .reads(Reads::new("λ", -h..=h).fixed(2)),
-            );
-        });
+    for (x, name) in st.pose.position.iter_mut().zip(["x", "y", "z"]) {
+        line(ui, name, x, -h..=h, "λ", 2);
     }
     if ui.button("Centre").clicked() {
         st.pose.position = [0.0; 3];
@@ -176,71 +128,31 @@ pub fn position(ui: &mut Ui, st: &mut FieldState) {
 /// Tilt, azimuth, roll.
 pub fn orientation(ui: &mut Ui, st: &mut FieldState) {
     let p = &mut st.pose;
-    let rows: [(&str, &mut f64, RangeInclusive<f64>, &str); 3] = [
-        (
-            "tilt",
-            &mut p.tilt_deg,
-            TILT_DEG,
-            "Lean z' away from z, toward +x",
-        ),
-        (
-            "azimuth",
-            &mut p.azimuth_deg,
-            AZIMUTH_DEG,
-            "Then turn about world z",
-        ),
-        ("roll", &mut p.roll_deg, ROLL_DEG, "First spin about z'"),
-    ];
-    for (name, v, range, tip) in rows {
-        ui.horizontal(|ui| {
-            ui.label(name);
-            ui.add(
-                Slider::new(v, range.clone())
-                    .clamping(egui::SliderClamping::Edits)
-                    .suffix("°")
-                    .reads(Reads::new("°", range).fixed(0)),
-            )
-            .on_hover_text(tip);
-        });
-    }
+    let tilt = line(ui, "tilt", &mut p.tilt_deg, TILT_DEG, "°", 0);
+    tilt.inner.on_hover_text("Lean z' away from z, toward +x");
+    let azimuth = line(ui, "azimuth", &mut p.azimuth_deg, AZIMUTH_DEG, "°", 0);
+    azimuth.inner.on_hover_text("Then turn about world z");
+    let roll = line(ui, "roll", &mut p.roll_deg, ROLL_DEG, "°", 0);
+    roll.inner.on_hover_text("First spin about z'");
     if ui.button("Upright").clicked() {
-        p.tilt_deg = 0.0;
-        p.azimuth_deg = 0.0;
-        p.roll_deg = 0.0;
+        (p.tilt_deg, p.azimuth_deg, p.roll_deg) = (0.0, 0.0, 0.0);
     }
 }
 
 /// Box half size.
 pub fn box_size(ui: &mut Ui, st: &mut FieldState) {
     let mut h = st.half;
-    ui.horizontal(|ui| {
-        ui.label("±");
-        if ui
-            .add(
-                Slider::new(&mut h, HALF_RANGE)
-                    .clamping(egui::SliderClamping::Edits)
-                    .suffix(" λ")
-                    .reads(Reads::new("λ", HALF_RANGE).fixed(1)),
-            )
-            .changed()
-        {
-            st.set_half(h);
-            st.touch();
-        }
-    });
+    if line(ui, "±", &mut h, HALF_RANGE, "λ", 1).inner.changed() {
+        st.set_half(h);
+    }
     let edge = 2.0 * st.half * st.wavelength();
     ui.label(RichText::new(format!("edge = {}", fmt::metres(edge))).weak());
 }
 
 /// Every layer with its controls.
 pub fn layers(ui: &mut Ui, st: &mut FieldState, pal: Palette) {
-    st.radiation();
-    let (src, generation) = st.source();
-    let cam = st.camera;
-    let ctx = st.ctx(src.as_ref(), generation, pal, &cam, false);
-    for i in 0..st.layers.len() {
-        st.layers.ui(i, ui, &ctx);
-    }
+    let ctx = st.ctx(pal, false);
+    st.layers.ui(ui, &ctx);
 }
 
 /// View presets and projection.
@@ -281,27 +193,21 @@ pub fn readout(ui: &mut Ui, st: &mut FieldState, pal: Palette) {
         .weak()
         .small(),
     );
-    let (src, generation) = st.source();
-    let cam = st.camera;
-    let ctx = st.ctx(src.as_ref(), generation, pal, &cam, false);
+    let ctx = st.ctx(pal, false);
     let extra = st.layers.readout(&ctx);
     if !extra.is_empty() {
         ui.separator();
-        let rows: Vec<(&str, String)> =
-            extra.iter().map(|(a, b)| (a.as_str(), b.clone())).collect();
-        table(ui, "field3d_layers", &rows);
+        table(ui, "field3d_layers", &extra);
     }
 }
-
-type Rows = Vec<(&'static str, String)>;
 
 fn emitter_rows(st: &mut FieldState) -> Rows {
     let rad = st.radiation();
     vec![
-        ("Emitter", st.summary()),
-        ("Elements", st.antenna.array.n.max(1).to_string()),
+        ("Emitter", describe(&st.antenna)),
+        ("Elements", st.antenna.array.n.to_string()),
         (
-            "D",
+            "Directivity",
             format!(
                 "{} ({} dBi)",
                 fmt::fixed(rad.directivity(), 2),
@@ -316,8 +222,7 @@ fn emitter_rows(st: &mut FieldState) -> Rows {
 fn region_rows(st: &FieldState) -> Rows {
     let wl = st.wavelength();
     let d = st.size_wl();
-    let reactive = (1.0 / TAU).max(0.62 * (d * d * d).sqrt());
-    let fraunhofer = 2.0 * d * d;
+    let (reactive, fraunhofer) = (reactive_limit(d), fraunhofer(d));
     let lam = |x: f64| format!("{} λ = {}", fmt::fixed(x, 2), fmt::metres(x * wl));
     // for a small emitter the formula ends inside its near field
     let far = if fraunhofer < reactive {
@@ -345,9 +250,7 @@ fn region_rows(st: &FieldState) -> Rows {
 pub fn report(st: &mut FieldState) -> Vec<(String, String)> {
     let mut out = joined("", emitter_rows(st));
     out.extend(joined("", region_rows(st)));
-    let (src, generation) = st.source();
-    let cam = st.camera;
-    let ctx = st.ctx(src.as_ref(), generation, Palette::new(true), &cam, false);
+    let ctx = st.ctx(Palette::new(true), false);
     st.layers.work_out(&ctx);
     out.extend(joined("", st.layers.readout(&ctx)));
     out
@@ -355,9 +258,7 @@ pub fn report(st: &mut FieldState) -> Vec<(String, String)> {
 
 /// Emitter to the farthest box corner.
 fn far_corner(st: &FieldState) -> f64 {
-    let p = st.pose.position;
-    let h = st.half;
-    (0..3).map(|i| (p[i].abs() + h).powi(2)).sum::<f64>().sqrt()
+    len(st.pose.position.map(|x| x.abs() + st.half))
 }
 
 /// Two status lines: what and how.
@@ -370,7 +271,7 @@ pub fn status(st: &mut FieldState) -> (String, String) {
     let (src, _) = st.source();
     let what = format!(
         "Simulating: {} · {link} · f = {}",
-        st.summary(),
+        describe(&st.antenna),
         fmt::si(st.freq_hz, "Hz")
     );
     let how = format!(

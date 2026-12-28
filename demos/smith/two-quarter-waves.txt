@@ -1,5 +1,6 @@
 # Two quarter waves beat one
-# See: 200 Ω matched to 50 Ω, one bead per 2.5 % of frequency: one λ/4 section of 100 Ω runs straight through the centre and stays under SWR 1.5 over 35 % of the frequency. Two sections, 70.7 Ω and 141.4 Ω, stop and turn there, and hold it over 70 %.
+# See: 200 Ω matched to 50 Ω in two ways, one bead per 2.5 % of frequency from 0.6 to 1.4 f₀. Red, one λ/4 section of 100 Ω, runs straight through the centre. Green, two sections of 141.4 and 70.7 Ω, stops there and turns. The dashed circle is SWR 1.5.
+# Why: A λ/4 section of Z₁ turns a resistance R into Z₁² / R. One section needs √(200 · 50) = 100 Ω. Two go by way of 141.4² / 200 = 100 Ω to 70.7² / 100 = 50 Ω. Both are exact only at f₀. With two, each step is smaller, and close to f₀ their reflections cancel. The SWR stays under 1.5 over 35 % of the frequency with one section and over 70 % with two: more length buys more bandwidth.
 # Try: `set compass_circles [0.0909]` draws SWR 1.2, and there it is 45 % against 16 %.
 # Picture: 1200x800 dark 1.8
 new

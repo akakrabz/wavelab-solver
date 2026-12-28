@@ -1,5 +1,6 @@
 # Six loads, one SWR
-# See: 25 Ω, 100 Ω and four loads with a reactance all reflect a third of the voltage: SWR 2, one circle round the centre. An SWR meter cannot tell them apart; that takes the angle of Γ, and so a network analyser.
+# See: Six different loads lie on one dashed circle round the centre, SWR 2: 25 Ω, 100 Ω and four loads with a reactance.
+# Why: The distance of a point from the centre is |Γ|, and Γ = (Z − Z₀) / (Z + Z₀) is reflected over arriving voltage. For 100 Ω on 50 Ω it is 50 / 150 = 1/3; the others have the same size at other angles. The SWR, highest over lowest voltage on the line, is (1 + |Γ|) / (1 − |Γ|) = 2 for all six. To match a load you need the angle too: a network analyser measures it, an SWR meter does not.
 # Try: `set z0 75` spreads the same six loads from SWR 1.33 (100 Ω) to SWR 3 (25 Ω).
 # Picture: 1200x800 dark 1.8
 new

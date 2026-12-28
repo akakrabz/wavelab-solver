@@ -1,6 +1,7 @@
-# What is the wall? SWR 3 tells
-# See: An exam problem backwards: in the air the SWR is 3 and E has its minimum right at the wall. A minimum there means η₂ = η₁/3, so εr = 9 (with μr = 1), and the reflected wave has half the height and a quarter of the power.
-# Try: `set medium.eps_r 1` and then `set medium.mu_r 9` gives SWR 3 again, but with the maximum at the wall: the SWR alone does not tell.
+# SWR 3 tells what the wall is
+# See: In the air (left) the grey envelope of E goes from 0.5 to 1.5, and its minimum is right at the wall. The incident wave is green, the reflected one pink.
+# Why: This is an exam problem solved backwards. The standing-wave ratio, highest over lowest |E|, is SWR = (1 + |Γ|) / (1 − |Γ|). SWR 3 gives |Γ| = 1/2, so a quarter of the power is reflected. A minimum at the wall means that the reflected wave starts inverted, Γ = −1/2. From Γ = (η₂ − η₁) / (η₂ + η₁) follows η₂ = η₁/3, and with μr = 1 the impedance goes as 1/√εr, so εr = 9.
+# Try: `set medium.eps_r 1` and then `set medium.mu_r 9`: SWR 3 again, but with the maximum at the wall, Γ = +1/2. The SWR alone does not tell the two walls apart.
 new
 theme dark
 tab media

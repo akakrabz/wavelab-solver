@@ -1,6 +1,7 @@
-# Measure light with a chocolate bar
-# See: 2.45 GHz in front of the metal wall of an oven: E is zero at the wall and every 61.2 mm, half a wavelength, and H (orange) is strongest right there. A chocolate bar that stays still melts only between the zeros, and c = 2 × 61.2 mm × 2.45 GHz = 3.00 × 10⁸ m/s.
-# Try: `set medium.conductivity 0` and then `set medium.eps_r 9` puts a wall of glass there: the minima stay in place, but E only falls to half.
+# Measure c with a chocolate bar
+# See: A 2.45 GHz wave in front of the metal wall of an oven (right). E (blue) is zero at the wall and every 61.2 mm before it; H (orange) is largest at the same places.
+# Why: Metal allows almost no E at its surface, so the reflected wave starts inverted, Γ = −1. Together the two waves stand still, with a zero of E every λ/2 = 61.2 mm. A chocolate bar that does not turn melts between the zeros. The distance d of two soft spots and the frequency on the oven's label give c = 2 d f = 2 × 61.2 mm × 2.45 GHz = 3.00 × 10⁸ m/s. Real ovens have six walls, so the answer is rougher.
+# Try: `set medium.conductivity 0` and then `set medium.eps_r 9`: a wall of glass. The minima stay in place, but there E only falls to half of the incoming wave.
 new
 theme dark
 tab media

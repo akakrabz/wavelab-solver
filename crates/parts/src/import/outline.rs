@@ -1,19 +1,18 @@
 //! Joins loose lines and arcs to closed loops. Plane points, millimetres, y up.
 
+use crate::curve::area;
+use crate::plane::{away, P2};
 use std::collections::HashMap;
 use std::f64::consts::PI;
 
-pub type P2 = [f64; 2];
-
 /// Arcs become chords at most this far from them.
-pub const FLAT: f64 = 5e-4;
+const FLAT: f64 = 5e-4;
 
 /// Ends further apart than this are never joined.
 const REACH: f64 = 1.0;
-
-pub fn far(a: P2, b: P2) -> f64 {
-    (a[0] - b[0]).hypot(a[1] - b[1])
-}
+/// Side of the squares in which ends are looked up, and how many of them make `REACH`.
+const CELL: f64 = REACH / CELLS as f64;
+const CELLS: i64 = 16;
 
 /// One drawn piece.
 #[derive(Clone, Debug, PartialEq)]
@@ -60,15 +59,15 @@ impl Curve {
         let (vx, vy) = (b[0] - a[0], b[1] - a[1]);
         let d = 2.0 * (ux * vy - uy * vx);
         let (u2, v2) = (ux * ux + uy * uy, vx * vx + vy * vy);
-        if far(a, b) < 1e-6 && far(a, mid) > 1e-6 {
+        if away(a, b) < 1e-6 && away(a, mid) > 1e-6 {
             let c = [0.5 * (a[0] + mid[0]), 0.5 * (a[1] + mid[1])];
-            return Self::circle(c, 0.5 * far(a, mid));
+            return Self::circle(c, 0.5 * away(a, mid));
         }
         let c = [
             a[0] + (vy * u2 - uy * v2) / d,
             a[1] + (ux * v2 - vx * u2) / d,
         ];
-        let r = far(a, c);
+        let r = away(a, c);
         if d.abs() < 1e-9 || !r.is_finite() || r > 1e5 {
             return Self::open(vec![a, b]);
         }
@@ -85,7 +84,7 @@ impl Curve {
 
     /// From `a` about `c` by an angle, counter-clockwise if positive.
     pub fn sweep(c: P2, a: P2, angle: f64, end: Option<P2>) -> Self {
-        let r = far(a, c);
+        let r = away(a, c);
         let from = (a[1] - c[1]).atan2(a[0] - c[0]);
         let n = steps(r, angle);
         let at = |i: usize| {
@@ -116,27 +115,6 @@ impl Curve {
 fn steps(r: f64, angle: f64) -> usize {
     let one = 2.0 * (1.0 - (FLAT / r.max(FLAT)).min(0.5)).acos();
     ((angle.abs() / one).ceil() as usize).clamp(1, 2000)
-}
-
-/// Twice the area is positive for counter-clockwise loops.
-pub fn area(p: &[P2]) -> f64 {
-    let n = p.len();
-    let cross = |i: usize| p[i][0] * p[(i + 1) % n][1] - p[(i + 1) % n][0] * p[i][1];
-    0.5 * (0..n).map(cross).sum::<f64>()
-}
-
-pub fn inside(p: &[P2], q: P2) -> bool {
-    let n = p.len();
-    let mut odd = false;
-    for i in 0..n {
-        let (a, b) = (p[i], p[(i + 1) % n]);
-        if (a[1] > q[1]) != (b[1] > q[1])
-            && q[0] < a[0] + (q[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
-        {
-            odd = !odd;
-        }
-    }
-    odd
 }
 
 /// Smallest and largest x and y.
@@ -170,15 +148,16 @@ pub fn join(pieces: Vec<Curve>) -> Joined {
         };
         if c.closed {
             loops.push(c);
-        } else if c.points.len() > 3 && far(a, b) < 1e-6 {
+        } else if c.points.len() > 3 && away(a, b) < 1e-6 {
             loops.push(Curve::loops(c.points[1..].to_vec()));
-        } else if far(a, b) > 1e-6 || c.points.len() > 2 {
+        } else if away(a, b) > 1e-6 || c.points.len() > 2 {
             let mid = |c: &Curve| c.points[c.points.len() / 2];
+            let close = |p: P2, q: P2| away(p, q) < 1e-3;
             let twice = open.iter().rev().take(2000).any(|o| {
                 let (p, q) = (o.points[0], o.points[o.points.len() - 1]);
-                let same = far(p, a).max(far(q, b)).min(far(p, b).max(far(q, a))) < 1e-3;
-                same && o.points.len() == c.points.len() && far(mid(o), mid(&c)) < 1e-3
-                    || same && c.points.len() == 2 && o.points.len() == 2
+                let same = close(p, a) && close(q, b) || close(p, b) && close(q, a);
+                same && o.points.len() == c.points.len()
+                    && (c.points.len() == 2 || close(mid(o), mid(&c)))
             });
             if !twice {
                 open.push(c);
@@ -187,27 +166,34 @@ pub fn join(pieces: Vec<Curve>) -> Joined {
     }
 
     // ends by place: piece and which end
-    let cell = |p: P2| ((p[0] / REACH).floor() as i64, (p[1] / REACH).floor() as i64);
-    let mut ends: HashMap<(i64, i64), Vec<(usize, bool)>> = HashMap::new();
+    let cell = |p: P2| p.map(|v| (v / CELL).floor() as i64);
+    let mut ends: HashMap<[i64; 2], Vec<(usize, bool)>> = HashMap::new();
     for (i, c) in open.iter().enumerate() {
         ends.entry(cell(c.points[0])).or_default().push((i, false));
         let last = c.points[c.points.len() - 1];
         ends.entry(cell(last)).or_default().push((i, true));
     }
     let mut used = vec![false; open.len()];
+    // in squares that grow round p, until nothing further out can be nearer
     let nearest = |p: P2, used: &[bool]| {
-        let (x, y) = cell(p);
+        let [x, y] = cell(p);
         let mut best: Option<(f64, usize, bool)> = None;
-        for dx in -1..=1 {
-            for dy in -1..=1 {
-                let key = (x.saturating_add(dx), y.saturating_add(dy));
-                for &(i, last) in ends.get(&key).into_iter().flatten() {
-                    let c = &open[i].points;
-                    let d = far(p, if last { c[c.len() - 1] } else { c[0] });
-                    if !used[i] && d <= REACH && best.is_none_or(|b| d < b.0) {
-                        best = Some((d, i, last));
+        for m in 0..=CELLS {
+            for dx in -m..=m {
+                let step = if dx.abs() == m { 1 } else { 2 * m as usize };
+                for dy in (-m..=m).step_by(step.max(1)) {
+                    let here = ends.get(&[x + dx, y + dy]).into_iter().flatten();
+                    for &(i, last) in here.filter(|e| !used[e.0]) {
+                        let c = &open[i].points;
+                        let d = away(p, if last { c[c.len() - 1] } else { c[0] });
+                        if d <= REACH && best.is_none_or(|b| d < b.0) {
+                            best = Some((d, i, last));
+                        }
                     }
                 }
+            }
+            if best.is_some_and(|b| b.0 <= m as f64 * CELL) {
+                break;
             }
         }
         best
@@ -223,7 +209,7 @@ pub fn join(pieces: Vec<Curve>) -> Joined {
         let mut gap: f64 = 0.0;
         let closed = loop {
             let (start, end) = (chain[0], chain[chain.len() - 1]);
-            let home = far(start, end);
+            let home = away(start, end);
             let next = nearest(end, &used);
             if chain.len() > 2 && home <= REACH && next.is_none_or(|n| home <= n.0) {
                 gap = gap.max(home);
@@ -245,7 +231,7 @@ pub fn join(pieces: Vec<Curve>) -> Joined {
         };
         if closed {
             widest = widest.max(gap);
-            if far(chain[0], chain[chain.len() - 1]) < 1e-3 {
+            if away(chain[0], chain[chain.len() - 1]) < 1e-3 {
                 chain.pop();
             }
             loops.push(Curve::loops(chain));
@@ -267,7 +253,8 @@ pub fn join(pieces: Vec<Curve>) -> Joined {
     }
 }
 
-/// The corner radius if the loop is an upright rectangle with four equal round corners (or none).
+/// The corner radius if the loop is an upright rectangle with four equal round corners (or none),
+/// a circle included. No more than half the shorter side.
 pub fn rounded_rectangle(p: &[P2]) -> Option<f64> {
     let (lo, hi) = bounds(p)?;
     let (w, h) = (hi[0] - lo[0], hi[1] - lo[1]);
@@ -286,7 +273,8 @@ pub fn rounded_rectangle(p: &[P2]) -> Option<f64> {
         let y = (q[1] - 0.5 * (lo[1] + hi[1])).abs() - 0.5 * h + r;
         (x.max(0.0).hypot(y.max(0.0)) + x.max(y).min(0.0) - r).abs()
     };
-    p.iter().all(|q| off(q) < 0.06).then_some(r)
+    let fits = p.iter().all(|q| off(q) < 0.06);
+    fits.then_some(r.min(0.5 * w.min(h)))
 }
 
 /// Fewer points, none of the dropped ones further than `off` from what stays (Douglas-Peucker).
@@ -296,7 +284,7 @@ pub fn simplify(p: &[P2], off: f64) -> Vec<P2> {
         return p.to_vec();
     }
     let far_one = |a: usize| {
-        let d = |i: &usize| far(p[a], p[*i]);
+        let d = |i: &usize| away(p[a], p[*i]);
         (0..n).max_by(|i, j| d(i).total_cmp(&d(j))).unwrap_or(0)
     };
     let a = far_one(0);
@@ -311,18 +299,18 @@ pub fn simplify(p: &[P2], off: f64) -> Vec<P2> {
     let mut todo = vec![(a, b), (b, a + n)];
     while let Some((i, j)) = todo.pop() {
         let (s, e) = (p[i % n], p[j % n]);
-        let long = far(s, e);
-        let away = |k: &usize| {
+        let long = away(s, e);
+        let off_line = |k: &usize| {
             let q = p[k % n];
             if long < 1e-9 {
-                return far(q, s);
+                return away(q, s);
             }
             let along = ((q[0] - s[0]) * (e[0] - s[0]) + (q[1] - s[1]) * (e[1] - s[1])) / long;
             let side = ((q[0] - s[0]) * (e[1] - s[1]) - (q[1] - s[1]) * (e[0] - s[0])) / long;
             side.hypot((along - long).max(-along).max(0.0))
         };
-        let worst = (i + 1..j).max_by(|x, y| away(x).total_cmp(&away(y)));
-        if let Some(k) = worst.filter(|k| away(k) > off) {
+        let worst = (i + 1..j).max_by(|x, y| off_line(x).total_cmp(&off_line(y)));
+        if let Some(k) = worst.filter(|k| off_line(k) > off) {
             keep[k % n] = true;
             todo.extend([(i, k), (k, j)]);
         }
@@ -330,28 +318,10 @@ pub fn simplify(p: &[P2], off: f64) -> Vec<P2> {
     (0..n).filter(|&i| keep[i]).map(|i| p[i]).collect()
 }
 
-/// True if two sides of the loop cross.
-pub fn crosses_itself(p: &[P2]) -> bool {
-    let n = p.len();
-    let side = |a: P2, b: P2, c: P2| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-    for i in 0..n {
-        let (a, b) = (p[i], p[(i + 1) % n]);
-        for j in i + 2..n {
-            if i == 0 && j == n - 1 {
-                continue;
-            }
-            let (c, d) = (p[j], p[(j + 1) % n]);
-            if side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0 {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::curve::inside;
 
     #[test]
     fn loose_pieces_make_a_rounded_rectangle() {
@@ -394,12 +364,5 @@ mod tests {
         let c = Curve::circle([0.0, 0.0], 10.0).points;
         let few = simplify(&c, 0.05);
         assert!(few.len() < 40 && (area(&few) - 100.0 * PI).abs() < 3.0);
-        assert!(!crosses_itself(&few));
-        assert!(crosses_itself(&[
-            [0.0, 0.0],
-            [1.0, 1.0],
-            [1.0, 0.0],
-            [0.0, 1.0]
-        ]));
     }
 }

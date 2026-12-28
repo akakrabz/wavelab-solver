@@ -1,16 +1,9 @@
 //! Ready-made boards.
 
-use lab_ui::Clock;
+use lab_ui::{Clock, Preset};
 use parts::{Part, Port, Scene, Shape};
 
 use crate::setup::{Across, Setup, Sound, View};
-
-/// A scene to load in one click.
-pub struct Preset {
-    pub title: &'static str,
-    pub about: &'static str,
-    pub apply: fn(&mut Setup),
-}
 
 const MM: f64 = 1e-3;
 
@@ -52,12 +45,10 @@ fn open(st: &mut Setup, scene: Scene, mic: &str) {
         ..Setup::default()
     };
     new.show_scene(scene);
-    new.mic = mic.into();
-    new.slice.at = new.slice_through_mic();
     *st = new;
 }
 
-pub const PRESETS: &[Preset] = &[
+pub const PRESETS: &[Preset<Setup>] = &[
     Preset {
         title: "bat16",
         about: "16 microphones half a wavelength apart at 40 kHz, and three cans that reflect. \

@@ -2,6 +2,7 @@
 
 use egui::{pos2, Color32, ColorImage, Rect, TextureHandle, TextureId, TextureOptions};
 use num_complex::Complex64 as C64;
+use std::ops::Range;
 use std::sync::Arc;
 
 use super::cheb::{basis, cheb, P, PP};
@@ -21,8 +22,6 @@ pub enum Tone<'a> {
         top: f64,
         phase: f64,
     },
-    /// |p| from 0 to `top`.
-    Size { lut: &'a [Color32], top: f64 },
     /// |p| from `range` decibels below `top` to `top`.
     Level {
         lut: &'a [Color32],
@@ -43,8 +42,7 @@ impl Tone<'_> {
     fn stamp(&self) -> Stamp {
         let (kind, numbers, lut) = match *self {
             Tone::Wave { lut, top, phase } => (0, [top, phase], lut),
-            Tone::Size { lut, top } => (1, [top, 0.0], lut),
-            Tone::Level { lut, top, range } => (2, [top, range], lut),
+            Tone::Level { lut, top, range } => (1, [top, range], lut),
         };
         // FNV-1a over the colours
         let lut = lut.iter().fold(0xcbf2_9ce4_8422_2325, |h: u64, c| {
@@ -74,12 +72,55 @@ impl Area {
     }
 }
 
-#[derive(Default)]
-pub struct Canvas {
+/// How the picture elements lie on the rectangle.
+#[derive(Clone, Copy, Default)]
+struct Grid {
     /// Part of the rectangle covered: u0, v0, u1, v1.
     window: [f64; 4],
     /// Width and height in picture elements.
     size: [usize; 2],
+}
+
+impl Grid {
+    /// Place in the rectangle of `x` elements from the edge, across for k = 0, up for k = 1.
+    fn at(&self, k: usize, x: f64) -> f64 {
+        let w = self.window[k + 2] - self.window[k];
+        self.window[k] + x / self.size[k] as f64 * w
+    }
+
+    /// Centre of element `i`.
+    fn centre(&self, k: usize, i: usize) -> f64 {
+        self.at(k, i as f64 + 0.5)
+    }
+
+    /// The same as a part of `span`, 0…1.
+    fn inner(&self, k: usize, span: &[f64; 4], i: usize) -> f64 {
+        (self.centre(k, i) - span[k]) / (span[k + 2] - span[k])
+    }
+
+    /// Picture elements whose centres lie in `span`.
+    fn area(&self, span: [f64; 4]) -> Option<Area> {
+        let edge = |k: usize, x: f64| {
+            let w = self.window[k + 2] - self.window[k];
+            let at = (x - self.window[k]) / w * self.size[k] as f64 - 0.5;
+            (at.ceil().max(0.0) as usize).min(self.size[k])
+        };
+        let a = Area {
+            x: [edge(0, span[0]), edge(0, span[2])],
+            y: [edge(1, span[1]), edge(1, span[3])],
+        };
+        (!a.is_empty()).then_some(a)
+    }
+
+    /// Elements `a` of row `y` in a list of all.
+    fn row(&self, a: Area, y: usize) -> Range<usize> {
+        y * self.size[0] + a.x[0]..y * self.size[0] + a.x[1]
+    }
+}
+
+#[derive(Default)]
+pub struct Canvas {
+    grid: Grid,
     re: Vec<f32>,
     im: Vec<f32>,
     /// Opacity; empty while nothing is hidden.
@@ -114,24 +155,21 @@ impl Canvas {
         let Some((seen, dense)) = in_sight(view, patch) else {
             return false;
         };
-        let have = [0, 1].map(|k| {
-            let span = self.window[k + 2] - self.window[k];
-            self.size[k] as f64 / span.max(1e-30)
-        });
-        let covers = (0..2).all(|k| self.window[k] <= seen[k] && self.window[k + 2] >= seen[k + 2]);
-        let whole = self.window == [0.0, 0.0, 1.0, 1.0];
+        let Grid { window: old, size } = self.grid;
+        let have = [0, 1].map(|k| size[k] as f64 / (old[k + 2] - old[k]).max(1e-30));
+        let covers = (0..2).all(|k| old[k] <= seen[k] && old[k + 2] >= seen[k + 2]);
+        let whole = old == [0.0, 0.0, 1.0, 1.0];
         let area = |w: &[f64; 4]| (w[2] - w[0]) * (w[3] - w[1]);
-        let roomy = !whole && area(&self.window) > 6.0 * area(&seen);
+        let roomy = !whole && area(&old) > 6.0 * area(&seen);
         // the cap may ask for less than the screen has
         let window = pad(seen);
         let size = texels(&window, dense, most_side);
         let want = [0, 1].map(|k| size[k] as f64 / (window[k + 2] - window[k]));
         let near = (0..2).all(|k| (0.8..1.6).contains(&(have[k] / want[k])));
-        if covers && near && !roomy && self.size[0] > 0 {
+        if covers && near && !roomy {
             return false;
         }
-        self.window = window;
-        self.size = size;
+        self.grid = Grid { window, size };
         let n = size[0] * size[1];
         self.re.clear();
         self.re.resize(n, 0.0);
@@ -142,48 +180,23 @@ impl Canvas {
         true
     }
 
-    /// Picture elements whose centres lie in `span`.
-    fn area(&self, span: [f64; 4]) -> Option<Area> {
-        let edge = |k: usize, x: f64| {
-            let w = self.window[k + 2] - self.window[k];
-            let at = (x - self.window[k]) / w * self.size[k] as f64 - 0.5;
-            (at.ceil().max(0.0) as usize).min(self.size[k])
-        };
-        let a = Area {
-            x: [edge(0, span[0]), edge(0, span[2])],
-            y: [edge(1, span[1]), edge(1, span[3])],
-        };
-        (!a.is_empty()).then_some(a)
-    }
-
-    /// Place of a picture element's centre inside `span`, 0…1; `shift` 0.5 is the centre.
-    fn inner(&self, k: usize, span: &[f64; 4], i: usize, shift: f64) -> f64 {
-        let w = self.window[k + 2] - self.window[k];
-        let x = self.window[k] + (i as f64 + shift) / self.size[k] as f64 * w;
-        (x - span[k]) / (span[k + 2] - span[k])
-    }
-
     fn touch(&mut self, a: Area) {
         self.dirty = Some(self.dirty.map_or(a, |d| d.join(a)));
     }
 
-    /// Evaluate a tile's polynomial at its picture elements; if `some`, only where `on(u, v)`.
-    pub fn tile(
-        &mut self,
-        span: [f64; 4],
-        v: &[C64; PP],
-        on: impl Fn(f64, f64) -> bool,
-        some: bool,
-    ) {
-        let Some(a) = self.area(span) else {
+    /// Evaluate a tile's polynomial at its picture elements; with `on`, only where that is true.
+    pub fn tile(&mut self, span: [f64; 4], v: &[C64; PP], on: Option<impl Fn(f64, f64) -> bool>) {
+        let g = self.grid;
+        let Some(a) = g.area(span) else {
             return;
         };
-        let w = a.x[1] - a.x[0];
+        let columns: Vec<f64> = (a.x[0]..a.x[1]).map(|x| g.inner(0, &span, x)).collect();
+        let w = columns.len();
         // across first, for the nine rows of points
         let mut re = vec![0.0f32; P * w];
         let mut im = vec![0.0f32; P * w];
-        for c in 0..w {
-            let b = basis(self.inner(0, &span, a.x[0] + c, 0.5));
+        for (c, u) in columns.iter().enumerate() {
+            let b = basis(*u);
             for r in 0..P {
                 let (mut x, mut y) = (0.0, 0.0);
                 for (b, v) in b.iter().zip(&v[r * P..]) {
@@ -194,25 +207,25 @@ impl Canvas {
                 im[r * w + c] = y;
             }
         }
-        let columns: Vec<f64> = (0..w)
-            .map(|c| self.inner(0, &span, a.x[0] + c, 0.5))
-            .collect();
         let mut line = vec![0.0f32; w];
         for y in a.y[0]..a.y[1] {
-            let t = self.inner(1, &span, y, 0.5);
+            let t = g.inner(1, &span, y);
             let b = basis(t);
-            let at = y * self.size[0] + a.x[0];
             for (from, to) in [(&re, &mut self.re), (&im, &mut self.im)] {
                 let r: [&[f32]; P] = std::array::from_fn(|k| &from[k * w..(k + 1) * w]);
-                let to = &mut to[at..at + w];
-                let out = if some { &mut line[..] } else { &mut *to };
+                let to = &mut to[g.row(a, y)];
+                let out = if on.is_some() {
+                    &mut line[..]
+                } else {
+                    &mut *to
+                };
                 for (x, t) in out.iter_mut().enumerate() {
                     // written out: one pass over the row
                     let low = b[0] * r[0][x] + b[1] * r[1][x] + b[2] * r[2][x] + b[3] * r[3][x];
                     let high = b[4] * r[4][x] + b[5] * r[5][x] + b[6] * r[6][x] + b[7] * r[7][x];
                     *t = low + high + b[8] * r[8][x];
                 }
-                if some {
+                if let Some(on) = &on {
                     for ((to, new), u) in to.iter_mut().zip(&line).zip(&columns) {
                         if on(*u, t) {
                             *to = *new;
@@ -226,23 +239,21 @@ impl Canvas {
 
     /// Put the carrier back: times e^(−jkr).
     pub fn modulate(&mut self, span: [f64; 4], patch: &Patch, c: &Carrier) {
-        let Some(a) = self.area(span) else {
+        let g = self.grid;
+        let Some(a) = g.area(span) else {
             return;
         };
-        let (win, size) = (self.window, self.size);
-        let at =
-            |k: usize, i: usize| win[k] + (i as f64 + 0.5) / size[k] as f64 * (win[k + 2] - win[k]);
-        let u = [at(0, a.x[0]), at(0, a.x[0] + 1)];
+        let u = [g.centre(0, a.x[0]), g.centre(0, a.x[0] + 1)];
         for y in a.y[0]..a.y[1] {
             // in wavelengths: r² = c0 + c1·n + c2·n² along the row
-            let v = at(1, y);
+            let v = g.centre(1, y);
             let p = patch.at(u[0], v);
             let q = patch.at(u[1], v);
             let d: [f64; 3] = std::array::from_fn(|k| (p[k] - c.centre[k]) * c.turns);
             let e: [f64; 3] = std::array::from_fn(|k| (q[k] - p[k]) * c.turns);
             let dot = |a: &[f64; 3], b: &[f64; 3]| (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) as f32;
             let (c0, c1, c2) = (dot(&d, &d), 2.0 * dot(&d, &e), dot(&e, &e));
-            let row = y * self.size[0] + a.x[0]..y * self.size[0] + a.x[1];
+            let row = g.row(a, y);
             let (re, im) = (&mut self.re[row.clone()], &mut self.im[row]);
             for (n, (x, y)) in re.iter_mut().zip(im).enumerate() {
                 let n = n as i32 as f32;
@@ -264,14 +275,14 @@ impl Canvas {
     }
 
     fn each(&mut self, span: [f64; 4], f: impl Fn(usize, usize) -> u8) {
-        let Some(a) = self.area(span) else {
+        let g = self.grid;
+        let Some(a) = g.area(span) else {
             return;
         };
-        self.mask.resize(self.size[0] * self.size[1], 255);
+        self.mask.resize(g.size[0] * g.size[1], 255);
         for y in a.y[0]..a.y[1] {
-            let row = &mut self.mask[y * self.size[0]..][a.x[0]..a.x[1]];
-            for (x, m) in row.iter_mut().enumerate() {
-                *m = f(a.x[0] + x, y);
+            for (x, m) in (a.x[0]..).zip(&mut self.mask[g.row(a, y)]) {
+                *m = f(x, y);
             }
         }
         self.touch(a);
@@ -279,31 +290,21 @@ impl Canvas {
 
     /// Hide what `inside(u, v)` says, its edge smoothed over one picture element.
     pub fn cut(&mut self, span: [f64; 4], inside: impl Fn(f64, f64) -> bool) {
-        let Some(a) = self.area(span) else {
+        let g = self.grid;
+        let Some(a) = g.area(span) else {
             return;
         };
-        let (win, size) = (self.window, self.size);
-        let at = |k: usize, x: f64| win[k] + x / size[k] as f64 * (win[k + 2] - win[k]);
-        let hit = |x: f64, y: f64| inside(at(0, x), at(1, y));
+        let hit = |x: f64, y: f64| inside(g.at(0, x), g.at(1, y));
         // corners first; only where they differ look closer
         let w = a.x[1] - a.x[0] + 1;
-        let row = |y: usize| -> Vec<bool> {
-            (0..w).map(|x| hit((a.x[0] + x) as f64, y as f64)).collect()
-        };
-        let mut rows = Vec::with_capacity(a.y[1] - a.y[0] + 1);
-        rows.extend((a.y[0]..=a.y[1]).map(row));
+        let corners: Vec<bool> = (a.y[0]..=a.y[1])
+            .flat_map(|y| (a.x[0]..=a.x[1]).map(move |x| (x, y)))
+            .map(|(x, y)| hit(x as f64, y as f64))
+            .collect();
         self.each(span, |x, y| {
-            let (c, r) = (x - a.x[0], y - a.y[0]);
-            let n = [
-                rows[r][c],
-                rows[r][c + 1],
-                rows[r + 1][c],
-                rows[r + 1][c + 1],
-            ]
-            .iter()
-            .filter(|h| **h)
-            .count();
-            match n {
+            let k = (y - a.y[0]) * w + x - a.x[0];
+            let around = [k, k + 1, k + w, k + w + 1];
+            match around.into_iter().filter(|k| corners[*k]).count() {
                 0 => 255,
                 4 => 0,
                 _ => {
@@ -325,29 +326,30 @@ impl Canvas {
             (k, ((x - t[k]) / (t[k + 1] - t[k])).clamp(0.0, 1.0))
         };
         let on = |a: usize, b: usize| (known >> (b * P + a) & 1) as f64;
-        let Some(a) = self.area(span) else {
+        let g = self.grid;
+        let Some(a) = g.area(span) else {
             return;
         };
         let across: Vec<_> = (a.x[0]..a.x[1])
-            .map(|x| cell(self.inner(0, &span, x, 0.5)))
+            .map(|x| cell(g.inner(0, &span, x)))
             .collect();
         let up: Vec<_> = (a.y[0]..a.y[1])
-            .map(|y| cell(self.inner(1, &span, y, 0.5)))
+            .map(|y| cell(g.inner(1, &span, y)))
             .collect();
         // one picture element wide, however far apart the points are
         let sharp = (0.125 * (a.x[1] - a.x[0]) as f64).max(1.0);
         self.each(span, |x, y| {
-            let ((i, f), (j, g)) = (across[x - a.x[0]], up[y - a.y[0]]);
-            let low = on(i, j) * (1.0 - f) + on(i + 1, j) * f;
-            let high = on(i, j + 1) * (1.0 - f) + on(i + 1, j + 1) * f;
-            let v = low * (1.0 - g) + high * g;
+            let ((i, s), (j, t)) = (across[x - a.x[0]], up[y - a.y[0]]);
+            let low = on(i, j) * (1.0 - s) + on(i + 1, j) * s;
+            let high = on(i, j + 1) * (1.0 - s) + on(i + 1, j + 1) * s;
+            let v = low * (1.0 - t) + high * t;
             (255.0 * ((v - 0.5) * sharp + 0.5).clamp(0.0, 1.0)) as u8
         });
     }
 
     /// Colour what has changed and hand it to the graphics card.
     pub fn paint(&mut self, ctx: &egui::Context, name: &str, tone: &Tone) {
-        let [w, h] = self.size;
+        let [w, h] = self.grid.size;
         if w * h == 0 {
             return;
         }
@@ -356,7 +358,7 @@ impl Canvas {
             x: [0, w],
             y: [0, h],
         };
-        let fits = self.texture.as_ref().is_some_and(|t| t.size() == self.size);
+        let fits = self.texture.as_ref().is_some_and(|t| t.size() == [w, h]);
         let same = self.painted == Some(stamp) && fits;
         let area = match self.dirty {
             None if same => return,
@@ -389,7 +391,7 @@ impl Canvas {
         out.pixels.clear();
         out.pixels.reserve(w * h);
         let rows = (a.y[0]..a.y[1]).map(|y| {
-            let r = y * self.size[0] + a.x[0]..y * self.size[0] + a.x[1];
+            let r = self.grid.row(a, y);
             (&self.re[r.clone()], &self.im[r])
         });
         match *tone {
@@ -400,13 +402,6 @@ impl Canvas {
                 let (c, s, mid) = ((c * k) as f32, (s * k) as f32, half as f32 + 0.5);
                 for (re, im) in rows {
                     pick(lut, re, im, |x, y| mid + x * c - y * s, &mut out.pixels);
-                }
-            }
-            Tone::Size { lut, top } => {
-                let k = ((lut.len().max(1) - 1) as f64 / top.max(1e-300)) as f32;
-                for (re, im) in rows {
-                    let size = |x: f32, y: f32| 0.5 + k * (x * x + y * y).sqrt();
-                    pick(lut, re, im, size, &mut out.pixels);
                 }
             }
             Tone::Level { lut, top, range } => {
@@ -421,9 +416,8 @@ impl Canvas {
             }
         }
         if !self.mask.is_empty() {
-            for (y, row) in out.pixels.chunks_exact_mut(w).enumerate() {
-                let m = &self.mask[(a.y[0] + y) * self.size[0] + a.x[0]..][..w];
-                for (c, m) in row.iter_mut().zip(m) {
+            for (y, row) in (a.y[0]..).zip(out.pixels.chunks_exact_mut(w)) {
+                for (c, m) in row.iter_mut().zip(&self.mask[self.grid.row(a, y)]) {
                     if *m == 0 {
                         *c = Color32::TRANSPARENT;
                     } else if *m < 255 {
@@ -442,7 +436,7 @@ impl Canvas {
 
     /// The covered piece of `part`: its place in the rectangle and in the texture.
     pub fn part(&self, part: [f64; 4]) -> Option<([f64; 4], Rect)> {
-        let w = &self.window;
+        let w = &self.grid.window;
         let r = [
             w[0].max(part[0]),
             w[1].max(part[1]),
@@ -467,13 +461,13 @@ impl Canvas {
     }
 
     pub fn place(&self, u: f32, v: f32) -> [f32; 2] {
-        let w = self.window.map(|x| x as f32);
+        let w = self.grid.window.map(|x| x as f32);
         let part = |x: f32, k: usize| (x - w[k]) / (w[k + 2] - w[k]).max(1e-20);
         [part(u, 0), part(v, 1)]
     }
 
     pub fn size(&self) -> [usize; 2] {
-        self.size
+        self.grid.size
     }
 }
 

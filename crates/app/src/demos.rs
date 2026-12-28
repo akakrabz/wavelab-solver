@@ -1,31 +1,34 @@
-//! Demos: ready scenes with a few words on what to see and what to try.
+//! Demos: ready scenes with a few words on what to see, why it is so, and what to try.
 //!
 //! Each is a file demos/TAB/NAME.txt with a picture docs/img/demos/TAB-NAME.png; `build.rs` puts both into the program.
+//! What the lessons of [`crate::lessons`] need too is here: files, names, windows, and the lines over a tab.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
 use egui::text::LayoutJob;
 use egui::{
-    pos2, vec2, Align, ColorImage, CornerRadius, Key, Rect, RichText, ScrollArea, Sense, Stroke,
-    TextStyle, TextureHandle, TextureOptions, Ui, WidgetInfo,
+    pos2, vec2, Align, ColorImage, CornerRadius, Id, Rect, RichText, ScrollArea, Sense, Stroke,
+    TextStyle, TextureHandle, TextureOptions, Ui, Vec2, WidgetInfo,
 };
 
 use crate::app::Wish;
 use crate::commands::TABLE;
 
 /// One file, as `build.rs` found it.
-struct File {
-    folder: &'static str,
-    name: &'static str,
-    text: &'static str,
-    picture: Option<&'static [u8]>,
+#[derive(Clone)]
+pub struct File {
+    pub folder: &'static str,
+    pub name: &'static str,
+    pub text: &'static str,
+    pub picture: Option<&'static [u8]>,
 }
 
 include!(concat!(env!("OUT_DIR"), "/demos.rs"));
 
 /// Folders in demos/ and the tabs they belong to, in the app's order.
-const FOLDERS: [(&str, &str); 7] = [
+pub const FOLDERS: [(&str, &str); 7] = [
     ("smith", "smith"),
     ("waves", "media"),
     ("line", "line"),
@@ -44,8 +47,10 @@ pub struct Demo {
     /// Place of its tab in the app.
     pub tab: usize,
     pub title: &'static str,
-    /// What is on the screen, and why.
+    /// What is on the screen.
     pub see: &'static str,
+    /// The physics behind it.
+    pub why: &'static str,
     /// What to change, and what happens then.
     pub change: &'static str,
     /// Its commands, header included.
@@ -57,7 +62,7 @@ pub struct Demo {
 /// The demos that can be read, by tab and name, and what is wrong with the others.
 static ALL: LazyLock<(Vec<Demo>, Vec<String>)> = LazyLock::new(|| {
     let (mut good, mut bad) = (Vec::new(), Vec::new());
-    for file in FILES {
+    for file in files("DEMOS", FILES).iter() {
         match parse(file) {
             Ok(demo) => good.push(demo),
             Err(e) => bad.push(e),
@@ -84,29 +89,69 @@ pub fn words() -> Vec<String> {
     words.map(str::to_owned).collect()
 }
 
+/// The files in the program.
+///
+/// A debug build takes those of the folder that the variable `name` gives, so that who writes them needs no compiler.
+pub fn files(name: &str, built_in: &'static [File]) -> Cow<'static, [File]> {
+    #[cfg(debug_assertions)]
+    if let Some(folder) = std::env::var_os(name) {
+        return Cow::Owned(read_files(folder.as_ref()));
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = name;
+    Cow::Borrowed(built_in)
+}
+
+#[cfg(debug_assertions)]
+fn read_files(root: &std::path::Path) -> Vec<File> {
+    let inside = |folder: &std::path::Path| {
+        let all = std::fs::read_dir(folder).into_iter().flatten().flatten();
+        all.map(|e| e.path()).collect::<Vec<_>>()
+    };
+    let word = |s: Option<&std::ffi::OsStr>| -> &'static str {
+        s.unwrap_or_default().to_string_lossy().into_owned().leak()
+    };
+    let texts = inside(root).into_iter().flat_map(|folder| inside(&folder));
+    let texts = texts.filter(|f| f.extension().is_some_and(|e| e == "txt"));
+    let file = |f: std::path::PathBuf| File {
+        folder: word(f.parent().and_then(|p| p.file_name())),
+        name: word(f.file_stem()),
+        text: std::fs::read_to_string(&f).unwrap_or_default().leak(),
+        picture: None,
+    };
+    texts.map(file).collect()
+}
+
+/// The rest of line `number`, which has to begin with `start`. `place`: the file's name for a complaint.
+pub fn header<'a>(
+    place: &str,
+    text: &'a str,
+    number: usize,
+    start: &str,
+) -> Result<&'a str, String> {
+    let line = text.lines().nth(number - 1).unwrap_or("");
+    let rest = line.strip_prefix(start).map(str::trim);
+    rest.filter(|r| !r.is_empty()).ok_or_else(|| {
+        format!("{place}, line {number}: it must be `{start}` and a text; got `{line}`")
+    })
+}
+
 fn parse(file: &File) -> Result<Demo, String> {
     let File { folder, name, .. } = file;
+    let place = format!("demos/{folder}/{name}.txt");
     let tab = FOLDERS.iter().position(|(f, _)| f == folder);
     let tab = tab.ok_or_else(|| {
         let names = FOLDERS.map(|f| f.0).join(", ");
-        format!("demos/{folder}/{name}.txt: there is no tab {folder}. Folders: {names}")
+        format!("{place}: there is no tab {folder}. Folders: {names}")
     })?;
-    let mut lines = file.text.lines();
-    let mut header = |number: usize, start: &str| {
-        let line = lines.next().unwrap_or("");
-        let rest = line.strip_prefix(start).map(str::trim);
-        rest.filter(|r| !r.is_empty()).ok_or_else(|| {
-            format!(
-                "demos/{folder}/{name}.txt, line {number}: it must be `{start}` and a text; got `{line}`"
-            )
-        })
-    };
+    let line = |number, start| header(&place, file.text, number, start);
     Ok(Demo {
         name: file.name,
         tab,
-        title: header(1, "# ")?,
-        see: header(2, "# See: ")?,
-        change: header(3, "# Try: ")?,
+        title: line(1, "# ")?,
+        see: line(2, "# See: ")?,
+        why: line(3, "# Why: ")?,
+        change: line(4, "# Try: ")?,
         text: file.text,
         picture: file.picture,
     })
@@ -120,38 +165,51 @@ pub fn folder(word: &str) -> Option<usize> {
 
 /// The demo with this name, the start of one, or a part of its title.
 pub fn find(word: &str) -> Result<usize, String> {
-    find_in(all(), word)
+    let key = |d: &Demo| Key {
+        // `smith/stub` and `smith-stub`, as files and pictures are called
+        exact: ["/", "-"].map(|sign| format!("{}{sign}{}", FOLDERS[d.tab].0, d.name)),
+        name: d.name.to_owned(),
+        title: d.title,
+    };
+    find_in("demo", &all().iter().map(key).collect::<Vec<_>>(), word)
 }
 
-fn find_in(demos: &[Demo], word: &str) -> Result<usize, String> {
+/// What a demo or a lesson is found by.
+pub struct Key {
+    /// Other names for it.
+    pub exact: [String; 2],
+    pub name: String,
+    pub title: &'static str,
+}
+
+/// The place of the one that `word` means. `what`: the command that lists them.
+pub fn find_in(what: &str, all: &[Key], word: &str) -> Result<usize, String> {
     let word = word.trim().to_lowercase();
-    // `smith/stub` and `smith-stub`, as files and pictures are called
-    let long = |d: &Demo, sign: &str| format!("{}{sign}{}", FOLDERS[d.tab].0, d.name) == word;
-    let exact = |d: &Demo| d.name == word || long(d, "/") || long(d, "-");
-    if let Some(i) = demos.iter().position(exact) {
+    let exact = |k: &Key| k.name == word || k.exact.contains(&word);
+    if let Some(i) = all.iter().position(exact) {
         return Ok(i);
     }
-    let hits = |fits: &dyn Fn(&Demo) -> bool| -> Vec<usize> {
-        (0..demos.len()).filter(|i| fits(&demos[*i])).collect()
+    let hits = |fits: &dyn Fn(&Key) -> bool| -> Vec<usize> {
+        (0..all.len()).filter(|i| fits(&all[*i])).collect()
     };
-    let mut found = hits(&|d| d.name.starts_with(&word));
+    let mut found = hits(&|k| k.name.starts_with(&word));
     if found.is_empty() {
-        found = hits(&|d| d.name.contains(&word) || d.title.to_lowercase().contains(&word));
+        found = hits(&|k| k.name.contains(&word) || k.title.to_lowercase().contains(&word));
     }
     match found.as_slice() {
         _ if word.is_empty() => {}
         [one] => return Ok(*one),
         [] => {}
         some => {
-            let names: Vec<_> = some.iter().take(6).map(|i| demos[*i].name).collect();
+            let names: Vec<_> = some.iter().take(6).map(|i| all[*i].name.as_str()).collect();
             let more = if some.len() > names.len() { " …" } else { "" };
             return Err(format!(
-                "Several demos fit `{word}`: {}{more}",
+                "Several {what}s fit `{word}`: {}{more}",
                 names.join(", ")
             ));
         }
     }
-    Err(format!("There is no demo `{word}`. `demo` lists them."))
+    Err(format!("There is no {what} `{word}`. `{what}` lists them."))
 }
 
 /// All of them, or those of one tab. `titles`: of the tabs, `now`: on show.
@@ -217,25 +275,23 @@ impl Shelf {
         self.now
     }
 
+    /// The demo on show, for the console.
+    pub fn words(&self) -> Option<String> {
+        let demo = &all()[self.now?];
+        let texts = texts(demo).map(|(head, text)| format!("\n  {head}  {text}"));
+        Some(format!("{}{}", demo.title, texts.concat()))
+    }
+
     /// The window. `titles`: of the tabs.
-    pub fn window(&mut self, ui: &Ui, id: egui::Id, titles: &[&str], wishes: &mut Vec<Wish>) {
+    pub fn window(&mut self, ui: &Ui, id: Id, titles: &[&str], wishes: &mut Vec<Wish>) {
         if !self.open {
             self.asked = 0;
             self.pictures.clear();
             return;
         }
-        let room = ui.max_rect().size();
-        let size = vec2(room.x.min(900.0) - 60.0, room.y.min(760.0) - 90.0);
-        let mut open = true;
-        egui::Window::new("Demos")
-            .id(id)
-            .open(&mut open)
-            .default_pos(ui.max_rect().left_top() + vec2(20.0, 40.0))
-            .default_size(size)
-            .min_size([260.0, 220.0])
-            .collapsible(false)
-            .show(ui.ctx(), |ui| self.grid(ui, titles, wishes));
-        self.open = open;
+        self.open = window(ui, "Demos", id, vec2(840.0, 670.0), |ui| {
+            self.grid(ui, titles, wishes);
+        });
     }
 
     fn grid(&mut self, ui: &mut Ui, titles: &[&str], wishes: &mut Vec<Wish>) {
@@ -258,7 +314,10 @@ impl Shelf {
                 ui.ctx().request_repaint();
             }
             // the first one, as the grid shows them
-            if line.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !word.is_empty() {
+            if line.lost_focus()
+                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                && !word.is_empty()
+            {
                 chosen = found.first().copied();
             }
             if !word.is_empty() {
@@ -361,8 +420,10 @@ impl Shelf {
         ui.painter()
             .rect_stroke(frame, round, edge, egui::StrokeKind::Inside);
         let card = card.on_hover_ui(|ui| {
-            ui.set_max_width(380.0);
-            words_of(ui, demo, None);
+            ui.set_max_width(460.0);
+            for (head, text) in texts(demo) {
+                paragraph(ui, head, text, None);
+            }
         });
         card.clicked()
     }
@@ -377,44 +438,102 @@ impl Shelf {
     }
 
     /// The words of the demo on show, over the tab that is `open`.
-    pub fn pane(&mut self, ui: &mut Ui, open: usize, wishes: &mut Vec<Wish>) {
+    pub fn pane(&mut self, ui: &mut Ui, open: &str, wishes: &mut Vec<Wish>) {
         let Some(i) = self.now.filter(|_| !self.hidden) else {
             return;
         };
         let demo = &all()[i];
-        // at the top, so that Next stays under the mouse however long the texts are
-        egui::Panel::top("demo pane").show(ui, |ui| {
-            ui.add_space(2.0);
+        let mut run = Vec::new();
+        pane(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                let mut button = |ui: &mut Ui, text: &str, tip: &str, line: &str| {
-                    if ui.button(text).on_hover_text(tip).clicked() {
-                        wishes.push(Wish::Line(line.to_owned()));
-                    }
-                };
-                button(ui, "Back", "The demo before this one", "demo back");
-                button(ui, "Next", "The demo after this one", "demo next");
+                button(ui, wishes, "Back", "The demo before this one", "demo back");
+                button(ui, wishes, "Next", "The demo after this one", "demo next");
                 ui.strong(demo.title);
                 ui.weak(format!("{} of {}", i + 1, all().len()));
                 if ui.button("All demos").clicked() {
                     self.open = true;
                 }
                 let tip = "Bring back what was open before the demos";
-                button(ui, "End demos", tip, "demo end");
+                button(ui, wishes, "End demos", tip, "demo end");
                 let tip = "Close these lines; the demo stays";
                 if ui.button("Hide").on_hover_text(tip).clicked() {
                     self.hidden = true;
                 }
             });
-            let mut run = Vec::new();
-            words_of(ui, demo, Some(&mut run));
-            // short names mean the open tab
-            if !run.is_empty() && open != demo.tab {
-                wishes.push(Wish::Line(format!("tab {}", FOLDERS[demo.tab].1)));
-            }
-            wishes.append(&mut run);
-            ui.add_space(2.0);
+            scrolled(ui, ("demo", i), |ui| columns(ui, demo, &mut run));
         });
+        go_first(FOLDERS[demo.tab].1, open, &run, wishes);
+        wishes.append(&mut run);
     }
+}
+
+/// A window over the app that is as large as fits; false once it is closed.
+pub fn window(ui: &Ui, name: &str, id: Id, size: Vec2, add: impl FnOnce(&mut Ui)) -> bool {
+    let room = ui.max_rect().size() - vec2(60.0, 90.0);
+    let mut open = true;
+    egui::Window::new(name)
+        .id(id)
+        .open(&mut open)
+        .default_pos(ui.max_rect().left_top() + vec2(20.0, 40.0))
+        .default_size(size.min(room))
+        .min_size([260.0, 220.0])
+        .collapsible(false)
+        .show(ui.ctx(), add);
+    open
+}
+
+/// The lines over the tab, at the top, so that Next stays under the mouse however long the texts are.
+pub fn pane(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> Rect {
+    let pane = egui::Panel::top("scene pane").show(ui, |ui| {
+        ui.add_space(2.0);
+        add(ui);
+        ui.add_space(2.0);
+    });
+    pane.response.rect
+}
+
+/// Texts of the pane. They scroll if it would take more than a quarter of the window.
+///
+/// `id`: other texts begin at their first line again.
+pub fn scrolled(ui: &mut Ui, id: impl egui::AsIdSalt, texts: impl FnOnce(&mut Ui)) {
+    let rows = 2.0 * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y);
+    let most = 0.25 * ui.ctx().content_rect().height() - rows;
+    ScrollArea::vertical()
+        .id_salt(id)
+        .max_height(most)
+        .auto_shrink([false, true])
+        .show(ui, texts);
+}
+
+/// A button that runs a line in the console.
+pub fn button(ui: &mut Ui, wishes: &mut Vec<Wish>, text: &str, tip: &str, line: &str) {
+    if ui.button(text).on_hover_text(tip).clicked() {
+        wishes.push(Wish::Line(line.to_owned()));
+    }
+}
+
+/// Short names of settings mean the open tab: go to `tab` before the lines of `run`, unless it is `open`.
+pub fn go_first(tab: &str, open: &str, run: &[Wish], wishes: &mut Vec<Wish>) {
+    if !run.is_empty() && open != tab {
+        wishes.push(Wish::Line(format!("tab {tab}")));
+    }
+}
+
+/// What to see, why, and what to try, side by side.
+fn columns(ui: &mut Ui, demo: &Demo, run: &mut Vec<Wish>) {
+    let room = ui.available_width() - 10.0;
+    let gap = ui.spacing().item_spacing.x;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 18.0;
+        // as their usual lengths are
+        for ((head, text), share) in texts(demo).into_iter().zip([0.30, 0.46, 0.24]) {
+            ui.vertical(|ui| {
+                ui.set_width(((room - 36.0) * share).min(READ));
+                ui.spacing_mut().item_spacing.x = gap;
+                paragraph(ui, head, text, Some(&mut *run));
+            });
+        }
+    });
 }
 
 /// The title in two lines at most.
@@ -427,49 +546,56 @@ fn heading(ui: &Ui, demo: &Demo, width: f32, center: bool) -> Arc<egui::Galley> 
     ui.fonts_mut(|f| f.layout_job(job))
 }
 
-/// What to see and what to try; `run` takes the commands in them that are clicked.
-fn words_of(ui: &mut Ui, demo: &Demo, mut run: Option<&mut Vec<Wish>>) {
-    for (head, text) in [("See", demo.see), ("Try", demo.change)] {
-        ui.horizontal_wrapped(|ui| {
+fn texts(demo: &Demo) -> [(&'static str, &'static str); 3] {
+    [("See", demo.see), ("Why", demo.why), ("Try", demo.change)]
+}
+
+/// Width of a text that is read with ease, about 110 letters.
+pub const READ: f32 = 680.0;
+
+/// A text after a word that says what it is about; `run` takes the commands in it that are clicked.
+pub fn paragraph(ui: &mut Ui, head: &str, text: &str, mut run: Option<&mut Vec<Wish>>) {
+    ui.horizontal_wrapped(|ui| {
+        if !head.is_empty() {
             ui.strong(head);
-            ui.spacing_mut().item_spacing.x = 0.0;
-            for (code, part) in parts(text) {
-                let command = code && command(part);
-                match run.as_deref_mut().filter(|_| command) {
-                    Some(run) => {
-                        let link = ui.link(RichText::new(part).monospace());
-                        if link.on_hover_text("Click to run this command").clicked() {
-                            run.push(Wish::Line(part.to_owned()));
-                        }
-                    }
-                    None if code => {
-                        ui.monospace(part);
-                    }
-                    None => {
-                        ui.label(part);
+        }
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for (code, part) in parts(text) {
+            let command = code && command(part);
+            match run.as_deref_mut().filter(|_| command) {
+                Some(run) => {
+                    let link = ui.link(RichText::new(part).monospace());
+                    if link.on_hover_text("Click to run this command").clicked() {
+                        run.push(Wish::Line(part.to_owned()));
                     }
                 }
+                None if code => {
+                    ui.monospace(part);
+                }
+                None => {
+                    ui.label(part);
+                }
             }
-        });
-    }
+        }
+    });
 }
 
 /// The pieces of a text, and whether they stood between backticks.
-fn parts(text: &str) -> impl Iterator<Item = (bool, &str)> {
+pub fn parts(text: &str) -> impl Iterator<Item = (bool, &str)> {
     let pieces = text.split('`').enumerate();
     let pieces = pieces.map(|(i, part)| (i % 2 == 1, part));
     pieces.filter(|(_, part)| !part.is_empty())
 }
 
 /// Is this a line for the console?
-fn command(text: &str) -> bool {
+pub fn command(text: &str) -> bool {
     let words = console::words::split(text).unwrap_or_default();
     words.first().is_some_and(|w| TABLE.find(w).is_ok())
 }
 
 /// Every word that is searched for is somewhere in the demo's texts.
 fn fits(demo: &Demo, tab: &str, search: &str) -> bool {
-    let text = [demo.name, demo.title, demo.see, demo.change, tab].join(" ");
+    let text = [demo.name, demo.title, demo.see, demo.why, demo.change, tab].join(" ");
     let text = text.to_lowercase();
     search.split_whitespace().all(|word| text.contains(word))
 }
@@ -492,14 +618,15 @@ pub mod tests {
     use super::*;
     use crate::app::WavelabApp;
 
-    /// These need a file of the user's, or have no place in a demo.
-    const APART: [&str; 20] = [
+    /// These need a file of the user's, or have no place in a demo or a lesson.
+    pub const APART: [&str; 21] = [
         "load",
         "save",
         "restore",
         "sessions",
         "picture",
         "demo",
+        "lesson",
         "import",
         "export",
         "benchmark",
@@ -525,6 +652,19 @@ pub mod tests {
         }
     }
 
+    /// Is it a comment, or a command that needs nothing of the user's?
+    pub fn sound(line: &str) -> Result<(), String> {
+        let words = console::words::split(line).unwrap_or_default();
+        let Some(word) = words.first() else {
+            return Ok(());
+        };
+        let name = TABLE.find(word)?.name;
+        match APART.contains(&name) {
+            true => Err(format!("there is no `{name}` in a demo or a lesson")),
+            false => Ok(()),
+        }
+    }
+
     #[test]
     fn folders_are_the_tabs() {
         let names: Vec<_> = WavelabApp::blank()
@@ -537,11 +677,11 @@ pub mod tests {
 
     #[test]
     fn a_broken_file_says_where() {
-        let good = "# A title\n# See: this\n# Try: that\nnew\n";
+        let good = "# A title\n# See: this\n# Why: so\n# Try: that\nnew\n";
         let demo = parse(&file("waves", "a", good)).unwrap();
         assert_eq!(
-            (demo.tab, demo.title, demo.see, demo.change),
-            (1, "A title", "this", "that")
+            (demo.tab, demo.title, demo.see, demo.why, demo.change),
+            (1, "A title", "this", "so", "that")
         );
         for (folder, text, want) in [
             ("wave", good, "demos/wave/a.txt: there is no tab wave"),
@@ -553,10 +693,15 @@ pub mod tests {
             ),
             (
                 "line",
-                "# A\n# See: x\n# Try:\n",
-                "line 3: it must be `# Try: `",
+                "# A\n# See: x\n# Try: y\n",
+                "line 3: it must be `# Why: ` and a text; got `# Try: y`",
             ),
-            ("line", "# A\n# See:   \n# Try: x\n", "line 2"),
+            (
+                "line",
+                "# A\n# See: x\n# Why: y\n# Try:\n",
+                "line 4: it must be `# Try: `",
+            ),
+            ("line", "# A\n# See:   \n# Why: y\n# Try: x\n", "line 2"),
         ] {
             let said = parse(&file(folder, "a", text)).unwrap_err();
             assert!(said.contains(want), "{said}");
@@ -584,20 +729,21 @@ pub mod tests {
             if d.title.split_whitespace().count() > 7 {
                 wrong.push(format!("{here}: the title has more than 7 words"));
             }
-            for text in [d.see, d.change] {
+            let words = d.why.split_whitespace().count();
+            if !(40..=110).contains(&words) {
+                wrong.push(format!("{here}: Why has {words} words, not 40 to 110"));
+            }
+            for text in [d.see, d.why, d.change] {
                 if text.matches('`').count() % 2 == 1 {
                     wrong.push(format!("{here}: a backtick is left over in: {text}"));
                 }
             }
+            let others = tried(d).into_iter().filter_map(|l| l.strip_prefix("demo "));
+            let missing = others.filter_map(|name| find(name).err());
+            wrong.extend(missing.map(|e| format!("{here}: {e}")));
             for (i, line) in d.text.lines().enumerate() {
-                let words = console::words::split(line).unwrap_or_default();
-                let Some(word) = words.first() else { continue };
-                match TABLE.find(word) {
-                    Err(e) => wrong.push(format!("{here}, line {}: {e}", i + 1)),
-                    Ok(c) if APART.contains(&c.name) => {
-                        wrong.push(format!("{here}, line {}: no `{}` in a demo", i + 1, c.name));
-                    }
-                    Ok(_) => {}
+                if let Err(e) = sound(line) {
+                    wrong.push(format!("{here}, line {}: {e}", i + 1));
                 }
             }
             if let Some(picture) = d.picture {
@@ -614,20 +760,17 @@ pub mod tests {
 
     #[test]
     fn names_and_titles_are_found() {
-        let demo = |tab, name, title| Demo {
-            name,
-            tab,
+        let key = |folder: &str, name: &str, title| Key {
+            exact: ["/", "-"].map(|sign| format!("{folder}{sign}{name}")),
+            name: name.to_owned(),
             title,
-            see: "",
-            change: "",
-            text: "",
-            picture: None,
         };
         let demos = [
-            demo(0, "stub", "One stub"),
-            demo(0, "stub-double", "The blind spot"),
-            demo(2, "ringing", "Why an edge rings"),
+            key("smith", "stub", "One stub"),
+            key("smith", "stub-double", "The blind spot"),
+            key("line", "ringing", "Why an edge rings"),
         ];
+        let find = |word| find_in("demo", &demos, word);
         for (word, want) in [
             ("stub", 0),
             ("STUB-D", 1),
@@ -637,15 +780,15 @@ pub mod tests {
             ("edge rings", 2),
             ("r", 2),
         ] {
-            assert_eq!(find_in(&demos, word), Ok(want), "{word}");
+            assert_eq!(find(word), Ok(want), "{word}");
         }
-        let many = find_in(&demos, "st").unwrap_err();
+        let many = find("st").unwrap_err();
         assert!(many.contains("stub, stub-double"), "{many}");
         for word in ["", "zebra", "line/stub"] {
-            assert!(find_in(&demos, word).unwrap_err().contains("no demo"));
+            assert!(find(word).unwrap_err().contains("no demo"));
         }
         assert_eq!((folder("Waves"), folder("media")), (Some(1), Some(1)));
-        assert!(find_in(&[], "a").is_err());
+        assert!(find_in("demo", &[], "a").is_err());
     }
 
     #[test]
@@ -664,7 +807,9 @@ pub mod tests {
 
     /// The commands between backticks in a demo's texts.
     pub fn tried(demo: &Demo) -> Vec<&'static str> {
-        let all = [demo.see, demo.change].into_iter().flat_map(parts);
+        let all = [demo.see, demo.why, demo.change]
+            .into_iter()
+            .flat_map(parts);
         all.filter(|(code, part)| *code && command(part))
             .map(|p| p.1)
             .collect()

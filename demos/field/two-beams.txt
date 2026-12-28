@@ -1,6 +1,7 @@
 # One phase step, two beams
-# See: four dipoles λ apart, each the negative of its neighbour. Going 30° left or right makes the path λ/2 longer per step, so both sides are in step: two equal beams, and straight ahead a null.
-# Try: `set field.spacing_wl 0.5`: with λ/2 between them the beams move to the ends of the row.
+# See: Four dipoles λ apart, each with the opposite sign of its neighbour. The wall in front of the row has two bright bands, 30° to the left and right of the middle, and is dark in the middle.
+# Why: Neighbours are in step in the directions where the path of one is longer by λ/2, as that makes up for the opposite sign: d · sin φ = λ/2, with φ the angle from straight ahead. With d = λ this holds at φ = 30° on both sides, so there are two equal beams. Straight ahead all paths are equal and the four waves cancel in pairs. A second full beam is called a grating lobe. A distance below λ/2 avoids it for every phase step.
+# Try: `set field.spacing_wl 0.5`: with λ/2 between the dipoles the two beams move to the ends of the row.
 new
 theme dark
 tab field

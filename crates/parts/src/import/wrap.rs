@@ -1,9 +1,9 @@
 //! A closed surface round any heap of triangles.
 //!
 //! 1. The distance to the triangles is found on a grid.
-//! 2. Air is everything a ball of radius `gap / 2` can reach from outside. Each free grid point
+//! 2. Air is everything a ball of radius `GAP / 2` can reach from outside. Each free grid point
 //!    carries a free ball as large as its distance; what none of them covers is solid. So gaps
-//!    narrower than `gap` close, and the sense of the triangles does not matter.
+//!    narrower than `GAP` close, and the sense of the triangles does not matter.
 //! 3. Dual contouring draws the border: one corner per grid cell, placed where the planes that cut
 //!    the cell's edges meet, so edges stay sharp (Ju et al., "Dual contouring of Hermite data",
 //!    2002). Grid points are filled up first until no two solid ones touch by a corner only: then
@@ -13,36 +13,21 @@
 use super::remesh;
 use super::stl::Triangle;
 use crate::{add, cross, dot, norm, scale, sub, Mesh, V3};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-/// Most grid points: 5 bytes each for the distances and 1 for the state.
+/// Gaps and holes narrower than this are closed, and separate pieces smaller than this across are
+/// left out; in edge lengths.
+pub const GAP: f64 = 0.75;
+/// Most grid points: 8 bytes each for the distances and 2 for the state.
 const MOST: f64 = 3e7;
+/// Most area of all triangles, in squares of the grid. Real models have a hundredth of that; more
+/// would take hours.
+const AREA: f64 = 3e8;
 
 const AIR: u8 = 0;
 const SOLID: u8 = 1;
 /// Solid only because a sheet without thickness passes near.
 const SHEET: u8 = 2;
-
-/// How to wrap.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Wrap {
-    /// Edges of the result, about, metres.
-    pub size: f64,
-    /// Gaps and holes narrower than this are closed.
-    pub gap: f64,
-    /// Separate pieces smaller than this across are left out.
-    pub crumbs: f64,
-}
-
-impl Wrap {
-    pub fn new(size: f64) -> Self {
-        Self {
-            size,
-            gap: 0.75 * size,
-            crumbs: 0.75 * size,
-        }
-    }
-}
 
 struct Grid {
     n: [usize; 3],
@@ -171,35 +156,26 @@ fn pieces(t: Triangle, long: f64, f: &mut impl FnMut(&Triangle)) {
     }
 }
 
-/// See [`super::wrap`].
-pub fn wrap(triangles: &[Triangle], how: &Wrap) -> Result<Mesh, String> {
-    let size = how.size;
-    if !(size.is_finite() && size > 0.0 && how.gap.is_finite() && how.gap > 0.0) {
-        return Err("the edge length and the gap must be above zero".into());
-    }
-    let sound = |t: &&Triangle| t.iter().flatten().all(|v| v.is_finite());
-    let all: Vec<Triangle> = triangles.iter().filter(sound).copied().collect();
-    let kept = without_crumbs(&all, how.crumbs);
+/// A closed surface with even triangles, edges about `size` metres long, round any triangles: they
+/// may be open, overlap or face any way.
+pub fn wrap(triangles: &[Triangle], size: f64) -> Result<Mesh, String> {
+    let gap = GAP * size;
+    let kept = without_crumbs(triangles, gap);
     if kept.is_empty() {
-        return Err(match all.len() {
+        return Err(match triangles.len() {
             0 => "there are no triangles to wrap".into(),
             _ => format!(
-                "every piece of the model is smaller than {:.2} mm: take a smaller edge length",
-                how.crumbs * 1e3
+                "every piece of the model is smaller than {:.2} mm. It is read as millimetres: save \
+                 it in millimetres if it is in metres or inches",
+                gap * 1e3
             ),
         });
     }
 
-    let mut h = (0.25 * size).min(how.gap / 3.0);
-    let (mut lo, mut hi) = (kept[0][0], kept[0][0]);
-    for p in kept.iter().flatten() {
-        for k in 0..3 {
-            lo[k] = lo[k].min(p[k]);
-            hi[k] = hi[k].max(p[k]);
-        }
-    }
+    let mut h = 0.25 * size;
+    let (lo, hi) = super::span(kept.iter().flatten());
     let count = |h: f64| -> f64 {
-        let margin = how.gap + 6.0 * h;
+        let margin = gap + 6.0 * h;
         (0..3).map(|k| (hi[k] - lo[k] + margin) / h + 2.0).product()
     };
     while count(h) > MOST {
@@ -207,13 +183,20 @@ pub fn wrap(triangles: &[Triangle], how: &Wrap) -> Result<Mesh, String> {
     }
     if h > 0.5 * size {
         return Err(format!(
-            "the model is {:.0} mm across, too large for edges of {:.2} mm: take {:.2} mm or more",
+            "the model is {:.0} mm across, too large for edges of {:.2} mm. It is read as \
+             millimetres: save it in millimetres, or only the piece near the microphones",
             norm(sub(hi, lo)) * 1e3,
-            size * 1e3,
-            2.0 * h * 1e3
+            size * 1e3
         ));
     }
-    let r = (0.5 * how.gap).max(1.5 * h);
+    let area: f64 = kept.iter().map(|t| 0.5 * norm(normal(t))).sum();
+    if area > AREA * h * h {
+        return Err(format!(
+            "its {} triangles cover each other too often: take a simpler model",
+            kept.len()
+        ));
+    }
+    let r = (0.5 * gap).max(1.5 * h);
     let margin = r + 3.0 * h;
     // off the round numbers, so that flat faces do not lie on grid points
     let low = [0.41, 0.37, 0.33];
@@ -244,66 +227,76 @@ struct Field {
     state: Vec<u8>,
 }
 
-impl Field {
-    fn new(g: &Grid, t: &[Triangle], r: f64) -> Self {
-        let h = g.h;
-        let reach = r + 2.0 * h;
-        let mut away = vec![f32::INFINITY; g.len()];
-        for tri in t {
-            pieces(*tri, 5.0 * h, &mut |p| {
-                let n = normal(p);
-                let long = norm(n);
-                let n = if long > 0.0 {
-                    scale(n, 1.0 / long)
-                } else {
-                    [0.0; 3]
-                };
-                let side = |k: usize, up: bool| {
-                    let v = p.map(|c| c[k]);
-                    let (a, b) = (
-                        v[0].min(v[1]).min(v[2]) - reach,
-                        v[0].max(v[1]).max(v[2]) + reach,
-                    );
-                    let q = ((if up { b } else { a }) - g.low[k]) / h;
-                    (q.max(0.0) as usize).min(g.n[k] - 1)
-                };
-                for z in side(2, false)..=side(2, true) {
-                    for y in side(1, false)..=side(1, true) {
-                        for x in side(0, false)..=side(0, true) {
-                            let i = [x, y, z];
-                            let q = g.point(i);
-                            let d = &mut away[g.id(i)];
-                            let best = f64::from(*d).min(reach);
-                            if dot(n, sub(q, p[0])).abs() < best {
-                                let v = norm(sub(q, nearest(p, q)));
-                                if v < best {
-                                    *d = v as f32;
-                                }
+/// Distance from each grid point to the triangles, up to `reach`, then infinite.
+fn distances(g: &Grid, t: &[Triangle], reach: f64) -> Vec<f32> {
+    let mut away = vec![f32::INFINITY; g.len()];
+    for tri in t {
+        pieces(*tri, 5.0 * g.h, &mut |p| {
+            let n = normal(p);
+            let long = norm(n);
+            let n = if long > 0.0 {
+                scale(n, 1.0 / long)
+            } else {
+                [0.0; 3]
+            };
+            let side = |k: usize, up: bool| {
+                let v = p.map(|c| c[k]);
+                let (a, b) = (
+                    v[0].min(v[1]).min(v[2]) - reach,
+                    v[0].max(v[1]).max(v[2]) + reach,
+                );
+                let q = ((if up { b } else { a }) - g.low[k]) / g.h;
+                (q.max(0.0) as usize).min(g.n[k] - 1)
+            };
+            for z in side(2, false)..=side(2, true) {
+                for y in side(1, false)..=side(1, true) {
+                    for x in side(0, false)..=side(0, true) {
+                        let i = [x, y, z];
+                        let q = g.point(i);
+                        let d = &mut away[g.id(i)];
+                        let best = f64::from(*d).min(reach);
+                        if dot(n, sub(q, p[0])).abs() < best {
+                            let v = norm(sub(q, nearest(p, q)));
+                            if v < best {
+                                *d = v as f32;
                             }
                         }
                     }
                 }
-            });
-        }
+            }
+        });
+    }
+    away
+}
 
-        // air: grid points with a free ball of radius r, joined to the outside
-        let free = r as f32;
-        let mut reached = vec![false; g.len()];
-        reached[0] = true;
-        let mut todo = vec![0];
-        while let Some(id) = todo.pop() {
-            let i = g.at(id);
-            for k in 0..3 {
-                let s = g.step(k);
-                let ways = [(i[k] > 0, id.wrapping_sub(s)), (i[k] + 1 < g.n[k], id + s)];
-                for (ok, j) in ways {
-                    if ok && !reached[j] && away[j] >= free {
-                        reached[j] = true;
-                        todo.push(j);
-                    }
+/// Grid points with a free ball of radius `r` round them, joined to the outside.
+fn outside(g: &Grid, away: &[f32], r: f32) -> Vec<bool> {
+    let mut reached = vec![false; g.len()];
+    reached[0] = true;
+    let mut todo = vec![0];
+    while let Some(id) = todo.pop() {
+        let i = g.at(id);
+        for k in 0..3 {
+            let s = g.step(k);
+            let ways = [(i[k] > 0, id.wrapping_sub(s)), (i[k] + 1 < g.n[k], id + s)];
+            for (ok, j) in ways {
+                if ok && !reached[j] && away[j] >= r {
+                    reached[j] = true;
+                    todo.push(j);
                 }
             }
         }
+    }
+    reached
+}
+
+impl Field {
+    fn new(g: &Grid, t: &[Triangle], r: f64) -> Self {
+        let h = g.h;
+        let reach = r + 2.0 * h;
+        let away = distances(g, t, reach);
+        let free = r as f32;
+        let reached = outside(g, &away, free);
 
         // balls as offsets on the grid
         let m = (reach / h).ceil() as i64;
@@ -368,17 +361,16 @@ impl Field {
         for &id in &new {
             self.state[id] = SHEET;
         }
-        let mut seen: HashMap<usize, ()> = HashMap::new();
+        let mut seen: HashSet<usize> = HashSet::new();
         for &id in &new {
-            if seen.contains_key(&id) {
+            if !seen.insert(id) {
                 continue;
             }
-            seen.insert(id, ());
             let mut heap = vec![id];
             let mut k = 0;
             while k < heap.len() {
                 for j in around(heap[k], 1) {
-                    if self.state[j] == SHEET && seen.insert(j, ()).is_none() {
+                    if self.state[j] == SHEET && seen.insert(j) {
                         heap.push(j);
                     }
                 }
@@ -477,7 +469,7 @@ impl Field {
             }
         }
         if cuts.is_empty() {
-            return Err("the model is too thin for this edge length: take a smaller one".into());
+            return Err("the model is too thin to have an inside: put a block in its place".into());
         }
         for tri in t {
             pieces(*tri, 40.0 * g.h, &mut |p| self.cross(g, p, &mut cuts));
@@ -625,13 +617,13 @@ impl Field {
             let b = f64::from(self.away[full]);
             let b = if c.hit { -b } else { b };
             if !c.hit {
-                c.normal = self.slope(g, &self.away, air);
+                c.normal = slope(g, &self.away, air);
             }
             ((a - near) / (a - b).max(1e-3 * g.h)).clamp(0.02, 0.98)
         } else if c.hit {
             return;
         } else {
-            c.normal = scale(self.slope(g, &self.deep, air), -1.0);
+            c.normal = scale(slope(g, &self.deep, air), -1.0);
             let (a, b) = (f64::from(-self.deep[air]), f64::from(self.deep[full]));
             (a.max(0.0) / (a.max(0.0) + b.max(0.0)).max(1e-3 * g.h)).clamp(0.02, 0.98)
         };
@@ -641,24 +633,24 @@ impl Field {
         }
         c.share = if air == id { from_air } else { 1.0 - from_air };
     }
+}
 
-    /// Unit slope of a field at a grid point.
-    fn slope(&self, g: &Grid, field: &[f32], id: usize) -> V3 {
-        let i = g.at(id);
-        let top = (3.0 * g.h) as f32;
-        let v = |j: usize| f64::from(field[j].clamp(-top, top));
-        let d = [0, 1, 2].map(|k| {
-            let s = g.step(k);
-            let up = if i[k] + 1 < g.n[k] { id + s } else { id };
-            let down = if i[k] > 0 { id - s } else { id };
-            v(up) - v(down)
-        });
-        let n = norm(d);
-        if n < 1e-3 * g.h {
-            [0.0; 3]
-        } else {
-            scale(d, 1.0 / n)
-        }
+/// Unit slope of a field at a grid point.
+fn slope(g: &Grid, field: &[f32], id: usize) -> V3 {
+    let i = g.at(id);
+    let top = (3.0 * g.h) as f32;
+    let v = |j: usize| f64::from(field[j].clamp(-top, top));
+    let d = [0, 1, 2].map(|k| {
+        let s = g.step(k);
+        let up = if i[k] + 1 < g.n[k] { id + s } else { id };
+        let down = if i[k] > 0 { id - s } else { id };
+        v(up) - v(down)
+    });
+    let n = norm(d);
+    if n < 1e-3 * g.h {
+        [0.0; 3]
+    } else {
+        scale(d, 1.0 / n)
     }
 }
 
@@ -937,39 +929,7 @@ mod tests {
         all.map(d).fold(0.0, f64::max)
     }
 
-    #[allow(dead_code)]
-    fn worst(m: &Mesh, below: f64) {
-        for t in 0..m.triangles.len() {
-            let c = m.corners(t);
-            let e = [0, 1, 2].map(|k| norm(sub(c[(k + 1) % 3], c[k])) / MM);
-            let a = 2.0 * m.area(t) / (MM * MM) / {
-                let mut e = e;
-                e.sort_by(f64::total_cmp);
-                e[1] * e[2]
-            };
-            if a.asin().to_degrees() < below {
-                println!(
-                    "  {:.1} deg edges {:.2?} at {:.2?}",
-                    a.asin().to_degrees(),
-                    e,
-                    c.map(|p| p.map(|v| v / MM))
-                );
-            }
-        }
-    }
-
-    fn report(name: &str, m: &Mesh, t: &[Triangle], volume: f64) {
-        let (worst, mean) = angles(m);
-        println!(
-            "{name}: {} triangles, volume {:+.2} %, longest {:.2} mm, off {:.3} mm, angles {worst:.0} / {mean:.0}",
-            m.triangles.len(),
-            100.0 * (m.volume() / volume - 1.0),
-            m.longest() / MM,
-            off(m, t) / MM
-        );
-    }
-
-    fn board() -> (Vec<Triangle>, f64) {
+    fn heap() -> (Vec<Triangle>, f64) {
         let mut t = block([0.0, 0.0, -0.8], [40.0, 30.0, 1.6]);
         // the can reaches into the board, as pins and bodies do in real files
         t.extend(can([4.0, 2.0, -0.4], 12.5, 10.4));
@@ -981,12 +941,16 @@ mod tests {
 
     #[test]
     fn a_heap_of_solids_becomes_one_surface() {
-        let (t, volume) = board();
-        let m = wrap(&t, &Wrap::new(1.5 * MM)).unwrap();
-        report("board", &m, &t, volume);
-        worst(&m, 20.0);
+        let (t, volume) = heap();
+        let m = wrap(&t, 1.5 * MM).unwrap();
         assert!((m.volume() / volume - 1.0).abs() < 0.01);
-        assert!(m.longest() < 1.35 * 1.5 * MM);
+        let ends = m
+            .triangles
+            .iter()
+            .flat_map(|t| [0, 1, 2].map(|k| [t[k], t[(k + 1) % 3]]));
+        let long = |e: [u32; 2]| norm(sub(m.nodes[e[0] as usize], m.nodes[e[1] as usize]));
+        let longest = ends.map(long).fold(0.0, f64::max);
+        assert!(longest < 1.35 * 1.5 * MM, "{longest}");
         let (worst, mean) = angles(&m);
         assert!(worst > 15.0 && mean > 42.0, "{worst} {mean}");
         assert!(off(&m, &t) < 0.25 * MM);
@@ -994,7 +958,7 @@ mod tests {
 
     #[test]
     fn holes_and_wrong_sides_do_not_matter() {
-        let (t, volume) = board();
+        let (t, volume) = heap();
         let mut bad = Vec::new();
         for (i, t) in t.iter().enumerate() {
             // every second one the wrong way round, all shrunk by 0.2 mm at their edges
@@ -1005,8 +969,7 @@ mod tests {
             });
             bad.push(if i % 2 == 0 { t } else { [t[0], t[2], t[1]] });
         }
-        let m = wrap(&bad, &Wrap::new(1.5 * MM)).unwrap();
-        report("holes", &m, &bad, volume);
+        let m = wrap(&bad, 1.5 * MM).unwrap();
         assert!((m.volume() / volume - 1.0).abs() < 0.03);
     }
 
@@ -1017,10 +980,9 @@ mod tests {
             [[0.0, 0.0, 0.0], [20.0, 15.0, 3.0], [0.0, 15.0, 0.0]],
         ];
         let t = t.map(|t| t.map(|p| p.map(|v: f64| v * MM)));
-        let m = wrap(&t, &Wrap::new(2.0 * MM)).unwrap();
+        let m = wrap(&t, 2.0 * MM).unwrap();
         let area = 15.0 * (400.0f64 + 9.0).sqrt() * MM * MM;
         let thick = m.volume() / area / MM;
-        println!("sheet {} triangles, {thick:.2} mm thick", m.triangles.len());
         assert!((0.2..0.9).contains(&thick), "{thick}");
     }
 
@@ -1044,7 +1006,7 @@ mod tests {
                     [0, 1, 2].map(|_| at.map(|v| (v + long * (next() - 0.5)) * MM))
                 })
                 .collect();
-            if let Ok(m) = wrap(&t, &Wrap::new(2.5 * MM)) {
+            if let Ok(m) = wrap(&t, 2.5 * MM) {
                 m.check().unwrap();
                 closed += 1;
             }
@@ -1054,12 +1016,13 @@ mod tests {
 
     #[test]
     fn nothing_and_nonsense_are_errors() {
-        let w = Wrap::new(MM);
-        assert!(wrap(&[], &w).is_err());
-        assert!(wrap(&[[[f64::NAN; 3]; 3]], &w).is_err());
-        assert!(wrap(&[[[0.0; 3]; 3]], &w).is_err());
+        assert!(wrap(&[], MM).is_err());
+        assert!(wrap(&[[[0.0; 3]; 3]], MM).is_err());
         let huge = block([0.0; 3], [1e6, 1e6, 1e6]);
-        assert!(wrap(&huge, &w).unwrap_err().contains("too large"));
-        assert!(wrap(&huge, &Wrap::new(0.0)).is_err());
+        assert!(wrap(&huge, MM).unwrap_err().contains("too large"));
+        // the same large face over and over would keep it busy for hours
+        let side = 80.0 * MM;
+        let pile = vec![[[0.0; 3], [side, 0.0, 0.0], [0.0, side, 0.0]]; 10_000];
+        assert!(wrap(&pile, MM).unwrap_err().contains("cover each other"));
     }
 }

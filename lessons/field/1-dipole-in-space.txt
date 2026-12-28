@@ -1,0 +1,77 @@
+# The field of a dipole in space
+# About: You can turn the view, choose what the coloured plane shows, and read from it where a dipole sends.
+new
+tab field
+set linked off
+set box_half_wl 4
+set slice.weak_fades off
+set slice.detail high
+
+## A dipole in a box
+# An upright half-wave dipole stands in the middle of a box that reaches 4 wavelengths to each side. The coloured plane is a slice through it. It shows Ez, the upright part of E, at this moment: orange points up, blue points down, black (white in the light theme) is zero.
+# The antenna is set at the top of the left panel, under Emitter. What is drawn is set further down, under Layers.
+# Point: Field slice
+
+## Your turn: look from above
+# Drag in the picture to turn it, drag with the right button to move it, scroll to zoom. A double-click brings the first view back.
+# The buttons Front, Top, Side and Iso go to fixed views. They are under Camera; scroll down in the left panel to get there. Look at the box from the top.
+# Point: Top
+# Goal: field.camera.pitch_deg 75..90
+# Answer: set camera.pitch_deg 88
+
+## Your turn: turn the slice
+# From above the slice is only a line, because it stands upright. The buttons y–z, x–z and x–y in the row plane, under Field slice, turn it. Choose the one that makes it lie flat.
+# You then see rings round the dipole. They are equally strong on all sides: a dipole sends the same in every direction around its wire.
+# Point: x–y
+# Goal: field.slice.plane x-y
+# Answer: set slice.plane x-y
+set camera.yaw_deg -90
+set camera.pitch_deg 88
+
+## Far waves are weak
+# Farther out the rings fade. The power spreads over a sphere whose area grows as r², so E falls as 1/r, with r the distance from the dipole.
+# The box × r (undo 1/r) is now ticked: the colours show E times r, and the far rings are as clear as the near ones. The colours have no scale in V/m. They compare places in one picture.
+# Point: × r (undo 1/r)
+set slice.plane x-y
+set slice.times_r on
+set camera.yaw_deg -50
+set camera.pitch_deg 40
+
+## Where the dipole sends nothing
+# The slice stands upright again and shows the amplitude |E|, the highest E in a period, so nothing moves. The list under offset has this choice and others.
+# The colour bar at the top right shows which colour is strong. The dipole sends most straight out to the sides and nothing along its wire, up and down. In space this pattern is a ring round the wire, with the dipole in its hole.
+set slice.plane x-z
+set slice.quantity amplitude
+set camera.yaw_deg -90
+set camera.pitch_deg 0
+
+## Your turn: lay the dipole down
+# The sliders tilt, azimuth and roll, under Orientation, turn the antenna. Set tilt to 90°, so that the dipole lies on its side.
+# The weak direction turns with the wire. A receiver to the left or right now hears nothing, and one straight above hears the most. An antenna on a roof has to stand or lie as its listeners need it.
+# Point: tilt
+# Goal: field.tilt_deg 85..95
+# Answer: set tilt_deg 90
+
+## The power on its way
+# The dipole stands upright again, and the layer Power flow is on. Each dot moves with the mean power, at the speed of light, one wavelength per period. Where more power goes there are more dots.
+# Follow a few of them: they leave the wire and go straight out, most of them to the sides and hardly any up or down.
+# Point: Power flow
+set tilt_deg 0
+set slice.quantity ez
+set flow.on on
+set camera.yaw_deg -50
+set camera.pitch_deg 20
+
+## Numbers at one point
+# The layer Probe measures at one point, here 2 λ beside the dipole. Its arrows are E (blue), H (orange) and the mean power (green), at right angles to each other.
+# The readout gives |E|/|H| = 374 Ω, close to the 377 Ω of a plane wave. The button Next to wire, under Probe (scroll down), takes it to 0.1 λ from the wire. There it is 140 Ω: so near an antenna the wave is not yet plane.
+# Point: Probe
+set flow.on off
+set slice.plane x-y
+set probe.on on
+set probe.offset_wl [2, 0, 0]
+set camera.distance_wl 10
+
+## What you know now
+# A slice shows the field on one plane, as a wave with its sign or as an amplitude, and × r keeps the far waves visible. A dipole sends all round its wire and nothing along it.
+# Go on with `demo off-the-end` and `demo energy-twice`, or with the next lesson, on two dipoles. A tick at Linked to Antennas tab takes the antenna from the tab Antennas.

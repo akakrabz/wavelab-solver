@@ -29,3 +29,10 @@ pub use polar::Polar;
 pub use render::{Look, RenderStyle};
 pub use theme::Palette;
 pub use tiles::Tiles;
+
+/// An example of a tab, which sets the tab's state `S`.
+pub struct Preset<S> {
+    pub title: &'static str,
+    pub about: &'static str,
+    pub apply: fn(&mut S),
+}

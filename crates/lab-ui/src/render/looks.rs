@@ -216,7 +216,7 @@ impl Look {
 
 impl Scheme {
     /// Low to high; none: the theme's.
-    pub fn ramp(self) -> Option<&'static [[u8; 3]; 5]> {
+    pub(crate) fn ramp(self) -> Option<&'static [[u8; 3]; 5]> {
         const BLUE: [[u8; 3]; 5] = [
             [44, 98, 168],
             [80, 142, 208],
@@ -247,7 +247,7 @@ impl Scheme {
     }
 
     /// Replace the theme's series colours.
-    pub fn recolour(self, p: &mut Palette) {
+    pub(super) fn recolour(self, p: &mut Palette) {
         let (ink, e, h, mark) = match self {
             Scheme::Theme => return,
             // pencil yellow against pale blue

@@ -4,7 +4,7 @@
 //! goes through the slice is cut there, so nothing shows through what hides it.
 
 use egui::epaint::Vertex;
-use egui::{Color32, Mesh, Painter, Pos2, Shape, TextureId};
+use egui::{pos2, Color32, Mesh, Painter, Shape, TextureId};
 use lab_ui::render::{Fog, Sun};
 use lab_ui::scene3d::{Camera, Scene, V3};
 use std::sync::Arc;
@@ -245,23 +245,18 @@ fn clip(f: &Face, over: &[f32], sign: f32) -> Face {
     out
 }
 
-pub fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
+/// Like `lab_ui::theme::mix`, for colours that are not opaque.
+fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
     let f = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t + 0.5) as u8;
     let (a, b) = (a.to_array(), b.to_array());
     Color32::from_rgba_premultiplied(f(a[0], b[0]), f(a[1], b[1]), f(a[2], b[2]), f(a[3], b[3]))
 }
 
-/// A picture on a flat piece of the scene, right in perspective.
-///
-/// Corners go round from `uv[0]` (lowest u, lowest v) to (highest, lowest) and on.
-pub fn picture(
-    painter: &Painter,
-    cam: &Camera,
-    (tex, tint): (TextureId, Color32),
-    p: [V3; 4],
-    uv: [Pos2; 4],
-    n: usize,
-) {
+/// A picture on a flat piece of the scene, right in perspective, with its corners at `p`: that of
+/// the first pixel, the end of the first row, and on round.
+pub fn picture(painter: &Painter, cam: &Camera, (tex, tint): (TextureId, Color32), p: [V3; 4]) {
+    // cells along each side
+    let n = 24;
     let lens = cam.lens();
     let q = p.map(|p| lens.view(p));
     let mut mesh = Mesh::with_texture(tex);
@@ -271,10 +266,9 @@ pub fn picture(
             let (s, t) = (i as f32 / n as f32, j as f32 / n as f32);
             let v = q[0].lerp(q[1], s).lerp(q[3].lerp(q[2], s), t);
             near.push(v.z < lens.near);
-            let u = uv[0].lerp(uv[1], s).lerp(uv[3].lerp(uv[2], s), t);
             mesh.vertices.push(Vertex {
                 pos: lens.screen(v),
-                uv: u,
+                uv: pos2(s, t),
                 color: tint,
             });
         }
@@ -303,7 +297,7 @@ mod tests {
     fn a_face_through_the_slice_is_cut_in_two() {
         let mut cam = Camera::new(V3::ZERO, 0.0, 0.5, 100.0);
         cam.set_viewport(egui::Rect::from_min_size(
-            Pos2::ZERO,
+            egui::Pos2::ZERO,
             egui::vec2(400.0, 300.0),
         ));
         let slice = Plane { n: V3::X, d: 1.0 };

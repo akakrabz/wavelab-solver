@@ -4,7 +4,7 @@ use egui::Color32;
 use lab_ui::tiles::{Field, Patch};
 use lab_ui::Palette;
 use mic_array::{Frame, C64};
-use parts::{sub, Mesh, Port, Scene, Shape, V3};
+use parts::{inside, sub, Mesh, Port, Scene, Shape, V3};
 use sound_solver::Surface;
 use std::f64::consts::TAU;
 use std::sync::Arc;
@@ -388,20 +388,6 @@ impl Solids {
             }
         })
     }
-}
-
-/// Even-odd rule.
-pub fn inside(outline: &[[f64; 2]], p: [f64; 2]) -> bool {
-    let mut odd = false;
-    let mut b = *outline.last().unwrap_or(&[0.0; 2]);
-    for &a in outline {
-        if (a[1] > p[1]) != (b[1] > p[1]) {
-            let x = a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
-            odd ^= p[0] < x;
-        }
-        b = a;
-    }
-    odd
 }
 
 #[cfg(test)]

@@ -3,7 +3,9 @@ name = "antenna-sim"
 description = "Antenna patterns and linear arrays, egui"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+publish.workspace = true
 
 [dependencies]
 egui.workspace = true

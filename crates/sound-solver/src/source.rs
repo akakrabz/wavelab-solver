@@ -1,6 +1,6 @@
 //! The part of the sound that is known in closed form.
 
-use crate::panel::{Disc, Panel};
+use crate::panel::{quarters, within, Disc, Panel, WHOLE};
 use crate::rules::{Point, SIX, TWELVE};
 use crate::C64;
 use parts::{add, dot, norm, scale, sub, V3};
@@ -96,18 +96,6 @@ impl Known {
         }
     }
 
-    /// How loud the source is, to compare errors of different ones. Not 0.
-    pub fn strength(&self) -> f64 {
-        let all = match &self.what {
-            What::Plane { pressure, .. } => pressure.norm() / self.k,
-            What::Points(all) => {
-                all.iter().map(|(_, drive)| drive.norm()).sum::<f64>() / (4.0 * PI)
-            }
-            What::Piston { disc, drive } => drive.norm() * disc.radius * disc.radius / 4.0,
-        };
-        all.max(f64::MIN_POSITIVE.sqrt())
-    }
-
     /// How near x is to the source.
     fn away(&self, x: V3) -> f64 {
         match &self.what {
@@ -129,16 +117,12 @@ impl Known {
     /// slope along the normal.
     pub fn weigh(&self, p: &Panel, f: impl Fn(C64, C64) -> C64) -> [C64; 3] {
         let mut sum = [ZERO; 3];
-        let whole = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-        let mut todo = vec![(whole, 0)];
-        while let Some((part, depth)) = todo.pop() {
-            let mix = |b: &[f64; 3]| -> [f64; 3] {
-                std::array::from_fn(|i| (0..3).map(|j| b[j] * part[j][i]).sum())
-            };
+        let mut todo = vec![(WHOLE, 0)];
+        while let Some((piece, depth)) = todo.pop() {
             let r = p.radius * 0.5f64.powi(depth);
-            let away = self.away(p.at(&mix(&[1.0 / 3.0; 3])));
+            let away = self.away(p.at(&within(&piece, &[1.0 / 3.0; 3])));
             if depth < 9 && away < 2.5 * r {
-                todo.extend(Panel::quarters().map(|q| (q.map(|b| mix(&b)), depth + 1)));
+                todo.extend(quarters().map(|q| (q.map(|b| within(&piece, &b)), depth + 1)));
                 continue;
             }
             let rule: &[Point] = if away > 8.0 * r && self.k * r < 0.5 {
@@ -147,7 +131,7 @@ impl Known {
                 &TWELVE
             };
             for (b, w) in rule {
-                let b = mix(b);
+                let b = within(&piece, b);
                 let x = p.at(&b);
                 let g = self.slope(x);
                 let dn = g[0] * p.normal[0] + g[1] * p.normal[1] + g[2] * p.normal[2];

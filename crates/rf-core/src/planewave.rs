@@ -6,7 +6,7 @@ use crate::{C0, C64};
 use std::f64::consts::{PI, TAU};
 
 /// Permeability of vacuum, H/m.
-pub const MU0: f64 = 4.0e-7 * PI;
+const MU0: f64 = 4.0e-7 * PI;
 /// Permittivity of vacuum, F/m.
 pub const EPS0: f64 = 1.0 / (MU0 * C0 * C0);
 /// Impedance of vacuum, ohms.
@@ -77,7 +77,6 @@ impl Material {
         let beta = k * (root + 1.0).sqrt();
         let eta = C64::new(0.0, omega * mu) / C64::new(alpha, beta);
         PlaneWave {
-            freq_hz,
             omega,
             alpha,
             beta,
@@ -107,7 +106,7 @@ pub enum Regime {
 }
 
 impl Regime {
-    pub fn of(p: f64) -> Self {
+    fn of(p: f64) -> Self {
         if p == 0.0 {
             Self::Lossless
         } else if p < 0.1 {
@@ -132,7 +131,6 @@ impl Regime {
 /// γ and η at one frequency.
 #[derive(Clone, Copy, Debug)]
 pub struct PlaneWave {
-    pub freq_hz: f64,
     pub omega: f64,
     /// Attenuation, Np/m.
     pub alpha: f64,
@@ -144,7 +142,7 @@ pub struct PlaneWave {
 }
 
 impl PlaneWave {
-    pub fn gamma(&self) -> C64 {
+    fn gamma(&self) -> C64 {
         C64::new(self.alpha, self.beta)
     }
 
@@ -180,21 +178,6 @@ impl PlaneWave {
 
     pub fn db_per_wavelength(&self) -> f64 {
         self.db_per_m() * self.wavelength()
-    }
-
-    /// E phasor at `z` for unit amplitude.
-    pub fn e(&self, z: f64) -> C64 {
-        (-self.gamma() * z).exp()
-    }
-
-    /// H phasor at `z`, A/m.
-    pub fn h(&self, z: f64) -> C64 {
-        self.e(z) / self.eta
-    }
-
-    /// ⟨S⟩ at `z` for 1 V/m.
-    pub fn s_avg(&self, z: f64) -> f64 {
-        0.5 * (self.e(z) * self.h(z).conj()).re
     }
 }
 
@@ -336,9 +319,9 @@ pub struct Pulse {
     /// Repetition period of the synthesis, s.
     pub period: f64,
     /// Time the peak enters z = 0.
-    pub t0: f64,
+    t0: f64,
     /// Envelope standard deviation, s.
-    pub sigma_t: f64,
+    sigma_t: f64,
     carrier: f64,
 }
 
@@ -379,10 +362,6 @@ impl Pulse {
             sigma_t,
             carrier: spec.carrier_hz,
         }
-    }
-
-    pub fn components(&self) -> usize {
-        self.comps.len()
     }
 
     /// E(z, t), peak 1 at entry.

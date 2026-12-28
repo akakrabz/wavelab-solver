@@ -1,5 +1,6 @@
 # A half-wave line hides its own Z₀
-# See: 50 Ω at both ends and 300 Ω cable between them, half a wavelength long: the generator sees 50 Ω again, and all the power arrives. The cable pays for it with SWR 6 and 3 V in the middle, where a 50 Ω cable has 0.5 V.
+# See: 300 Ω cable, half a wavelength long, between a 50 Ω generator and a 50 Ω load. At the generator the impedance is 50 Ω again, and all the power arrives. In the middle the voltage swells to 3 V and the impedance to 1800 Ω.
+# Why: The impedance along a line repeats every λ/2, whatever its Z₀: the echo has then gone a whole wavelength more and is back in step. Inside, the mismatch remains: Γ = (50 − 300) / (50 + 300) = −0.71, so the highest voltage is 6 times the lowest (SWR 6), 3 V against 0.5 V. A 50 Ω cable would have 0.5 V everywhere. Covers of radar antennas can be made λ/2 thick for this reason. It works at one frequency only.
 # Try: `set length_wl 0.475` lowers the frequency by 5 %: Z in becomes 51.2 − j46.2 Ω and only 82.8 % of the power arrives.
 new
 theme dark

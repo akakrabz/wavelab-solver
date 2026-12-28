@@ -11,7 +11,7 @@ def make(name, setup, frames, size, scale, fps, hold=0.0, width=None, dither="no
     """setup: command lines; frames: one list of command lines per frame; hold: seconds the last frame stays;
     width: of the GIF in pixels, if smaller than the frames; keys: rare colours that must be in the palette."""
     p = argparse.ArgumentParser(description=f"Make {name}.gif")
-    p.add_argument("--program", default=os.environ.get("WAVELAB_SOLVER", "wavelab-solver"))
+    p.add_argument("--program", default="wavelab-solver")
     p.add_argument("--out", default=f"{name}.gif")
     p.add_argument("--keep", metavar="FOLDER", help="keep the frames here, and use those that are there already")
     p.add_argument("--every", type=int, default=1, help="only every n-th frame, for a quick look")

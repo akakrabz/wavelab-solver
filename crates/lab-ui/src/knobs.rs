@@ -7,20 +7,40 @@ use std::ops::RangeInclusive;
 use egui::emath::Numeric;
 use egui::{
     accesskit, pos2, vec2, EventFilter, Id, Key, Label, PointerButton, Pos2, Rect, Response, Sense,
-    SliderClamping, StrokeKind, TextStyle, TextWrapMode, Ui, Vec2, Widget, WidgetInfo,
+    StrokeKind, TextStyle, TextWrapMode, Ui, Vec2, Widget, WidgetInfo,
 };
 
 use crate::boxes::{pair, NumberBox, Reads};
 use crate::drag::{decade, tidy, Drag, Pace, Scale};
 
-/// Travel that crosses the range of a box, points.
-const CROSS: f64 = 300.0;
-/// Fast against usual speed of a box whose range is far wider than its use.
-const FASTER: f64 = 4.0;
-/// Such a box moves by this part of its value per point.
-const SHARE: f64 = 1.0 / 60.0;
+/// Travel that crosses the range of a box at full speed, points.
+const CROSS: f64 = 800.0;
+/// The same for the handle of a slider, which is there for the large moves.
+const RAIL_CROSS: f64 = 450.0;
+/// A box whose range is far wider than its use moves by this part of its value per point.
+const SHARE: f64 = 1.0 / 250.0;
+/// Points the hand has to go on at the edge of the screen before it counts.
+const EDGE_PX: f32 = 12.0;
 /// Boxes for positive numbers whose ends are this far apart go by ratios.
 const DECADES: f64 = 1e4;
+
+/// Slowest and fastest mouse of [`set_mouse`].
+pub const MOUSE: RangeInclusive<f64> = 0.2..=5.0;
+
+thread_local! {
+    static MOUSE_SPEED: std::cell::Cell<f64> = const { std::cell::Cell::new(1.0) };
+}
+
+/// How far a number goes for the same movement of the hand; 1 is usual.
+pub fn mouse() -> f64 {
+    MOUSE_SPEED.get()
+}
+
+pub fn set_mouse(speed: f64) {
+    if speed.is_finite() {
+        MOUSE_SPEED.set(speed.clamp(*MOUSE.start(), *MOUSE.end()));
+    }
+}
 
 type GetSet<'a> = Box<dyn FnMut(Option<f64>) -> f64 + 'a>;
 
@@ -65,6 +85,8 @@ struct Hand {
     time: f64,
     /// From the handle to the pointer, points along the rail.
     grab: f64,
+    /// Way of the hand since the pointer last moved, along x and y.
+    stuck: Vec2,
 }
 
 impl Hand {
@@ -81,7 +103,34 @@ impl Hand {
             set: now,
             time: ui.input(|i| i.time - f64::from(i.unstable_dt)),
             grab: 0.0,
+            stuck: Vec2::ZERO,
         }
+    }
+
+    /// Way of the pointer since the last frame.
+    ///
+    /// At the edge of the screen the pointer stops, and the hand goes on.
+    fn moved(&mut self, ui: &Ui) -> Vec2 {
+        let (mut d, hand) = ui.input(|i| {
+            let raw = |e: &egui::Event| match e {
+                egui::Event::MouseMoved(d) => *d,
+                _ => Vec2::ZERO,
+            };
+            let raw = i.events.iter().map(raw).fold(Vec2::ZERO, |a, b| a + b);
+            (i.pointer.delta(), raw / i.pixels_per_point())
+        });
+        for k in 0..2 {
+            if d[k] != 0.0 {
+                self.stuck[k] = 0.0;
+                continue;
+            }
+            // reports of the hand and of the pointer can be a frame apart
+            if self.stuck[k].abs() > EDGE_PX {
+                d[k] = hand[k];
+            }
+            self.stuck[k] += hand[k];
+        }
+        d
     }
 
     /// Note the pointer's speed since the last look.
@@ -156,7 +205,6 @@ struct Number<'a> {
     /// Fewest and most decimals.
     least: usize,
     most: Option<usize>,
-    prefix: String,
     suffix: String,
     reads: Option<Reads<'a>>,
     /// Length of the rail beside it, points.
@@ -174,7 +222,6 @@ impl<'a> Number<'a> {
             speed: None,
             least: 0,
             most: whole.then_some(0),
-            prefix: String::new(),
             suffix: String::new(),
             reads: None,
             rail: None,
@@ -253,8 +300,9 @@ impl<'a> Number<'a> {
         }
         if let (Some(speed), false) = (self.speed, log) {
             let most = s.rate;
-            s.rate = (FASTER * speed / per).max(SHARE * x.abs()).min(most);
+            s.rate = (speed / per).max(SHARE * x.abs()).min(most);
         }
+        s = s.geared();
         if self.whole || step.is_some() {
             return s;
         }
@@ -334,7 +382,6 @@ impl<'a> Number<'a> {
                 .range(lo..=hi)
                 // egui would clamp the value on every draw, as if it had been typed
                 .clamp_existing_to_range(false)
-                .prefix(self.prefix.as_str())
                 .suffix(self.suffix.as_str())
                 .custom_formatter(move |v, _| write(v, decimals.clone()))
                 .custom_parser(parse)
@@ -353,9 +400,9 @@ impl<'a> Number<'a> {
             } else {
                 Hand::of(ui, key, now / per)
             };
-            let d = r.drag_delta();
+            let d = hand.moved(ui);
             // up and right is more
-            let px = f64::from(d.x - d.y);
+            let px = f64::from(d.x - d.y) * mouse();
             hand.hurry(ui, px);
             let before = hand.drag.shown();
             let to = hand.drag.go(&scale, px, pace(ui));
@@ -397,11 +444,6 @@ impl<'a> DragValue<'a> {
         self
     }
 
-    pub fn prefix(mut self, prefix: &str) -> Self {
-        self.n.prefix = prefix.to_owned();
-        self
-    }
-
     pub fn suffix(mut self, suffix: &str) -> Self {
         self.n.suffix = suffix.to_owned();
         self
@@ -429,7 +471,6 @@ impl Widget for DragValue<'_> {
 pub struct Slider<'a> {
     n: Number<'a>,
     text: String,
-    clamping: SliderClamping,
     show_value: bool,
 }
 
@@ -439,15 +480,8 @@ impl<'a> Slider<'a> {
         Self {
             n: Number::new(value, (a.min(b), a.max(b))),
             text: String::new(),
-            clamping: SliderClamping::Edits,
             show_value: true,
         }
-    }
-
-    /// `Always` also clamps a value nobody touched.
-    pub fn clamping(mut self, clamping: SliderClamping) -> Self {
-        self.clamping = clamping;
-        self
     }
 
     pub fn logarithmic(mut self, log: bool) -> Self {
@@ -492,10 +526,11 @@ impl<'a> Slider<'a> {
                 to: ends.max,
                 upright: false,
                 reach: radius * aspect + 3.0,
+                gear: Some(RAIL_CROSS),
             };
             if let Some(x) = track.follow(ui, &r, old / per, &scale) {
                 self.n.set(x);
-                track.settle(ui, &r, self.n.get() / per);
+                settle(ui, &r, self.n.get() / per);
             }
             // the wheel and the arrows go on from here
             if r.is_pointer_button_down_on() {
@@ -588,11 +623,6 @@ impl<'a> NumberBox<'a> for Slider<'a> {
 
 impl Widget for Slider<'_> {
     fn ui(mut self, ui: &mut Ui) -> Response {
-        let old = self.n.get();
-        if self.clamping == SliderClamping::Always {
-            let (lo, hi) = self.n.range;
-            (self.n.value)(Some(old.clamp(lo, hi)));
-        }
         let row = ui.horizontal(|ui| {
             let rail = self.rail(ui);
             let mut r = rail.clone();
@@ -628,18 +658,20 @@ impl Widget for Slider<'_> {
 
 /// The line along which a handle moves, in screen points.
 ///
-/// A press beside the handle brings it there; then the handle goes with the
-/// pointer, or slower than a slow one.
+/// A press beside the handle brings it there. Then the handle goes with the
+/// pointer, or slower than a slow one; with a `gear` it goes slower always.
 #[derive(Clone, Copy, Debug)]
 pub struct Track {
     /// Place of the least value.
-    pub from: f32,
+    from: f32,
     /// Place of the greatest.
-    pub to: f32,
+    to: f32,
     /// Along y, not x.
-    pub upright: bool,
+    upright: bool,
     /// A press this near the handle takes hold without moving it.
-    pub reach: f32,
+    reach: f32,
+    /// Travel that crosses the range, for a line too short to aim on.
+    gear: Option<f64>,
 }
 
 impl Track {
@@ -649,6 +681,7 @@ impl Track {
             to,
             upright: false,
             reach: 6.0,
+            gear: None,
         }
     }
 
@@ -660,28 +693,29 @@ impl Track {
     }
 
     /// The new value, if the pointer moves it.
-    ///
-    /// Tell [`Track::settle`] if something else is kept in its place.
     pub fn follow(&self, ui: &Ui, r: &Response, x: f64, scale: &Scale) -> Option<f64> {
         let (id, len) = (hand_id(r.id), f64::from(self.to - self.from));
         let mine = r.is_pointer_button_down_on()
             && ui.input(|i| i.pointer.button_down(PointerButton::Primary));
-        if !mine || len == 0.0 || !x.is_finite() {
+        // pressed and released between two frames, as over a slow connection
+        let tapped = r.contains_pointer()
+            && ui.input(|i| i.pointer.primary_pressed() && i.pointer.primary_released());
+        if !(mine || tapped) || len == 0.0 || !x.is_finite() {
             return None;
         }
         let along = |p: Pos2| f64::from(if self.upright { p.y } else { p.x } - self.from);
         // points toward greater values
         let sign = len.signum();
-        let pointer = along(r.interact_pointer_pos()?) * sign;
+        let pointer = along(ui.input(|i| i.pointer.interact_pos())?) * sign;
         let len = len.abs();
-        let scale = &Scale {
-            rate: scale.rate_over(len),
-            ..scale.clone()
-        };
+        let scale = &scale.over(len);
         let pace = pace(ui);
         let mut hand = Hand::of(ui, id, x);
         if ui.input(|i| i.pointer.primary_pressed()) {
             hand = Hand::new(ui, x);
+            if self.gear.is_none() {
+                hand.drag = Drag::handle(x);
+            }
             hand.time = ui.input(|i| i.time);
             let off = pointer - scale.part(x) * len;
             if off.abs() <= f64::from(self.reach) {
@@ -690,6 +724,11 @@ impl Track {
                 return None;
             }
             hand.drag.jump(scale, scale.at(pointer / len), pace);
+        } else if let Some(cross) = self.gear {
+            let d = hand.moved(ui);
+            let px = f64::from(if self.upright { d.y } else { d.x }) * sign * mouse();
+            hand.hurry(ui, px);
+            hand.drag.go(&scale.over(cross).geared(), px, pace);
         } else {
             let d = ui.input(|i| i.pointer.delta());
             let px = f64::from(if self.upright { d.y } else { d.x }) * sign;
@@ -713,16 +752,16 @@ impl Track {
         ui.ctx().request_repaint();
         (to != x).then_some(to)
     }
+}
 
-    /// Note the value as it was kept.
-    pub fn settle(&self, ui: &Ui, r: &Response, x: f64) {
-        ui.data_mut(|d| {
-            if let Some(mut hand) = d.get_temp::<Hand>(hand_id(r.id)) {
-                hand.set = x;
-                d.insert_temp(hand_id(r.id), hand);
-            }
-        });
-    }
+/// Note the value as it was kept, which may not be what [`Track::follow`] gave.
+fn settle(ui: &Ui, r: &Response, x: f64) {
+    ui.data_mut(|d| {
+        if let Some(mut hand) = d.get_temp::<Hand>(hand_id(r.id)) {
+            hand.set = x;
+            d.insert_temp(hand_id(r.id), hand);
+        }
+    });
 }
 
 /// A round value near `x` for a handle that stays under the pointer.
@@ -735,7 +774,10 @@ pub fn under(ui: &Ui, r: &Response, axis: &str, x: f64, per_px: f64, scale: &Sca
     let mut hand: Hand = ui
         .data(|d| d.get_temp(id))
         .filter(|_| !ui.input(|i| i.pointer.any_pressed()))
-        .unwrap_or_else(|| Hand::new(ui, x));
+        .unwrap_or_else(|| Hand {
+            drag: Drag::handle(x),
+            ..Hand::new(ui, x)
+        });
     let px = ui.input(|i| i.pointer.delta().length());
     hand.hurry(ui, f64::from(px));
     let pace = pace(ui);
@@ -922,17 +964,18 @@ mod tests {
         for w in seen.windows(2) {
             assert!((w[1] - w[0] - 0.1).abs() < 1e-9, "{w:?}");
         }
-        for (px, more) in [(150.0, true), (-20.0, false)] {
+        for (px, less, more) in [(150.0, 50.0, 120.0), (-40.0, 25.0, 47.0)] {
             let mut b = Bench::new(47.3, ohms);
             let at = b.rect.center();
             b.drag(at, px, 700.0);
             let x = b.value;
-            assert!((x > 47.3) == more && x % 5.0 == 0.0, "{px}: {x}");
+            assert!((less..more).contains(&x), "{px}: {x}");
+            assert!((2.0 * x).fract() == 0.0, "{px}: {x}");
         }
         // back at zero, and no further
         let mut b = Bench::new(50.0, ohms);
         let at = b.rect.center();
-        b.drag(at, -300.0, 500.0);
+        b.drag(at, -400.0, 900.0);
         assert_eq!(b.value, 0.0);
     }
 
@@ -942,11 +985,9 @@ mod tests {
         let at = b.rect.center();
         b.drag(at, 60.0, 900.0);
         let x = b.value;
-        assert!(x >= 1000.0, "{x}");
-        assert!(
-            matches!(format!("{x:e}").as_bytes()[0], b'1' | b'2' | b'5'),
-            "{x}"
-        );
+        assert!((310.0..=600.0).contains(&x) && x % 5.0 == 0.0, "{x}");
+        b.drag(at, 700.0, 2000.0);
+        assert!(b.value >= 100.0 * x, "{}", b.value);
     }
 
     #[test]
@@ -960,18 +1001,13 @@ mod tests {
         assert!(seen.windows(2).all(|w| w[1] - w[0] == 1.0), "{seen:?}");
         assert!(seen.len() > 4 && b.value < 30.0, "{seen:?}");
 
-        // fast, the handle goes with the pointer
+        // the rail is short: a quick nudge must not cross it
         let mut b = Bench::new(0.0, phase);
-        let (from, to) = (rail(&b, 0.5), rail(&b, 1.0));
-        b.drag(from, to.x - from.x + 20.0, 500.0);
+        b.drag(from, 40.0, 700.0);
+        assert!((5.0..=25.0).contains(&b.value), "{}", b.value);
+        let mut b = Bench::new(0.0, phase);
+        b.drag(from, 500.0, 1500.0);
         assert_eq!(b.value, 180.0);
-        let mut b = Bench::new(0.0, phase);
-        b.drag(from, 0.5 * (to.x - from.x), 400.0);
-        assert!(
-            (b.value - 90.0).abs() <= 15.0 && b.value % 15.0 == 0.0,
-            "{}",
-            b.value
-        );
 
         // a press beside the handle brings it
         let mut b = Bench::new(0.0, phase);
@@ -983,6 +1019,23 @@ mod tests {
     }
 
     #[test]
+    fn a_click_within_one_frame_moves_the_handle() {
+        let mut b = Bench::new(0.0, phase);
+        let pos = rail(&b, 0.75);
+        b.frame(vec![Event::PointerMoved(pos)]);
+        let [press, release] = [true, false].map(|pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        b.frame(vec![press, release]);
+        assert!((b.value - 90.0).abs() < 3.0, "{}", b.value);
+        b.frame(vec![Event::PointerMoved(rail(&b, 0.1))]);
+        assert!((b.value - 90.0).abs() < 3.0, "it is let go: {}", b.value);
+    }
+
+    #[test]
     fn a_rail_of_decades() {
         let mut b = Bench::new(2.4e9, hertz);
         let from = rail(&b, (2.4e3f32).log10() / 5.0);
@@ -991,7 +1044,11 @@ mod tests {
         for w in seen.windows(2) {
             assert!((w[1] - w[0] - 1e6).abs() < 1.0, "{w:?}");
         }
-        b.drag(rail(&b, (b.value as f32 / 1e6).log10() / 5.0), 200.0, 900.0);
+        b.drag(
+            rail(&b, (b.value as f32 / 1e6).log10() / 5.0),
+            700.0,
+            2000.0,
+        );
         assert_eq!(b.value, 1e11);
     }
 
@@ -1001,8 +1058,9 @@ mod tests {
         let from = rail(&b, 0.2f32.to_degrees() / 80.0);
         b.drag(from, 25.0, 400.0);
         let deg = b.value.to_degrees();
-        assert!((deg / 5.0 - (deg / 5.0).round()).abs() < 1e-9, "{deg}");
-        b.drag(rail(&b, deg as f32 / 80.0), 300.0, 900.0);
+        assert!(deg > 0.2f64.to_degrees() + 0.5, "{deg}");
+        assert!((10.0 * deg - (10.0 * deg).round()).abs() < 1e-9, "{deg}");
+        b.drag(rail(&b, deg as f32 / 80.0), 700.0, 1500.0);
         assert_eq!(b.value, 80f64.to_radians(), "the end itself");
     }
 
@@ -1090,11 +1148,57 @@ mod tests {
         let (from, before) = (b.rect.center(), next(&b));
         b.frame(vec![Event::PointerMoved(from)]);
         b.button(from, true);
-        for i in 1..60 {
-            b.frame(vec![Event::PointerMoved(from - vec2(10.0 * i as f32, 0.0))]);
+        for i in 1..120 {
+            b.frame(vec![Event::PointerMoved(from - vec2(20.0 * i as f32, 0.0))]);
             assert!(next(&b) >= before, "frame {i}: {}", b.value);
         }
         assert_eq!(b.value, 0.0);
+    }
+
+    #[test]
+    fn at_the_edge_of_the_screen_the_hand_goes_on() {
+        let mut b = Bench::new(50.0, ohms);
+        let at = b.rect.center();
+        b.frame(vec![Event::PointerMoved(at)]);
+        b.button(at, true);
+        let edge = pos2(0.0, at.y);
+        b.frame(vec![Event::PointerMoved(edge)]);
+        b.frame(vec![]);
+        let there = b.value;
+        // one late report is no drag
+        b.frame(vec![Event::MouseMoved(vec2(-9.0, 0.0))]);
+        assert_eq!(b.value, there);
+        for _ in 0..60 {
+            b.frame(vec![Event::MouseMoved(vec2(-15.0, 0.0))]);
+        }
+        assert_eq!(b.value, 0.0);
+        // a hand at rest moves nothing
+        for _ in 0..5 {
+            b.frame(vec![]);
+        }
+        assert_eq!(b.value, 0.0);
+    }
+
+    #[test]
+    fn a_fast_mouse_can_be_slowed_down() {
+        let went = |speed: f64| {
+            set_mouse(speed);
+            let mut b = Bench::new(50.0, ohms);
+            let at = b.rect.center();
+            b.drag(at, 200.0, 800.0);
+            set_mouse(1.0);
+            b.value - 50.0
+        };
+        let (slow, usual, fast) = (went(0.5), went(1.0), went(2.0));
+        assert!(
+            2.0 * slow < usual && 2.0 * usual < fast,
+            "{slow} {usual} {fast}"
+        );
+        set_mouse(99.0);
+        assert_eq!(mouse(), *MOUSE.end());
+        set_mouse(f64::NAN);
+        assert_eq!(mouse(), *MOUSE.end());
+        set_mouse(1.0);
     }
 
     #[test]

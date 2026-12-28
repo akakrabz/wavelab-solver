@@ -60,10 +60,10 @@ impl Fault {
 /// One without a unit is in `bare`, the same unit but for the prefix.
 pub fn read(text: &str, bare: &str, unit: &str) -> Result<f64, Fault> {
     let (digits, power, rest) = lex(text)?;
-    let (kind, own) = kind(unit);
+    let (kind, own) = kind_of(unit);
     let typed = if rest.is_empty() {
         // a box may show `2.400 GHz` for a value in Hz
-        self::kind(bare).1
+        kind_of(bare).1
     } else if kind == Kind::Plain(1) && rest == "rad" {
         return number(&digits, power).map(f64::to_degrees);
     } else {
@@ -88,19 +88,18 @@ enum Kind<'a> {
 }
 
 /// What a unit measures, and its power of ten.
-fn kind(whole: &str) -> (Kind<'_>, i32) {
+fn kind_of(whole: &str) -> (Kind<'_>, i32) {
     // `V peak` is in volts
     let unit = whole.split(' ').next().unwrap_or(whole);
     if let Some(i) = PLAIN.iter().position(|names| names.contains(&unit)) {
         return (Kind::Plain(i), 0);
     }
-    let scaled = (0..SCALED.len()).map(Kind::Scaled);
-    let found = scaled.into_iter().find_map(|k| {
-        // no box shows a prefix alone
-        let named = prefix(unit).is_none() || unit == "m";
-        Some((k, k.power(unit).filter(|_| named)?))
-    });
-    found.unwrap_or((Kind::Word(whole), 0))
+    // no box shows a prefix alone
+    let named = prefix(unit).is_none() || unit == "m";
+    let mut scaled = (0..SCALED.len()).filter(|_| named).map(Kind::Scaled);
+    scaled
+        .find_map(|k| Some((k, k.power(unit)?)))
+        .unwrap_or((Kind::Word(whole), 0))
 }
 
 impl Kind<'_> {

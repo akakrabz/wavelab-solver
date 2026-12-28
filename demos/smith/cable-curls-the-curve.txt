@@ -1,5 +1,6 @@
 # Three metres of cable curl the curve
-# See: Grey is a dipole for 146 MHz, blue the same antenna through 3 m of 50 Ω cable (velocity factor 0.66). From 130 to 162 MHz the cable grows by 0.49 λ and winds the curve up by almost a full turn, so take it out of the measurement before you trim the antenna.
+# See: Grey is the impedance of a dipole for 146 MHz, from 130 to 162 MHz. Blue is the same antenna measured through 3 m of 50 Ω cable: the open curve has become a curl, with a small loop at 146 MHz.
+# Why: A cable of length ℓ turns each point clockwise round the centre by 720° · ℓ / λ, a full turn for half a wavelength. The wave in this cable runs at 0.66 c (its velocity factor), so 3 m are 1.97 λ at 130 MHz and 2.46 λ at 162 MHz: 0.49 λ more, almost a whole turn between the ends of the band. An analyser at the transmitter's end shows the blue curve. Take the cable out of the measurement before you trim the antenna.
 # Try: `set selected 25` draws the circle of the blue bead at 138 MHz, and the grey one of 138 MHz lies on it too: a cable without loss turns every point but changes no SWR.
 # Picture: 1200x800 dark 1.8
 new

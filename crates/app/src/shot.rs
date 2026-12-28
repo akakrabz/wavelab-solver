@@ -24,18 +24,15 @@ const MOST: usize = 20_000;
 const LARGEST: f32 = 16_384.0;
 
 /// Render as `start` says; returns a report.
-pub fn take(start: StartOptions, file: &Path) -> Result<String, String> {
+pub fn take(start: &StartOptions, file: &Path) -> Result<String, String> {
     let [w, h] = start.size.unwrap_or([1360.0, 880.0]);
     let scale = start.scale.unwrap_or(2.0);
-    if w.max(h) * scale > LARGEST {
-        return Err(format!("larger than {LARGEST} pixels a side"));
-    }
     let ctx = egui::Context::default();
     if let Some(font) = &start.font {
         let data = std::fs::read(font).map_err(|e| format!("{font}: {e}"))?;
         use_font(&ctx, data);
     }
-    let mut app = WavelabApp::new(&ctx, &start);
+    let mut app = WavelabApp::new(&ctx, start);
     let (size, frames) = draw(&ctx, &mut app, file, [w, h], scale, &AtomicBool::default())?;
     let mut report = format!(
         "{}: {} × {} px, {frames} frames\n",
@@ -60,9 +57,6 @@ pub fn picture(
     scale: f32,
     stop: &AtomicBool,
 ) -> Result<[usize; 2], String> {
-    if size[0].max(size[1]) * scale > LARGEST {
-        return Err(format!("larger than {LARGEST} pixels a side"));
-    }
     let ctx = egui::Context::default();
     let mut app = WavelabApp::new(&ctx, &StartOptions::default());
     app.set_state(&ctx, state)?;
@@ -91,6 +85,9 @@ fn draw(
     scale: f32,
     stop: &AtomicBool,
 ) -> Result<([usize; 2], usize), String> {
+    if w.max(h) * scale > LARGEST {
+        return Err(format!("larger than {LARGEST} pixels a side"));
+    }
     // edges need fewer samples when large
     let n = if scale >= 3.0 { 2 } else { 3 };
     let mut textures = Textures::default();
@@ -185,7 +182,7 @@ mod tests {
             let file = dir.join(format!("wavelab_{}_{tab}.png", std::process::id()));
             let flags = format!("--tab {tab} --look paper --bare on --size 420x300 --scale 1.5");
             let start = StartOptions::from_args(flags.split(' ').map(String::from));
-            take(start, &file).unwrap();
+            take(&start, &file).unwrap();
             let (w, h, px) = read(&file);
             std::fs::remove_file(&file).unwrap();
             assert_eq!((w, h), (630, 450), "{tab}");

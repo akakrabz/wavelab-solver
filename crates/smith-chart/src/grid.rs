@@ -1,9 +1,9 @@
 //! Adaptive Smith-chart grid, no GUI types.
 //!
-//! Lines stay where neighbours are `min_px` apart:
+//! Lines stay where neighbours are `MIN_PX` apart:
 //! |dΓ/dz| = 2 / ((1+r)² + x²).
 
-use rf_core::{gamma_to_z, z_to_gamma, C64};
+use rf_core::{gamma_to_z, wrap_pi, z_to_gamma, C64};
 use std::f64::consts::{PI, TAU};
 
 /// Circular arc: `center + radius·e^{jθ}`.
@@ -52,7 +52,7 @@ pub fn r_circle(r: f64) -> Arc {
 }
 
 /// Constant-resistance circle for |x| ≤ `x_max`.
-pub fn r_arc(r: f64, x_max: f64) -> Arc {
+fn r_arc(r: f64, x_max: f64) -> Arc {
     let c = C64::new(r / (1.0 + r), 0.0);
     let end = z_to_gamma(C64::new(r, x_max)) - c;
     let phi = end.arg();
@@ -82,16 +82,6 @@ pub fn x_arc(x: f64, r_max: Option<f64>) -> Arc {
     }
 }
 
-fn wrap_pi(a: f64) -> f64 {
-    let mut a = a % TAU;
-    if a > PI {
-        a -= TAU;
-    } else if a < -PI {
-        a += TAU;
-    }
-    a
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
     Resistance,
@@ -116,125 +106,120 @@ pub struct GridLine {
 }
 
 impl GridLine {
-    /// Screen spacing to neighbours at `z`.
+    /// Pixels to the neighbours at `z`, for `scale` pixels per unit of Γ.
     pub fn spacing_at(&self, z: C64, scale: f64) -> f64 {
-        2.0 * self.step * scale / ((1.0 + z.re) * (1.0 + z.re) + z.im * z.im)
+        spacing(self.step, z, scale)
     }
 }
 
-/// Inputs for [`build`].
-#[derive(Clone, Copy, Debug)]
-pub struct GridParams {
-    /// Pixels per unit of Γ.
-    pub scale: f64,
-    /// Minimum spacing between neighbours.
-    pub min_px: f64,
-    /// Spacing needed before a line is labelled.
-    pub label_px: f64,
-    /// Visible Γ rectangle (min, max), if known.
-    pub window: Option<(C64, C64)>,
+fn spacing(step: f64, z: C64, scale: f64) -> f64 {
+    2.0 * step * scale / ((1.0 + z.re) * (1.0 + z.re) + z.im * z.im)
 }
+
+/// Least pixels between neighbours.
+const MIN_PX: f64 = 26.0;
+/// Pixels to the neighbours that a line needs to be labelled.
+pub const LABEL_PX: f64 = 40.0;
 
 /// Value steps; each divides the next.
 const STEPS: [f64; 15] = [
     1e-4, 2e-4, 1e-3, 2e-3, 1e-2, 2e-2, 0.1, 0.2, 1.0, 2.0, 10.0, 20.0, 100.0, 200.0, 1000.0,
 ];
-const MAX_PER_STEP: i64 = 4000;
 
-/// Build the impedance grid for one frame.
+/// Build the impedance grid for one frame, with `scale` pixels per unit of Γ.
 ///
+/// `window` holds the lower left and upper right corner of what is in view.
 /// Excludes unit circle and real axis.
-pub fn build(p: &GridParams) -> Vec<GridLine> {
+pub fn build(scale: f64, window: (C64, C64)) -> Vec<GridLine> {
     let mut out = Vec::new();
-    let Some(b) = Bounds::of(p.window) else {
+    let Some(seen) = Bounds::of(window) else {
         return out;
     };
-    for k in 0..STEPS.len() {
-        let s = STEPS[k];
-        let q = if k + 1 < STEPS.len() {
-            (STEPS[k + 1] / s).round() as i64
-        } else {
-            5
+    for (k, &step) in STEPS.iter().enumerate() {
+        let next = STEPS.get(k + 1);
+        let tier = Tier {
+            step,
+            per: next.map_or(5, |s| (s / step).round() as i64),
+            scale,
+            budget: 2.0 * step * scale / MIN_PX,
         };
-        let s_up = s * q as f64;
-        // (1+r)² + x² must stay below this
-        let budget = 2.0 * s * p.scale / p.min_px;
-        if budget <= 1.0 {
-            continue;
-        }
-
-        // constant-resistance circles
-        let v_max = budget.sqrt() - 1.0;
-        let n0 = ((b.r.0 / s).ceil() as i64).max(1);
-        let n1 = ((b.r.1.min(v_max) / s).floor() as i64).min(n0 + MAX_PER_STEP);
-        for n in n0..=n1 {
-            if n % q == 0 {
-                continue;
-            }
-            let v = n as f64 * s;
-            let room = budget - (1.0 + v) * (1.0 + v);
-            if room <= 0.0 {
-                break;
-            }
-            let xm = snap(room.sqrt(), s, s_up);
-            if xm <= 0.0 || b.x.0 > xm || b.x.1 < -xm {
-                continue;
-            }
-            let spacing = 2.0 * s * p.scale / ((1.0 + v) * (1.0 + v));
-            out.push(GridLine {
-                family: Family::Resistance,
-                value: v,
-                arc: r_arc(v, xm),
-                strength: strength(spacing, p.min_px),
-                step: s,
-                anchor: C64::new((v - 1.0) / (v + 1.0), 0.0),
-                label_at_anchor: spacing >= p.label_px,
-            });
-        }
-
-        // constant-reactance arcs, both signs
-        let v_max = (budget - 1.0).sqrt();
-        let n0 = (b.x.0.max(-v_max) / s).ceil() as i64;
-        let n1 = ((b.x.1.min(v_max) / s).floor() as i64).min(n0 + 2 * MAX_PER_STEP);
-        for n in n0..=n1 {
-            if n == 0 || n % q == 0 {
-                continue;
-            }
-            let v = n as f64 * s;
-            let room = budget - v * v;
-            if room <= 1.0 {
-                continue;
-            }
-            let rm = snap(room.sqrt() - 1.0, s, s_up);
-            if rm <= 0.0 || b.r.0 > rm {
-                continue;
-            }
-            let spacing = 2.0 * s * p.scale / (1.0 + v * v);
-            out.push(GridLine {
-                family: Family::Reactance,
-                value: v,
-                arc: x_arc(v, Some(rm)),
-                strength: strength(spacing, p.min_px),
-                step: s,
-                anchor: z_to_gamma(C64::new(0.0, v)),
-                label_at_anchor: spacing >= p.label_px,
-            });
+        if tier.budget > 1.0 {
+            tier.circles(&seen, &mut out);
+            tier.arcs(&seen, &mut out);
         }
     }
     out
 }
 
-fn strength(spacing: f64, min_px: f64) -> f32 {
-    (((spacing / min_px) - 1.0) / 2.0).clamp(0.0, 1.0) as f32
+/// The lines of one step, without those of the next.
+struct Tier {
+    step: f64,
+    /// Steps that make one of the next.
+    per: i64,
+    scale: f64,
+    /// Neighbours are far enough apart where (1+r)² + x² is below this.
+    budget: f64,
 }
 
-/// Round an extent down, tidily.
-fn snap(m: f64, s: f64, s_up: f64) -> f64 {
-    let a = (m / s_up).floor() * s_up;
-    if a >= s_up {
-        a
-    } else {
-        (m / s).floor() * s
+impl Tier {
+    /// Constant-resistance circles.
+    fn circles(&self, seen: &Bounds, out: &mut Vec<GridLine>) {
+        let most = self.budget.sqrt() - 1.0;
+        for r in self.values(seen.r.0, seen.r.1.min(most)) {
+            let room = self.budget - (1.0 + r) * (1.0 + r);
+            let x = self.extent(room.max(0.0).sqrt());
+            if x > 0.0 && seen.x.0 <= x && seen.x.1 >= -x {
+                out.push(self.line(Family::Resistance, r, r_arc(r, x)));
+            }
+        }
+    }
+
+    /// Constant-reactance arcs, both signs.
+    fn arcs(&self, seen: &Bounds, out: &mut Vec<GridLine>) {
+        let most = (self.budget - 1.0).sqrt();
+        for x in self.values(seen.x.0.max(-most), seen.x.1.min(most)) {
+            let room = self.budget - x * x;
+            let r = self.extent(room.max(0.0).sqrt() - 1.0);
+            if r > 0.0 && seen.r.0 <= r {
+                out.push(self.line(Family::Reactance, x, x_arc(x, Some(r))));
+            }
+        }
+    }
+
+    fn values(&self, lo: f64, hi: f64) -> impl Iterator<Item = f64> {
+        let (step, per) = (self.step, self.per);
+        let (first, last) = ((lo / step).ceil() as i64, (hi / step).floor() as i64);
+        (first..=last)
+            .filter(move |n| n % per != 0)
+            .map(move |n| n as f64 * step)
+    }
+
+    /// Round an extent down, to the next step if it reaches that far.
+    fn extent(&self, m: f64) -> f64 {
+        let up = self.step * self.per as f64;
+        let to = |step: f64| (m / step).floor() * step;
+        if m >= up {
+            to(up)
+        } else {
+            to(self.step)
+        }
+    }
+
+    fn line(&self, family: Family, value: f64, arc: Arc) -> GridLine {
+        let z = match family {
+            Family::Resistance => C64::new(value, 0.0),
+            Family::Reactance => C64::new(0.0, value),
+        };
+        let spacing = spacing(self.step, z, self.scale);
+        GridLine {
+            family,
+            value,
+            arc,
+            strength: ((spacing / MIN_PX - 1.0) / 2.0).clamp(0.0, 1.0) as f32,
+            step: self.step,
+            anchor: z_to_gamma(z),
+            label_at_anchor: spacing >= LABEL_PX,
+        }
     }
 }
 
@@ -245,19 +230,14 @@ struct Bounds {
 }
 
 impl Bounds {
-    const ALL: Bounds = Bounds {
-        r: (0.0, f64::INFINITY),
-        x: (f64::NEG_INFINITY, f64::INFINITY),
-    };
-
     /// `None` when the disk is offscreen.
-    fn of(window: Option<(C64, C64)>) -> Option<Bounds> {
-        let Some((lo, hi)) = window else {
-            return Some(Self::ALL);
-        };
+    fn of((lo, hi): (C64, C64)) -> Option<Bounds> {
         let inside = |g: C64| g.re >= lo.re && g.re <= hi.re && g.im >= lo.im && g.im <= hi.im;
         if lo.re <= -1.0 && lo.im <= -1.0 && hi.re >= 1.0 && hi.im >= 1.0 {
-            return Some(Self::ALL);
+            return Some(Bounds {
+                r: (0.0, f64::INFINITY),
+                x: (f64::NEG_INFINITY, f64::INFINITY),
+            });
         }
         let mut b = Bounds {
             r: (f64::INFINITY, 0.0),
@@ -353,14 +333,14 @@ mod tests {
         }
     }
 
+    /// A square of Γ from `lo` to `hi` in both directions.
+    fn square(lo: f64, hi: f64) -> (C64, C64) {
+        (C64::new(lo, lo), C64::new(hi, hi))
+    }
+
     #[test]
     fn default_view_has_classic_lines() {
-        let g = build(&GridParams {
-            scale: 320.0,
-            min_px: 24.0,
-            label_px: 48.0,
-            window: None,
-        });
+        let g = build(320.0, square(-1.2, 1.2));
         let has = |f: Family, v: f64| {
             g.iter()
                 .any(|l| l.family == f && (l.value - v).abs() < 1e-9)
@@ -376,27 +356,31 @@ mod tests {
     }
 
     #[test]
+    fn neighbours_keep_their_distance() {
+        let scale = 700.0;
+        let lines = build(scale, square(-1.2, 1.2));
+        let mut circles: Vec<&GridLine> = lines
+            .iter()
+            .filter(|l| l.family == Family::Resistance)
+            .collect();
+        circles.sort_by(|a, b| a.value.total_cmp(&b.value));
+        for w in circles.windows(2) {
+            assert!(w[1].value - w[0].value > 1e-9, "{} twice", w[0].value);
+            let gap = (w[1].anchor - w[0].anchor).norm() * scale;
+            // the spacing is that at the line, not between the two
+            assert!(gap > 0.7 * MIN_PX, "{} at {gap} px", w[1].value);
+        }
+    }
+
+    #[test]
     fn zooming_refines_and_culls() {
-        let w = Some((C64::new(-0.02, -0.02), C64::new(0.02, 0.02)));
-        let g = build(&GridParams {
-            scale: 30_000.0,
-            min_px: 24.0,
-            label_px: 48.0,
-            window: w,
-        });
+        let g = build(30_000.0, square(-0.02, 0.02));
         assert!(!g.is_empty() && g.len() < 400, "{} lines", g.len());
         // every line passes near the window
         assert!(g
             .iter()
             .all(|l| l.family == Family::Reactance || (l.value - 1.0).abs() < 0.2));
         // window off the chart: nothing
-        let off = Some((C64::new(2.0, 2.0), C64::new(3.0, 3.0)));
-        assert!(build(&GridParams {
-            scale: 300.0,
-            min_px: 24.0,
-            label_px: 48.0,
-            window: off
-        })
-        .is_empty());
+        assert!(build(300.0, square(2.0, 3.0)).is_empty());
     }
 }

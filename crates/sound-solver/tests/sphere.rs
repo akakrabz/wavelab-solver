@@ -1,9 +1,13 @@
 //! A rigid sphere against its exact series.
 
+mod common;
+
+use common::{directions, far, one, power_far, rms};
 use parts::{norm, scale, Mesh, V3};
-use sound_solver::{Air, Options, Source, Stop, System, C64};
+use sound_solver::{Air, Options, Progress, Source, Stop, System, C64};
 use std::f64::consts::PI;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
 /// A subdivided icosahedron of radius `a`.
 fn sphere(a: f64, halvings: usize) -> Mesh {
@@ -121,23 +125,6 @@ fn scattered(ka: f64, c: f64) -> C64 {
     -sum / ka
 }
 
-fn directions() -> Vec<V3> {
-    let mut out = vec![];
-    for i in 0..19 {
-        for l in 0..8 {
-            let (t, p) = (PI * i as f64 / 18.0, PI * l as f64 / 4.0 + 0.1);
-            out.push([t.sin() * p.cos(), t.sin() * p.sin(), t.cos()]);
-        }
-    }
-    out
-}
-
-fn rms(got: &[C64], want: &[C64]) -> f64 {
-    let off: f64 = got.iter().zip(want).map(|(a, b)| (a - b).norm_sqr()).sum();
-    let all: f64 = want.iter().map(|b| b.norm_sqr()).sum();
-    (off / all).sqrt()
-}
-
 fn build(mesh: Mesh, ka: f64, a: f64) -> System {
     let air = Air::default();
     let f = ka / a * air.c / (2.0 * PI);
@@ -167,15 +154,15 @@ fn plane_error(ka: f64, halvings: usize) -> (f64, f64, f64) {
         from,
         pressure: C64::new(1.0, 0.0),
     };
-    let on = s.solve(&[source], &Stop::default()).unwrap().remove(0);
+    let on = one(&s, source);
     let want: Vec<C64> = s
         .mesh
         .nodes
         .iter()
         .map(|&x| on_sphere(ka, parts::dot(x, from) / norm(x)))
         .collect();
-    let to = directions();
-    let far = s.far(&on, &to);
+    let to = directions(150);
+    let far = far(&s, &on, &to);
     let far_want: Vec<C64> = to
         .iter()
         .map(|&d| a * scattered(ka, parts::dot(d, from)))
@@ -270,10 +257,7 @@ fn point_source_on_and_near_a_sphere() {
         } else {
             scale(out, a * (1.0 + gap))
         };
-        let on = s
-            .solve(&[Source::Point { at, flow }], &Stop::default())
-            .unwrap()
-            .remove(0);
+        let on = one(&s, Source::Point { at, flow });
         let r0 = a * (1.0 + gap);
         let cos = |x: V3| parts::dot(x, out) / norm(x);
         // where the series converges well
@@ -285,12 +269,12 @@ fn point_source_on_and_near_a_sphere() {
             .iter()
             .map(|&i| from_point(k, a, r0, cos(s.mesh.nodes[i]), wrho).0)
             .collect();
-        let to = directions();
+        let to = directions(150);
         let far_want: Vec<C64> = to
             .iter()
             .map(|&d| from_point(k, a, r0, cos(d), wrho).1)
             .collect();
-        let far = s.far(&on, &to);
+        let far = far(&s, &on, &to);
         let (near, off) = (rms(&got, &want), rms(&far, &far_want));
         println!("source {gap} radii above: surface {near:.2e} far {off:.2e}");
         assert!(
@@ -308,28 +292,6 @@ fn point_source_on_and_near_a_sphere() {
     }
 }
 
-/// Power through a large sphere: ∫ |F|²/(2ρc) over all directions, exact for smooth F.
-fn power_far(s: &System, on: &sound_solver::Surface) -> f64 {
-    let n = 40;
-    let mut sum = 0.0;
-    let mut to = vec![];
-    let mut w = vec![];
-    for i in 0..n {
-        for l in 0..2 * n {
-            // equal steps in height carry equal areas
-            let z: f64 = -1.0 + (2.0 * i as f64 + 1.0) / n as f64;
-            let r = (1.0 - z * z).sqrt();
-            let p = PI * l as f64 / n as f64;
-            to.push([r * p.cos(), r * p.sin(), z]);
-            w.push(4.0 * PI / (2 * n * n) as f64);
-        }
-    }
-    for (f, w) in s.far(on, &to).iter().zip(w) {
-        sum += w * f.norm_sqr();
-    }
-    sum / (2.0 * s.air.rho * s.air.c)
-}
-
 #[test]
 fn near_far_inside_and_swapped() {
     let mesh = sphere(0.01, 2);
@@ -345,10 +307,10 @@ fn near_far_inside_and_swapped() {
     assert!((a - b).norm() < 0.01 * a.norm(), "{a} {b}");
 
     // the far field is the field far away
-    let k = s.wavenumber();
-    for d in directions().into_iter().step_by(7) {
+    let k = 2.0 / 0.01;
+    for d in directions(20) {
         let r = 2000.0;
-        let far = s.far(&on[0], &[d])[0] * C64::from_polar(1.0 / r, -k * r);
+        let far = far(&s, &on[0], &[d])[0] * C64::from_polar(1.0 / r, -k * r);
         let near = s.field(&on[0], &[scale(d, r)])[0];
         assert!(
             (far - near).norm() < 1e-3 * near.norm().max(1e-3 * far.norm()),
@@ -361,10 +323,6 @@ fn near_far_inside_and_swapped() {
         let [a, b, c] = s.mesh.corners(t);
         scale(parts::add(parts::add(a, b), c), 1.0 / 3.0)
     };
-    assert_eq!(
-        s.inside(&[[0.0; 3], x, [0.0, 0.0, 0.0105]]),
-        [true, false, false]
-    );
     assert_eq!(
         s.field(&on[0], &[[0.0; 3], [0.001, 0.002, -0.003]]),
         [C64::new(0.0, 0.0); 2]
@@ -390,52 +348,35 @@ fn near_far_inside_and_swapped() {
 fn stops_soon_and_says_what_is_wrong() {
     let stop = Stop::default();
     let mesh = Arc::new(sphere(0.01, 4));
-    let clock = std::time::Instant::now();
-    let halt = |p: sound_solver::Progress| {
+    let at = OnceLock::new();
+    let watch = |p: Progress| {
         if p.done > 0.05 {
             stop.stop();
+            at.get_or_init(Instant::now);
         }
     };
-    let at = std::sync::Mutex::new(None);
-    let watch = |p: sound_solver::Progress| {
-        halt(p);
-        if stop.stopped() {
-            at.lock().unwrap().get_or_insert(std::time::Instant::now());
-        }
-    };
-    let run = System::build(
-        mesh,
-        Air::default(),
-        40e3,
-        &Options::default(),
-        &watch,
-        &stop,
-    );
+    let options = Options::default();
+    let run = System::build(mesh, Air::default(), 40e3, &options, &watch, &stop);
     assert_eq!(run.err().as_deref(), Some(Stop::WORDS));
-    let late = at.lock().unwrap().map(|t| t.elapsed().as_secs_f64());
-    println!(
-        "stopped after {late:?} s of {:.2} s",
-        clock.elapsed().as_secs_f64()
-    );
-    assert!(late.is_some_and(|t| t < 0.5));
+    let late = at.get().unwrap().elapsed().as_secs_f64();
+    assert!(late < 0.5, "{late}");
 
     let s = build(sphere(0.01, 1), 1.0, 0.01);
     let ask = |source| s.solve(&[source], &Stop::default()).unwrap_err();
     let flow = C64::new(1.0, 0.0);
-    println!(
-        "{}",
-        ask(Source::Point {
-            at: [0.001; 3],
-            flow
-        })
-    );
-    println!(
-        "{}",
-        ask(Source::Piston {
-            at: [0.0, 0.0, 0.02],
-            facing: [0.0, 0.0, 1.0],
-            radius: 1e-3,
-            velocity: flow
-        })
+    let why = ask(Source::Point {
+        at: [0.001; 3],
+        flow,
+    });
+    assert_eq!(why, "the source at 1.00, 1.00, 1.00 mm is inside a body");
+    let why = ask(Source::Piston {
+        at: [0.0, 0.0, 0.02],
+        facing: [0.0, 0.0, 1.0],
+        radius: 1e-3,
+        velocity: flow,
+    });
+    assert!(
+        why.contains("at 0.00, 0.00, 20.00 mm is not in a face"),
+        "{why}"
     );
 }

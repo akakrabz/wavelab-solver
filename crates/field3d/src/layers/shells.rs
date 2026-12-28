@@ -7,15 +7,16 @@ use egui::{Color32, ColorImage, RichText, TextureHandle, TextureOptions, Ui};
 use lab_ui::knobs::Slider;
 use lab_ui::scene3d::{ColourBar, Corner, Scene, V3};
 use lab_ui::settings::{Fields, Flag, Num, OneOf};
-use lab_ui::{NumberBox, Palette};
-use rf_core::C64;
+use lab_ui::{fmt, NumberBox, Palette};
+use rf_core::{poynting, CVec3, C64};
 use std::cell::RefCell;
 use std::f64::consts::{PI, TAU};
 use std::ops::RangeInclusive;
 
-use super::flow::{add, dot, exit_distance, extent, len, mean_flow, smooth, sub, unit, P3};
-use super::{Layer, LayerCtx};
-use crate::model::FieldSource;
+use super::flow::{extent, smooth};
+use super::{Layer, LayerCtx, Rows};
+use crate::source::FieldSource;
+use crate::vec3::{across, dot, exit_distance, len, step, sub, unit, P3};
 
 const OPACITY: RangeInclusive<f32> = 0.1..=1.0;
 /// Lowest level of the pattern, dB.
@@ -85,26 +86,23 @@ impl Grid {
 /// Far-field phasors along û, ×R e^{jkR}.
 ///
 /// û: toward the wire axis, ⟂ r̂.
-fn far_phasors(src: &dyn FieldSource, c: P3, dirs: &[P3]) -> Vec<C64> {
-    let pts: Vec<P3> = dirs.iter().map(|d| add(c, *d, FAR)).collect();
+fn far_phasors(src: &FieldSource, c: P3, dirs: &[P3]) -> Vec<C64> {
+    let pts: Vec<P3> = dirs.iter().map(|d| step(c, *d, FAR)).collect();
     let back = C64::from_polar(FAR, TAU * FAR);
-    let zero = C64::new(0.0, 0.0);
-    let mut e = vec![[zero; 3]; pts.len()];
-    match src.elements().first() {
-        Some(g) if src.fill_e(&pts, &mut e) => e
-            .iter()
-            .zip(dirs)
-            .map(|(e, d)| {
-                let mut u = add(g.axis, *d, -dot(g.axis, *d));
-                if len(u) < 1e-9 {
-                    u = [1.0, 0.0, 0.0];
-                }
-                let u = unit(u);
-                (e[0] * u[0] + e[1] * u[1] + e[2] * u[2]) * back
-            })
-            .collect(),
-        _ => pts.iter().map(|p| src.scalar(*p) * back).collect(),
+    let mut e = vec![[C64::ZERO; 3]; pts.len()];
+    if !src.fill_e(&pts, &mut e) {
+        return pts.iter().map(|p| src.scalar(*p) * back).collect();
     }
+    let along = |(e, d): (&CVec3, &P3)| {
+        let u = across(src.axis, *d);
+        let u = if len(u) < 1e-9 {
+            [1.0, 0.0, 0.0]
+        } else {
+            unit(u)
+        };
+        (e[0] * u[0] + e[1] * u[1] + e[2] * u[2]) * back
+    };
+    e.iter().zip(dirs).map(along).collect()
 }
 
 /// Wrap to (−½, ½] cycles.
@@ -131,14 +129,13 @@ fn crest(t: f32, ph: f32) -> f32 {
 /// Room for a box-clipped quad.
 const CLIP: usize = 10;
 
-/// Clip a polygon to the box.
+/// Clip a polygon to the box of ±`half`.
 ///
 /// Returns the new vertex count.
-fn clip_box(poly: &mut [(V3, f32); CLIP], mut n: usize, min: V3, max: V3) -> usize {
-    let get = |p: &V3, k: usize| [p.x, p.y, p.z][k];
+fn clip_box(poly: &mut [(V3, f32); CLIP], mut n: usize, half: f32) -> usize {
     for k in 0..3 {
-        for (lim, s) in [(get(&min, k), 1.0), (get(&max, k), -1.0)] {
-            let side = |p: &V3| s * (get(p, k) - lim);
+        for s in [1.0, -1.0] {
+            let side = |p: &V3| s * [p.x, p.y, p.z][k] + half;
             if poly[..n].iter().all(|p| side(&p.0) >= 0.0) {
                 continue;
             }
@@ -187,14 +184,10 @@ struct Nodes {
     base: Vec<f32>,
 }
 
-/// Walls that `p` lies beyond.
-fn beyond(p: V3, min: V3, max: V3) -> u8 {
-    (p.x < min.x) as u8
-        | ((p.x > max.x) as u8) << 1
-        | ((p.y < min.y) as u8) << 2
-        | ((p.y > max.y) as u8) << 3
-        | ((p.z < min.z) as u8) << 4
-        | ((p.z > max.z) as u8) << 5
+/// Walls of the box of ±`half` that `p` lies beyond.
+fn beyond(p: V3, half: f32) -> u8 {
+    let past = [p.x, -p.x, p.y, -p.y, p.z, -p.z].map(|x| x < -half);
+    (0..6).fold(0, |bits, k| bits | u8::from(past[k]) << k)
 }
 
 /// Translucent colour; glows on dark themes.
@@ -210,23 +203,15 @@ fn glow(c: Color32, a: f32, dark: bool) -> Color32 {
     }
 }
 
-/// Inside distance to the nearest wall.
-fn wall_gap(p: P3, min: P3, max: P3) -> f64 {
-    (0..3)
-        .map(|k| (p[k] - min[k]).min(max[k] - p[k]))
-        .fold(f64::INFINITY, f64::min)
-}
-
 pub struct Shells {
-    on: bool,
-    pub shells: bool,
+    shells: bool,
     /// Crests and troughs, every λ/2.
     pub half_step: bool,
-    pub opacity: f32,
+    opacity: f32,
     /// Brightness ∝ |E|², not |E|.
-    pub power: bool,
+    power: bool,
     pub canvas: Canvas,
-    pub floor_db: f32,
+    floor_db: f32,
     // caches below
     grid: Grid,
     /// Far amplitude, max 1.
@@ -260,14 +245,12 @@ pub struct Shells {
     /// Rebuilt this frame: refine later.
     fresh: bool,
     coarse: bool,
-    scalar_only: bool,
     pal: Palette,
 }
 
 impl Default for Shells {
     fn default() -> Self {
         Self {
-            on: false,
             shells: true,
             half_step: false,
             opacity: 0.35,
@@ -295,7 +278,6 @@ impl Default for Shells {
             scan: None,
             fresh: false,
             coarse: false,
-            scalar_only: false,
             pal: Palette::new(true),
         }
     }
@@ -306,14 +288,13 @@ fn wall(w: usize) -> (usize, f64) {
     (w / 2, if w.is_multiple_of(2) { -1.0 } else { 1.0 })
 }
 
-/// Point (u, v ∈ 0…1), wall `w`.
-fn wall_point(w: usize, u: f64, v: f64, min: P3, max: P3, out: f64) -> P3 {
+/// Point (u, v ∈ 0…1) on wall `w` of the box of ±`half`, `out` beyond it.
+fn wall_point(w: usize, u: f64, v: f64, half: f64, out: f64) -> P3 {
     let (k, s) = wall(w);
-    let (a, b) = ((k + 1) % 3, (k + 2) % 3);
     let mut p = [0.0; 3];
-    p[k] = if s > 0.0 { max[k] + out } else { min[k] - out };
-    p[a] = min[a] + u * (max[a] - min[a]);
-    p[b] = min[b] + v * (max[b] - min[b]);
+    p[k] = s * (half + out);
+    p[(k + 1) % 3] = (2.0 * u - 1.0) * half;
+    p[(k + 2) % 3] = (2.0 * v - 1.0) * half;
     p
 }
 
@@ -333,13 +314,13 @@ fn to_db(v: &mut [f32]) {
 
 /// Power density along the normals, ≥ 0.
 fn flux(ctx: &LayerCtx, pts: &[P3], normal: impl Fn(usize) -> P3, out: &mut Vec<f32>) {
-    let (src, c) = (ctx.source, ctx.emitter);
-    let zero = [C64::new(0.0, 0.0); 3];
+    let (src, c) = (&ctx.source, ctx.emitter);
+    let zero = [C64::ZERO; 3];
     let (mut e, mut h) = (vec![zero; pts.len()], vec![zero; pts.len()]);
     ctx.spend(pts.len());
     if src.fill_eh(pts, &mut e, &mut h) {
         let s = e.iter().zip(&h).enumerate();
-        out.extend(s.map(|(i, (e, h))| dot(mean_flow(e, h), normal(i)).max(0.0) as f32));
+        out.extend(s.map(|(i, (e, h))| dot(poynting(e, h), normal(i)).max(0.0) as f32));
     } else {
         out.extend(pts.iter().enumerate().map(|(i, p)| {
             let cos = dot(unit(sub(*p, c)), normal(i)).max(0.0);
@@ -366,8 +347,7 @@ impl Scan {
 }
 
 impl Shells {
-    #[allow(clippy::needless_range_loop)]
-    fn build_shells(&mut self, src: &dyn FieldSource) {
+    fn build_shells(&mut self, src: &FieldSource) {
         self.faces.clear();
         if !self.shells {
             return;
@@ -379,12 +359,8 @@ impl Shells {
         if top > 0.0 {
             self.amp.iter_mut().for_each(|a| *a /= top);
         }
-        let k = self.power;
-        self.weight = self
-            .amp
-            .iter()
-            .map(|a| if k { a * a } else { *a })
-            .collect();
+        let bright = |a: &f32| if self.power { a * a } else { *a };
+        self.weight = self.amp.iter().map(bright).collect();
         for v in self.grid.quads() {
             let a = v.map(|i| self.amp[i as usize]);
             // reference: brightest corner
@@ -395,9 +371,9 @@ impl Shells {
             let phase = self.phase[v[r] as usize];
             let mut d = v.map(|i| wrap(self.phase[i as usize] - phase));
             let null = d.map(|d| d.abs() > 0.25);
-            for k in 0..4 {
-                if null[k] {
-                    d[k] = 0.0;
+            for (d, null) in d.iter_mut().zip(null) {
+                if null {
+                    *d = 0.0;
                 }
             }
             if (0..4).all(|k| null[k] || self.weight[v[k] as usize] < DIM) {
@@ -419,7 +395,7 @@ impl Shells {
     /// Far phasor per grid direction.
     ///
     /// Poles and seam computed once.
-    fn far_field(&self, src: &dyn FieldSource) -> Vec<C64> {
+    fn far_field(&self, src: &FieldSource) -> Vec<C64> {
         let (nt, w) = (self.grid.nt, self.grid.np + 1);
         let twin = |i: usize| match (i / w, i % w) {
             (0, _) => 0,
@@ -431,7 +407,7 @@ impl Shells {
         let own: Vec<usize> = (0..n).filter(|i| twin(*i) == *i).collect();
         let dirs: Vec<P3> = own.iter().map(|i| self.grid.dirs[*i]).collect();
         let f = far_phasors(src, self.centre, &dirs);
-        let mut out = vec![C64::new(0.0, 0.0); n];
+        let mut out = vec![C64::ZERO; n];
         for (i, f) in own.iter().zip(f) {
             out[*i] = f;
         }
@@ -444,10 +420,12 @@ impl Shells {
     /// Power density through the sphere.
     fn build_sphere(&mut self, ctx: &LayerCtx) {
         let c = self.centre;
-        self.sphere_r = (0.94 * wall_gap(c, ctx.min, ctx.max)).max(0.2);
+        // just inside the nearest wall
+        let far = c.iter().fold(0.0, |m: f64, x| m.max(x.abs()));
+        self.sphere_r = (0.94 * (ctx.half - far)).max(0.2);
         let r = self.sphere_r;
         let dirs = &self.grid.dirs;
-        let pts: Vec<P3> = dirs.iter().map(|d| add(c, *d, r)).collect();
+        let pts: Vec<P3> = dirs.iter().map(|d| step(c, *d, r)).collect();
         let mut out = Vec::with_capacity(pts.len());
         flux(ctx, &pts, |i| dirs[i], &mut out);
         out.iter_mut().for_each(|x| *x *= (r * r) as f32);
@@ -466,7 +444,7 @@ impl Shells {
             .map(|i| {
                 let (w, a, b) = place(i);
                 let (u, v) = (a as f64 / scan.n as f64, b as f64 / scan.n as f64);
-                wall_point(w, u, v, ctx.min, ctx.max, 0.0)
+                wall_point(w, u, v, ctx.half, 0.0)
             })
             .collect();
         let normal = |i: usize| {
@@ -495,7 +473,7 @@ impl Shells {
     }
 
     fn draw_sphere(&self, scene: &mut Scene, ctx: &LayerCtx) {
-        let cam = ctx.camera;
+        let cam = &ctx.camera;
         let ortho = cam.near().is_none();
         let (eye, back) = (cam.eye(), cam.back());
         let c = V3::from_f64(self.centre);
@@ -518,14 +496,14 @@ impl Shells {
     }
 
     fn draw_walls(&self, scene: &mut Scene, ctx: &LayerCtx) {
-        let cam = ctx.camera;
+        let cam = &ctx.camera;
         let ortho = cam.near().is_none();
         let eye = cam.eye().to_f64();
         // just outside: grid lines stay visible
-        let out = 0.004 * (ctx.max[0] - ctx.min[0]);
+        let out = 0.008 * ctx.half;
         for (w, tex) in self.wall_tex.iter().enumerate() {
             let (k, s) = wall(w);
-            let mid = wall_point(w, 0.5, 0.5, ctx.min, ctx.max, 0.0);
+            let mid = wall_point(w, 0.5, 0.5, ctx.half, 0.0);
             let to_eye = if ortho {
                 cam.back().to_f64()
             } else {
@@ -538,7 +516,7 @@ impl Shells {
             let Some(tex) = tex else {
                 continue;
             };
-            let at = |u: f64, v: f64| V3::from_f64(wall_point(w, u, v, ctx.min, ctx.max, out));
+            let at = |u: f64, v: f64| V3::from_f64(wall_point(w, u, v, ctx.half, out));
             let quad = [at(0.0, 0.0), at(1.0, 0.0), at(1.0, 1.0), at(0.0, 1.0)];
             // far walls: always behind the rest
             scene.backdrop_quad(tex.id(), quad, Color32::WHITE, 12);
@@ -574,9 +552,8 @@ impl Shells {
         }
     }
 
-    #[inline(never)]
     fn draw_shells(&self, scene: &mut Scene, ctx: &LayerCtx, t: f64) {
-        let cam = ctx.camera;
+        let cam = &ctx.camera;
         let ortho = cam.near().is_none();
         let (eye, back) = (cam.eye(), cam.back());
         let step = if self.half_step { 0.5 } else { 1.0 };
@@ -589,7 +566,7 @@ impl Shells {
             return;
         }
         let c = V3::from_f64(self.centre);
-        let (min, max) = (V3::from_f64(ctx.min), V3::from_f64(ctx.max));
+        let half = ctx.half as f32;
         let (crest_ink, trough) = (ctx.pal.h, ctx.pal.e);
         let dark = ctx.pal.dark;
         let t = t.rem_euclid(1.0) as f32;
@@ -599,10 +576,7 @@ impl Shells {
             // brighter where seen edge-on
             let edge = (1.0 - self.dirs[i].dot(to_eye).abs()).max(0.0);
             let rim = 0.06 + 0.94 * edge * edge.sqrt();
-            let gap = (p.x - min.x)
-                .min(max.x - p.x)
-                .min((p.y - min.y).min(max.y - p.y))
-                .min((p.z - min.z).min(max.z - p.z));
+            let gap = half - p.x.abs().max(p.y.abs()).max(p.z.abs());
             self.opacity
                 * self.weight[i]
                 * rim
@@ -614,7 +588,7 @@ impl Shells {
             Node {
                 p,
                 a: f32::NAN,
-                out: beyond(p, min, max),
+                out: beyond(p, half),
                 corner: None,
             }
         };
@@ -687,11 +661,9 @@ impl Shells {
                 if any == 0 {
                     let mut q = [Corner::default(); 4];
                     for k in 0..4 {
-                        let v = &mut list[at[k]];
-                        if v.corner.is_none() {
-                            v.corner = Some(scene.corner(v.p, glow(ink, v.a, dark)));
-                        }
-                        q[k] = v.corner.unwrap_or_default();
+                        let Node { p, a, corner, .. } = &mut list[at[k]];
+                        let new = || scene.corner(*p, glow(ink, *a, dark));
+                        q[k] = *corner.get_or_insert_with(new);
                     }
                     scene.face(&q);
                     continue;
@@ -700,7 +672,7 @@ impl Shells {
                 for k in 0..4 {
                     poly[k] = (list[at[k]].p, list[at[k]].a);
                 }
-                let sides = clip_box(&mut poly, 4, min, max);
+                let sides = clip_box(&mut poly, 4, half);
                 if sides < 3 {
                     continue;
                 }
@@ -735,7 +707,6 @@ impl Layer for Shells {
             (Canvas::Walls, "walls"),
         ];
         Box::new(Self {
-            on: s.get("on", self.on, Flag),
             shells: s.get("wavefronts", self.shells, Flag),
             half_step: s.get("every", self.half_step, OneOf(&every)),
             opacity: s.get("opacity", self.opacity, Num(OPACITY, "")),
@@ -746,15 +717,7 @@ impl Layer for Shells {
         })
     }
 
-    fn enabled(&self) -> bool {
-        self.on
-    }
-
-    fn set_enabled(&mut self, on: bool) {
-        self.on = on;
-    }
-
-    fn controls(&mut self, ui: &mut Ui, _ctx: &LayerCtx) -> bool {
+    fn controls(&mut self, ui: &mut Ui, ctx: &LayerCtx) -> bool {
         let before = self.canvas;
         let mut changed = false;
         changed |= ui
@@ -769,7 +732,6 @@ impl Layer for Shells {
             });
             ui.add(
                 Slider::new(&mut self.opacity, OPACITY)
-                    .clamping(egui::SliderClamping::Edits)
                     .text("opacity")
                     .unit("", OPACITY),
             );
@@ -781,7 +743,7 @@ impl Layer for Shells {
             ui.label(
                 RichText::new(format!(
                     "Far-field construction, from r = {} λ: bright where that direction radiates.",
-                    lab_ui::fmt::fixed(self.r_start as f64, 1)
+                    fmt::fixed(self.r_start as f64, 1)
                 ))
                 .weak()
                 .small(),
@@ -798,12 +760,11 @@ impl Layer for Shells {
         if self.canvas != Canvas::Off {
             ui.add(
                 Slider::new(&mut self.floor_db, FLOOR_DB)
-                    .clamping(egui::SliderClamping::Edits)
                     .text("floor")
                     .suffix(" dB")
                     .unit("dB", FLOOR_DB),
             );
-            if self.scalar_only {
+            if !ctx.source.has_vectors() {
                 ui.label(RichText::new("Scalar model: |ψ|².").weak().small());
             }
         }
@@ -811,11 +772,10 @@ impl Layer for Shells {
     }
 
     fn rebuild(&mut self, ctx: &LayerCtx) {
-        let src = ctx.source;
+        let src = &ctx.source;
         self.centre = ctx.emitter;
-        self.scalar_only = src.eh(add(ctx.emitter, [0.3, 0.2, 0.9], 1.0)).is_none();
         // arrays have finer lobes
-        let fine = if src.elements().len() >= 4 { 36 } else { 26 };
+        let fine = if src.elements.len() >= 4 { 36 } else { 26 };
         // coarse only if full would lag
         let heavy = 2 * fine * fine > ctx.points_per_frame() / 2;
         self.coarse = ctx.interacting && heavy;
@@ -827,20 +787,10 @@ impl Layer for Shells {
         // past the reactive near field
         self.r_start = (extent(src, ctx.emitter) + 1.0) as f32;
         let c = self.centre;
-        self.r_end = (0..8)
-            .map(|i| {
-                let corner = [0, 1, 2].map(|k| {
-                    if i >> k & 1 == 1 {
-                        ctx.max[k]
-                    } else {
-                        ctx.min[k]
-                    }
-                });
-                len(sub(corner, c))
-            })
-            .fold(0.0, f64::max) as f32;
+        // to the farthest corner
+        self.r_end = len(c.map(|x| x.abs() + ctx.half)) as f32;
         self.reach.clear();
-        let wall = |d: &P3| exit_distance(c, *d, ctx.min, ctx.max) as f32;
+        let wall = |d: &P3| exit_distance(c, *d, ctx.half) as f32;
         self.reach.extend(self.grid.dirs.iter().map(wall));
         self.build_shells(src);
         ctx.spend(self.grid.dirs.len());
@@ -911,28 +861,20 @@ impl Layer for Shells {
         })
     }
 
-    fn readout(&self, _ctx: &LayerCtx) -> Vec<(String, String)> {
-        let mut rows = Vec::new();
+    fn readout(&self, _ctx: &LayerCtx) -> Rows {
+        let mut rows = Rows::new();
         if self.shells {
-            rows.push((
-                "Wavefronts".into(),
-                format!(
-                    "every {}, from {} λ",
-                    if self.half_step { "λ/2" } else { "λ" },
-                    lab_ui::fmt::fixed(self.r_start as f64, 1)
-                ),
-            ));
+            let every = if self.half_step { "λ/2" } else { "λ" };
+            let from = fmt::fixed(self.r_start as f64, 1);
+            rows.push(("Wavefronts", format!("every {every}, from {from} λ")));
         }
         match self.canvas {
             Canvas::Off => {}
-            Canvas::Sphere => rows.push((
-                "Pattern sphere".into(),
-                format!(
-                    "radial S·r², r = {} λ",
-                    lab_ui::fmt::fixed(self.sphere_r, 2)
-                ),
-            )),
-            Canvas::Walls => rows.push(("Pattern walls".into(), "S into wall, dB re max".into())),
+            Canvas::Sphere => {
+                let r = fmt::fixed(self.sphere_r, 2);
+                rows.push(("Pattern sphere", format!("radial S·r², r = {r} λ")));
+            }
+            Canvas::Walls => rows.push(("Pattern walls", "S into wall, dB re max".into())),
         }
         rows
     }
@@ -949,70 +891,37 @@ impl Layer for Shells {
         }
         (!parts.is_empty()).then(|| parts.join(", "))
     }
-
-    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::ctx_for;
     use super::*;
-    use crate::model::Pose;
-    use crate::source::make_source;
-    use lab_ui::scene3d::Camera;
-    use rf_core::{Antenna, ArrayAxis, Element, LinearArray, Taper};
+    use crate::presets::row;
+    use crate::vec3::scale;
+    use lab_ui::scene3d::v3;
+    use rf_core::{Antenna, Element};
 
-    fn row(n: usize, d: f64, deg: f64) -> Antenna {
-        Antenna {
-            element: Element::Dipole { len_wl: 0.5 },
-            array: LinearArray {
-                n,
-                spacing_wl: d,
-                phase: deg.to_radians(),
-                axis: ArrayAxis::X,
-                taper: Taper::Uniform,
-            },
-        }
-    }
-
-    fn built(ant: &Antenna, half: f64, canvas: Canvas) -> Shells {
-        let src = make_source(ant, &Pose::default());
-        let cam = Camera::new(V3::ZERO, 0.0, 0.3, 10.0);
-        let ctx = LayerCtx {
-            source: src.as_ref(),
-            half,
-            min: [-half; 3],
-            max: [half; 3],
-            wavelength_m: 1.0,
-            pal: Palette::new(true),
-            generation: 1,
-            camera: &cam,
-            emitter: [0.0; 3],
-            interacting: false,
-            beam: None,
-            budget: std::cell::Cell::new(LayerCtx::BUDGET),
-        };
+    fn built(ant: Antenna, half: f64, canvas: Canvas) -> Shells {
         let mut s = Shells {
             canvas,
             ..Default::default()
         };
-        s.rebuild(&ctx);
+        s.rebuild(&ctx_for(ant, half));
         s
     }
 
     #[test]
     fn crests_match_the_exact_field() {
-        let ant = Antenna::single(Element::Dipole { len_wl: 0.5 });
-        let src = make_source(&ant, &Pose::default());
+        let src = ctx_for(Antenna::single(Element::Dipole { len_wl: 0.5 }), 4.0).source;
         let d = unit([0.8, 0.3, 0.5]);
-        let f = far_phasors(src.as_ref(), [0.0; 3], &[d])[0];
+        let f = far_phasors(&src, [0.0; 3], &[d])[0];
         let phase = (f.arg() / TAU) as f32;
         let t = 0.3;
         let r = crest(t as f32, phase) as f64 + 5.0;
         // exact Re{Ez e^{jωt}}·r near r
         let probe = |x: f64| {
-            let [e, _] = src.eh(add([0.0; 3], d, x)).unwrap();
+            let [e, _] = src.eh(scale(d, x)).unwrap();
             (e[2] * C64::from_polar(1.0, TAU * t)).re * x
         };
         let best = (0..=60)
@@ -1028,7 +937,7 @@ mod tests {
 
     #[test]
     fn steered_brightness_and_cardioid_null() {
-        let s = built(&row(8, 0.5, -90.0), 5.0, Canvas::Off);
+        let s = built(row(8, 0.5, -90.0), 5.0, Canvas::Off);
         let (i, _) = s
             .amp
             .iter()
@@ -1037,7 +946,7 @@ mod tests {
         // cone about x, cos γ = ½
         let cx = s.grid.dirs[i][0];
         assert!((cx - 0.5).abs() < 0.06, "{cx}");
-        let c = built(&row(2, 0.25, -90.0), 3.0, Canvas::Off);
+        let c = built(row(2, 0.25, -90.0), 3.0, Canvas::Off);
         let dark = c
             .faces
             .iter()
@@ -1049,102 +958,33 @@ mod tests {
 
     #[test]
     fn walls_show_the_doughnut() {
-        let s = built(&Antenna::single(Element::Hertzian), 3.0, Canvas::Walls);
+        let s = built(Antenna::single(Element::Hertzian), 3.0, Canvas::Walls);
         let n = s.wall_n;
         let mid = |w: usize| s.wall_db[w * (n + 1) * (n + 1) + (n / 2) * (n + 1) + n / 2];
         // walls 0..3: x, y; 4, 5: z
         assert!(mid(1) > -0.5, "{}", mid(1));
         assert!(mid(5) < -25.0, "{}", mid(5));
-        let p = built(&Antenna::single(Element::Hertzian), 3.0, Canvas::Sphere);
+        let p = built(Antenna::single(Element::Hertzian), 3.0, Canvas::Sphere);
         assert!((p.sphere_r - 2.82).abs() < 1e-9);
         assert!(p.sphere_db.iter().all(|x| *x <= 1e-4));
     }
-}
-
-#[cfg(test)]
-mod timing {
-    use super::*;
-    use crate::model::Pose;
-    use crate::source::make_source;
-    use lab_ui::scene3d::Camera;
-    use rf_core::{Antenna, ArrayAxis, Element, LinearArray, Taper};
-
-    #[test]
-    fn shells_rebuild_and_draw_time() {
-        let ant = Antenna {
-            element: Element::Dipole { len_wl: 0.5 },
-            array: LinearArray {
-                n: 8,
-                spacing_wl: 0.5,
-                phase: -1.5,
-                axis: ArrayAxis::X,
-                taper: Taper::Uniform,
-            },
-        };
-        let src = make_source(&ant, &Pose::default());
-        let mut cam = Camera::new(V3::ZERO, 0.6, 0.4, 20.0);
-        cam.set_viewport(egui::Rect::from_min_size(
-            egui::pos2(0.0, 0.0),
-            egui::vec2(900.0, 640.0),
-        ));
-        for (half, worst) in [(5.0, true), (5.0, false), (3.0, false)] {
-            let ctx = LayerCtx {
-                source: src.as_ref(),
-                half,
-                min: [-half; 3],
-                max: [half; 3],
-                wavelength_m: 1.0,
-                pal: Palette::new(true),
-                generation: 1,
-                camera: &cam,
-                emitter: [0.0; 3],
-                interacting: false,
-                beam: None,
-                budget: std::cell::Cell::new(LayerCtx::BUDGET),
-            };
-            let mut s = Shells {
-                canvas: if worst { Canvas::Walls } else { Canvas::Off },
-                half_step: worst,
-                ..Default::default()
-            };
-            let t0 = std::time::Instant::now();
-            s.rebuild(&ctx);
-            let ms = t0.elapsed().as_secs_f64() * 1e3;
-            let mut scene = Scene::new(cam);
-            let t1 = std::time::Instant::now();
-            s.draw(&mut scene, &ctx, 0.3);
-            let draw = t1.elapsed().as_secs_f64() * 1e3;
-            println!(
-                "shells half {half} worst {worst}: rebuild {ms:.0} ms, draw {draw:.2} ms, {} items",
-                scene.len()
-            );
-        }
-    }
-}
-
-#[cfg(test)]
-mod clip_tests {
-    use super::*;
 
     #[test]
     fn clip_square_by_box() {
-        let mut poly = [(V3::ZERO, 1.0f32); CLIP];
-        let sq = [
-            [-1.0, -1.0, 0.0],
-            [3.0, -1.0, 0.0],
-            [3.0, 1.0, 0.0],
-            [-1.0, 1.0, 0.0],
-        ];
-        for k in 0..4 {
-            poly[k] = (V3::from_f64(sq[k]), k as f32);
-        }
-        let n = clip_box(&mut poly, 4, V3::ONE * -2.0, V3::ONE * 2.0);
-        assert_eq!(n, 4);
-        assert!(poly[..n].iter().all(|(p, _)| p.x <= 2.0 + 1e-6));
+        let square = |x: f32| {
+            let mut poly = [(V3::ZERO, 1.0f32); CLIP];
+            for (p, (a, b)) in
+                poly.iter_mut()
+                    .zip([(0.0, -1.0), (4.0, -1.0), (4.0, 1.0), (0.0, 1.0)])
+            {
+                p.0 = v3(x + a, b, 0.0);
+            }
+            poly
+        };
+        let mut poly = square(-1.0);
+        assert_eq!(clip_box(&mut poly, 4, 2.0), 4);
+        assert!(poly[..4].iter().all(|(p, _)| p.x <= 2.0 + 1e-6));
         // fully outside: nothing left
-        for k in 0..4 {
-            poly[k] = (V3::from_f64([sq[k][0] + 10.0, sq[k][1], 0.0]), 0.0);
-        }
-        assert_eq!(clip_box(&mut poly, 4, V3::ONE * -2.0, V3::ONE * 2.0), 0);
+        assert_eq!(clip_box(&mut square(9.0), 4, 2.0), 0);
     }
 }

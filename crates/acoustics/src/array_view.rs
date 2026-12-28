@@ -49,7 +49,6 @@ impl Way {
             Way::Calibrated => Mode::Corrected(taper),
             Way::Sharp => Mode::Sharp {
                 loading: look.loading,
-                smooth: 0,
             },
         }
     }

@@ -2,23 +2,26 @@
 //!
 //! Scalar model: a spherical wave per element.
 
-use egui::{pos2, vec2, Align2, Color32, ColorImage, Rect, Shape, Stroke, TextureOptions, Ui};
+use egui::{
+    pos2, vec2, Align2, Color32, ColorImage, Rect, Shape, Stroke, TextureId, TextureOptions, Ui,
+};
 use lab_ui::plot::tick_label;
-use lab_ui::{fmt, Plot};
+use lab_ui::{fmt, Palette, Plot};
 use rf_core::{Antenna, ArrayAxis, Element};
 use std::f64::consts::TAU;
 
+use crate::jpole::hook;
 use crate::state::{AntennaState, Plane, Solved};
 
 /// Texture side in pixels.
-pub const SIDE: usize = 256;
+const SIDE: usize = 256;
 
 /// Phasors on the map grid.
-pub struct Wave {
+pub(crate) struct Wave {
     ant: Antenna,
     plane: Plane,
     /// Half width of the map, wavelengths.
-    pub half: f64,
+    half: f64,
     re: Vec<f32>,
     im: Vec<f32>,
     /// Distance from the origin, wavelengths.
@@ -29,8 +32,8 @@ pub struct Wave {
 }
 
 /// Half width that holds the array.
-pub fn half_span(ant: &Antenna) -> f64 {
-    let aperture = (ant.array.n.max(1) - 1) as f64 * ant.array.spacing_wl;
+fn half_span(ant: &Antenna) -> f64 {
+    let aperture = (ant.array.n - 1) as f64 * ant.array.spacing_wl;
     // whole wavelengths: no zoom jitter
     (0.5 * aperture + 3.5).ceil().clamp(4.0, 22.0)
 }
@@ -123,6 +126,43 @@ impl Wave {
         };
         ColorImage::new([SIDE, SIDE], pixels)
     }
+
+    /// The map after `t` periods, painted again if something changed.
+    fn texture(
+        &mut self,
+        ui: &Ui,
+        pal: &Palette,
+        t: f64,
+        peak: f32,
+        compensate: bool,
+    ) -> TextureId {
+        let key = (t.to_bits(), compensate, pal.key());
+        if let Some(tex) = self.texture.as_ref().filter(|_| self.painted == Some(key)) {
+            return tex.id();
+        }
+        self.painted = Some(key);
+        let lut: Vec<Color32> = (0..=254)
+            .map(|i| pal.diverging(i as f32 / 127.0 - 1.0))
+            .collect();
+        // raw: full colour at half/2
+        let gain = if compensate {
+            1.0 / peak
+        } else {
+            0.5 * self.half as f32 / peak
+        };
+        let image = self.image(TAU * t, gain, compensate, &lut);
+        let options = TextureOptions::LINEAR;
+        match &mut self.texture {
+            Some(tex) => {
+                tex.set(image, options);
+                tex.id()
+            }
+            None => {
+                let new = ui.ctx().load_texture("antenna_wave", image, options);
+                self.texture.insert(new).id()
+            }
+        }
+    }
 }
 
 impl AntennaState {
@@ -146,104 +186,24 @@ pub fn draw(ui: &mut Ui, st: &mut AntennaState, sol: &Solved, outer: Rect) {
     let compensate = st.show.compensate;
     let marks = st.show.marks;
     let t = st.clock.t;
-    let peak = sol.rad.peak as f32;
     let wave = st.wave_for(sol);
     let half = wave.half;
     let plot = Plot::new(ui, frame, (-half, half), (-half, half));
     let pal = plot.pal;
-
-    // refresh the texture when needed
-    let key = (t.to_bits(), compensate, pal.key());
-    if wave.painted != Some(key) || wave.texture.is_none() {
-        let lut: Vec<Color32> = (0..=254)
-            .map(|i| pal.diverging(i as f32 / 127.0 - 1.0))
-            .collect();
-        // raw: full colour at half/2
-        let gain = if compensate {
-            1.0 / peak
-        } else {
-            0.5 * half as f32 / peak
-        };
-        let image = wave.image(TAU * t, gain, compensate, &lut);
-        match &mut wave.texture {
-            Some(tex) => tex.set(image, TextureOptions::LINEAR),
-            None => {
-                let tex = ui
-                    .ctx()
-                    .load_texture("antenna_wave", image, TextureOptions::LINEAR);
-                wave.texture = Some(tex);
-            }
-        }
-        wave.painted = Some(key);
-    }
+    let map = wave.texture(ui, &pal, t, sol.rad.peak as f32, compensate);
 
     plot.background();
     plot.x_axis("x / λ", tick_label);
-    let vertical = match plane {
+    plot.y_axis(match plane {
         Plane::Xz => "z / λ",
         Plane::Xy => "y / λ",
-    };
-    plot.y_axis(vertical);
-    if let Some(tex) = &wave.texture {
-        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-        plot.clipped().image(tex.id(), frame, uv, Color32::WHITE);
+    });
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    plot.clipped().image(map, frame, uv, Color32::WHITE);
+    if marks && sol.ant.array.n > 1 {
+        lobes(&plot, &sol.ant, 3.0 * half);
     }
-
-    let arr = &sol.ant.array;
-    let p = plot.clipped();
-    if marks && arr.n > 1 {
-        // AF lobe directions in this plane
-        let reach = 3.0 * half;
-        for (_, c) in arr.lobes() {
-            let s = (1.0 - c * c).max(0.0).sqrt();
-            for sign in [-1.0, 1.0] {
-                let (h, v) = match arr.axis {
-                    ArrayAxis::X => (c, sign * s),
-                    ArrayAxis::Z => (sign * s, c),
-                };
-                let path = [plot.pos(0.0, 0.0), plot.pos(reach * h, reach * v)];
-                p.extend(Shape::dashed_line(
-                    &path,
-                    Stroke::new(1.1, pal.mark),
-                    5.0,
-                    5.0,
-                ));
-            }
-        }
-    }
-    // the radiators
-    let wire = match sol.ant.element {
-        Element::Hertzian => Some(0.0),
-        e => e.wire_wl(),
-    };
-    let per_wl = side / (2.0 * half as f32);
-    for q in sol.ant.sources().positions() {
-        let (h, v) = match plane {
-            Plane::Xz => (q[0], q[2]),
-            Plane::Xy => (q[0], q[1]),
-        };
-        let c = plot.pos(h, v);
-        match wire {
-            Some(len) if plane == Plane::Xz => {
-                let half_px = (0.5 * len as f32 * per_wl).max(3.5);
-                let (a, b) = (c - vec2(0.0, half_px), c + vec2(0.0, half_px));
-                if let Element::JPole { section_wl, gap_wl } = sol.ant.element {
-                    let gap = (per_wl * gap_wl as f32).max(4.0);
-                    let section = per_wl * section_wl as f32;
-                    for s in [Stroke::new(4.0, pal.bg), Stroke::new(1.8, pal.ink)] {
-                        crate::jpole::hook(p, c, half_px, section, gap, s);
-                    }
-                    continue;
-                }
-                p.line_segment([a, b], Stroke::new(4.0, pal.bg));
-                p.line_segment([a, b], Stroke::new(1.8, pal.ink));
-            }
-            _ => {
-                p.circle_filled(c, 3.6, pal.bg);
-                p.circle_filled(c, 2.3, pal.ink);
-            }
-        }
-    }
+    radiators(&plot, &sol.ant, plane, side / (2.0 * half as f32));
 
     plot.boxed_text(
         frame.right_top() + vec2(-6.0, 4.0),
@@ -255,6 +215,53 @@ pub fn draw(ui: &mut Ui, st: &mut AntennaState, sol: &Solved, outer: Rect) {
         captions(&plot, compensate);
     }
     plot.border();
+}
+
+/// Directions of the full-height lobes in the plane of the map.
+fn lobes(plot: &Plot, ant: &Antenna, reach: f64) {
+    let stroke = Stroke::new(1.1, plot.pal.mark);
+    for (_, c) in ant.array.lobes() {
+        let s = (1.0 - c * c).max(0.0).sqrt();
+        for s in [-s, s] {
+            let (h, v) = match ant.array.axis {
+                ArrayAxis::X => (c, s),
+                ArrayAxis::Z => (s, c),
+            };
+            let path = [plot.pos(0.0, 0.0), plot.pos(reach * h, reach * v)];
+            let dashes = Shape::dashed_line(&path, stroke, 5.0, 5.0);
+            plot.clipped().extend(dashes);
+        }
+    }
+}
+
+/// The elements: wires to scale, or dots where they are seen end on.
+fn radiators(plot: &Plot, ant: &Antenna, plane: Plane, px_per_wl: f32) {
+    let (p, pal) = (plot.clipped(), &plot.pal);
+    let outlined = [Stroke::new(4.0, pal.bg), Stroke::new(1.8, pal.ink)];
+    let half = 0.5 * px_per_wl * ant.element.wire_wl().unwrap_or(0.0) as f32;
+    let half = half.max(3.5);
+    for q in ant.sources().positions() {
+        match (plane, ant.element) {
+            (Plane::Xy, _) | (_, Element::Isotropic) => {
+                let c = plot.pos(q[0], if plane == Plane::Xy { q[1] } else { q[2] });
+                p.circle_filled(c, 3.6, pal.bg);
+                p.circle_filled(c, 2.3, pal.ink);
+            }
+            (Plane::Xz, Element::JPole { section_wl, gap_wl }) => {
+                let c = plot.pos(q[0], q[2]);
+                let gap = (px_per_wl * gap_wl as f32).max(4.0);
+                for s in outlined {
+                    hook(p, c, half, px_per_wl * section_wl as f32, gap, s);
+                }
+            }
+            (Plane::Xz, _) => {
+                let c = plot.pos(q[0], q[2]);
+                for s in outlined {
+                    p.line_segment([c - vec2(0.0, half), c + vec2(0.0, half)], s);
+                }
+            }
+        }
+    }
 }
 
 /// What the map shows, in the words that fit.
@@ -288,7 +295,6 @@ fn captions(plot: &Plot, compensate: bool) {
 mod tests {
     use super::*;
     use crate::state::ElementKind;
-    use egui::Color32;
 
     #[test]
     fn span_holds_the_array() {
@@ -322,31 +328,22 @@ mod tests {
         let sol = st.solved();
         let wave = st.wave_for(&sol);
         let lut = [Color32::BLUE, Color32::BLACK, Color32::RED];
-        // one source: cos(ωt − kR), times R/R
-        let img = wave.image(0.0, 1.0, true, &lut);
-        let at = |col: usize, row: usize| img.pixels[row * SIDE + col];
         let row = SIDE / 2;
-        for col in [10, 60, 200] {
-            let p = point(Plane::Xz, wave.half, col, row);
-            let r = (p[0] * p[0] + p[2] * p[2]).sqrt();
-            let v = (TAU * r).cos();
-            let want = if v > 0.5 {
-                Color32::RED
-            } else if v < -0.5 {
-                Color32::BLUE
-            } else {
-                Color32::BLACK
-            };
-            assert_eq!(at(col, row), want);
-        }
-        // a quarter period later: sin(kR)
-        let img = wave.image(0.25 * TAU, 1.0, true, &lut);
-        let p = point(Plane::Xz, wave.half, 60, row);
-        let r = (p[0] * p[0] + p[2] * p[2]).sqrt();
-        let v = (TAU * r).sin();
-        if v.abs() > 0.6 {
-            let want = if v > 0.0 { Color32::RED } else { Color32::BLUE };
-            assert_eq!(img.pixels[row * SIDE + 60], want);
+        // one source: cos(ωt − kR), times R/R
+        for turn in [0.0, 0.25] {
+            let img = wave.image(turn * TAU, 1.0, true, &lut);
+            for col in [10, 60, 200] {
+                let p = point(Plane::Xz, wave.half, col, row);
+                let v = (TAU * (turn - p[0].hypot(p[2]))).cos();
+                let want = if v > 0.5 {
+                    Color32::RED
+                } else if v < -0.5 {
+                    Color32::BLUE
+                } else {
+                    Color32::BLACK
+                };
+                assert_eq!(img.pixels[row * SIDE + col], want, "{turn} {col}");
+            }
         }
     }
 
@@ -381,62 +378,6 @@ mod tests {
                 let r = wave.r[i] as f64;
                 assert!(d * r < 1e-3 * sol.rad.peak, "{kind:?} {axis:?} {p:?}: {d}");
             }
-        }
-    }
-
-    /// Mean CPU ms per call: load-proof.
-    fn cpu_ms(f: &mut dyn FnMut()) -> f64 {
-        let now = || {
-            let s = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap_or_default();
-            let ns = s.split(' ').next().and_then(|v| v.parse::<f64>().ok());
-            ns.unwrap_or(0.0) * 1e-6
-        };
-        f();
-        let (t0, mut runs) = (now(), 0);
-        while now() - t0 < 150.0 && runs < 20_000 {
-            (0..8).for_each(|_| f());
-            runs += 8;
-        }
-        (now() - t0) / runs as f64
-    }
-
-    #[test]
-    #[ignore = "timing report, run by hand"]
-    fn map_times() {
-        let lut: Vec<Color32> = (0..=254).map(Color32::from_gray).collect();
-        for (n, d, plane) in [
-            (1, 0.5, Plane::Xz),
-            (8, 0.5, Plane::Xy),
-            (8, 0.5, Plane::Xz),
-            (32, 0.5, Plane::Xy),
-            (32, 2.0, Plane::Xz),
-        ] {
-            let mut st = AntennaState {
-                n,
-                spacing_wl: d,
-                plane,
-                ..Default::default()
-            };
-            let ant = st.antenna();
-            let map = cpu_ms(&mut || {
-                std::hint::black_box(Wave::new(ant, plane));
-            });
-            let solve = cpu_ms(&mut || {
-                st.solved = None;
-                std::hint::black_box(st.solved());
-            });
-            let sol = st.solved();
-            let solid = cpu_ms(&mut || {
-                std::hint::black_box(crate::solid::Surface::new(&sol));
-            });
-            let wave = Wave::new(ant, plane);
-            let image = cpu_ms(&mut || {
-                std::hint::black_box(wave.image(0.7, 1.0, true, &lut));
-            });
-            println!(
-                "N={n:<3} d={d} {plane:?}: map {map:.2}  image {image:.2}  \
-                 solve {solve:.2}  surface {solid:.2} ms"
-            );
         }
     }
 }

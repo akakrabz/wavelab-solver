@@ -1,5 +1,6 @@
 //! Makes room between parts: real boards have bodies that touch or overlap, the mesher needs air.
 
+use crate::plane::P2;
 use crate::{Part, Scene, Shape};
 
 const MM: f64 = 1e-3;
@@ -7,8 +8,6 @@ const MM: f64 = 1e-3;
 const GAP: f64 = 0.3 * MM;
 /// Parts that overlap by less than this are trimmed, not switched off.
 const DEEP: f64 = 0.6 * MM;
-
-type P2 = [f64; 2];
 
 /// What was changed.
 #[derive(Default)]

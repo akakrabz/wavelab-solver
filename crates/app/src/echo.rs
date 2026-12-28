@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use egui::{Context, Event, Id};
+use lab_ui::Clock;
 use toml::{Table, Value};
 
 use crate::app::WavelabApp;
@@ -71,10 +72,12 @@ impl Hand {
                 act = true;
             }
         });
-        match (act, next) {
-            (_, true) => Act::Next,
-            (true, _) => Act::Something,
-            _ => Act::Nothing,
+        if next {
+            Act::Next
+        } else if act {
+            Act::Something
+        } else {
+            Act::Nothing
         }
     }
 
@@ -96,17 +99,14 @@ impl Hand {
             return false;
         }
         let wait = |since: Option<Instant>, span: Duration| {
-            let left = span
-                .checked_sub(since?.elapsed())
-                .filter(|d| !d.is_zero())?;
-            ctx.request_repaint_after(left);
-            Some(())
+            let left = since.map_or(Duration::ZERO, |t| span.saturating_sub(t.elapsed()));
+            if !left.is_zero() {
+                ctx.request_repaint_after(left);
+            }
+            !left.is_zero()
         };
         let held = ctx.input(|i| !i.keys_down.is_empty());
-        let busy = typing.is_some()
-            || wait(self.wheel, REST).is_some()
-            || held && wait(self.key, HELD).is_some();
-        !busy
+        !(typing.is_some() || wait(self.wheel, REST) || held && wait(self.key, HELD))
     }
 
     pub fn busy(&self) -> bool {
@@ -142,7 +142,7 @@ pub struct Echo {
 ///
 /// Each is tried on a lab of its own, so typing them gives the same state.
 /// What animations do by themselves is no change.
-pub fn commands(before: &Table, after: &Table, passed: Duration) -> Echo {
+fn commands(before: &Table, after: &Table, passed: Duration) -> Echo {
     let mut work = Work {
         now: Table::new(),
         goal: Table::new(),
@@ -248,11 +248,7 @@ impl Work {
             if title.is_some_and(|t| t != *name) {
                 continue;
             }
-            let Some(state) = tried(&self.now, |lab| {
-                let at = lab.tabs().iter().position(|m| m.name() == tab);
-                lab.open_example(at.ok_or("no such tab")?, i);
-                Ok(())
-            }) else {
+            let Some(state) = opened(&self.now, tab, i) else {
                 continue;
             };
             let rest = mine(self.from(&state));
@@ -321,18 +317,18 @@ impl Work {
         let Some(Value::Table(goal)) = self.goal.get(&tab) else {
             return;
         };
-        let names = goal.iter().filter(|(_, v)| is_clock(v));
+        let names = goal.iter().filter(|(_, v)| clock(v).is_some());
         for name in names.map(|(k, _)| k.clone()).collect::<Vec<_>>() {
             let path = format!("{tab}.{name}");
-            let clock = |all: &Table| tree::at(all, &path).and_then(Clock::read);
-            let (Some(from), Some(to)) = (clock(&self.now), clock(&self.goal)) else {
+            let read = |all: &Table| tree::at(all, &path).and_then(clock);
+            let (Some(from), Some(to)) = (read(&self.now), read(&self.goal)) else {
                 continue;
             };
             // this one stops where the last wave has died out, then starts again
             let end = tree::at(&self.goal, &format!("{tab}.shown_delays"))
                 .and_then(Value::as_float)
                 .filter(|_| name == "transient_clock");
-            let time = to.chosen(&from, passed, end);
+            let time = chosen(&from, &to, passed, end);
             let time = time.map(|t| {
                 let text = &tree::typed(&Value::Float(t))[0];
                 format!("set {path}.{TIME} {text}")
@@ -342,7 +338,7 @@ impl Work {
                     lab.play(to.playing);
                     Ok(())
                 });
-                match shown.as_ref().and_then(clock) {
+                match shown.as_ref().and_then(read) {
                     Some(c) if c.playing != from.playing => {
                         if to.playing { "play" } else { "pause" }.to_owned()
                     }
@@ -362,42 +358,33 @@ impl Work {
     }
 }
 
-struct Clock {
-    playing: bool,
-    speed: f64,
-    t: f64,
+/// The clock that a group of settings describes, if it is one.
+fn clock(group: &Value) -> Option<Clock> {
+    Some(Clock {
+        playing: group.get(PLAYING)?.as_bool()?,
+        speed: group.get(SPEED)?.as_float()?,
+        t: group.get(TIME)?.as_float()?,
+    })
 }
 
-impl Clock {
-    fn read(v: &Value) -> Option<Self> {
-        Some(Self {
-            playing: v.get(PLAYING)?.as_bool()?,
-            speed: v.get(SPEED)?.as_float()?,
-            t: v.get(TIME)?.as_float()?,
-        })
+/// The time that a clock was set to, none if it came there by itself.
+///
+/// `end`: where it starts again.
+fn chosen(from: &Clock, to: &Clock, passed: Duration, end: Option<f64>) -> Option<f64> {
+    let ran = from.playing || to.playing;
+    // the first frame counts too: a tenth of a second at most, and some to spare
+    let most = if ran {
+        to.speed.max(from.speed) * (passed.as_secs_f64() + 0.2)
+    } else {
+        0.0
+    };
+    let again = ran && to.t <= most && end.is_none_or(|e| from.t + most > e);
+    if again || (0.0..=most).contains(&(to.t - from.t)) {
+        return None;
     }
-
-    /// The time, unless the clock came there by itself.
-    fn chosen(&self, from: &Self, passed: Duration, end: Option<f64>) -> Option<f64> {
-        let ran = from.playing || self.playing;
-        // the first frame counts too: a tenth of a second at most, and some to spare
-        let most = if ran {
-            self.speed.max(from.speed) * (passed.as_secs_f64() + 0.2)
-        } else {
-            0.0
-        };
-        let went = self.t - from.t;
-        let again = ran && self.t <= most && end.is_none_or(|e| from.t + most > e);
-        if again || (0.0..=most).contains(&went) {
-            return None;
-        }
-        // Restart, and a moment later
-        Some(if self.playing && self.t <= most {
-            0.0
-        } else {
-            self.t
-        })
-    }
+    // Restart, and a moment later
+    let restarted = to.playing && to.t <= most;
+    Some(if restarted { 0.0 } else { to.t })
 }
 
 /// `state` after something was done to it.
@@ -425,9 +412,24 @@ fn set(state: &Table, path: &str, text: &str) -> Option<Table> {
         return Some(out);
     }
     tried(state, |lab| {
-        let i = lab.tabs().iter().position(|m| m.name() == edit.group);
-        lab.change(i.ok_or("no such tab")?, edit.table)
+        let tab = number(lab, &edit.group)?;
+        lab.change(tab, edit.table)
     })
+}
+
+/// `state` after example `i` of a tab was opened.
+fn opened(state: &Table, tab: &str, i: usize) -> Option<Table> {
+    tried(state, |lab| {
+        let tab = number(lab, tab)?;
+        lab.open_example(tab, i);
+        Ok(())
+    })
+}
+
+/// Which tab has this name.
+fn number(lab: &WavelabApp, name: &str) -> Result<usize, String> {
+    let at = lab.tabs().iter().position(|m| m.name() == name);
+    at.ok_or_else(|| format!("no tab {name}"))
 }
 
 /// A value as `set` takes it: quoted only where the words would not come back.
@@ -440,17 +442,13 @@ fn word(text: &str) -> String {
     }
 }
 
-fn is_clock(v: &Value) -> bool {
-    Clock::read(v).is_some()
-}
-
 /// Without what animations change.
 fn still(state: &Table) -> Table {
     let still = |(k, v): (&String, &Value)| {
         let v = match v {
             Value::Table(t) => {
                 let mut t = still(t);
-                if is_clock(v) {
+                if clock(v).is_some() {
                     t.retain(|k, _| k == SPEED);
                 }
                 t.into()
@@ -486,11 +484,7 @@ mod tests {
                     state.insert(OPEN_KEY.into(), (*name).into());
                     Some(state)
                 }
-                ["example", tab, n] => tried(&state, |lab| {
-                    let i = lab.tabs().iter().position(|m| m.name() == *tab);
-                    lab.open_example(i.unwrap(), n.parse::<usize>().unwrap() - 1);
-                    Ok(())
-                }),
+                ["example", tab, n] => opened(&state, tab, n.parse::<usize>().unwrap() - 1),
                 ["play"] => tried(&state, |lab| moves(lab, true)),
                 ["pause"] => tried(&state, |lab| moves(lab, false)),
                 ["theme" | "notation", v] => set(&state, &format!("look.{}", words[0]), v),
@@ -515,12 +509,7 @@ mod tests {
     fn fresh() -> Table {
         let mut all = WavelabApp::blank().tables().unwrap();
         for m in WavelabApp::blank().tabs() {
-            let state = tried(&all, |lab| {
-                let i = lab.tabs().iter().position(|t| t.name() == m.name());
-                lab.open_example(i.unwrap(), 0);
-                Ok(())
-            });
-            all = state.unwrap();
+            all = opened(&all, m.name(), 0).unwrap();
         }
         let ctx = Context::default();
         all.insert(LOOK_KEY.into(), crate::project::look(&ctx).into());
@@ -598,7 +587,6 @@ mod tests {
     fn whole_states_are_reached_without_an_example() {
         for m in WavelabApp::blank().tabs() {
             let n = m.examples().len();
-            let mut most = (0, String::new());
             for k in 1..=n {
                 let a = change(&fresh(), &format!("example {} {k}", m.name()));
                 let mut b = change(&a, &format!("example {} {}", m.name(), k % n + 1));
@@ -606,20 +594,11 @@ mod tests {
                 if let Some(about) = own(&a) {
                     b[m.name()][EXAMPLE] = about;
                 }
-                let t = Instant::now();
                 let echo = check(&a, &b);
-                println!(
-                    "{} {k}: {} lines, {} missed, {:?}",
-                    m.name(),
-                    echo.lines.len(),
-                    echo.missed,
-                    t.elapsed()
-                );
-                if echo.missed > most.0 {
-                    most = (echo.missed, format!("{:?}", echo.lines));
-                }
+                // `set` neither adds nor removes a part of a scene
+                let whole = echo.missed == 0 || m.name() == "acoustics";
+                assert!(whole, "{} {k}: {echo:?}", m.name());
             }
-            println!("{most:?}");
         }
     }
 

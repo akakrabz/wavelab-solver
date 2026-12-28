@@ -28,11 +28,11 @@ pub(crate) const L: usize = 16;
 /// Triangles per block.
 const BLOCK: usize = 128;
 /// Pairs whose centres are farther apart than this many times the sum of their radii take the fast
-/// single-precision way: 1e-4 of G and 2e-3 of ∂G/∂n_y wrong at the limit with six points, see
-/// `errors_by_distance` in `pair.rs`. The second number is for three points.
-const FAR: [f64; 2] = [1.5, 3.0];
+/// single-precision way: 1e-4 of G and 2e-3 of ∂G/∂n_y wrong at the limit with six points, as the tests of
+/// `pair.rs` check. The second number is for three points, 2e-3 and 2e-2 wrong there.
+pub(crate) const FAR: [f64; 2] = [1.5, 3.0];
 /// Triangles whose radius is below this many radians of phase need three points only.
-const SMALL: f64 = 0.35;
+pub(crate) const SMALL: f64 = 0.35;
 
 pub(crate) type Lanes = [f32; L];
 pub(crate) const NONE: Lanes = [0.0; L];
@@ -66,11 +66,13 @@ pub(crate) struct Slot {
     pub real: Lanes,
 }
 
-pub struct Shape {
+pub(crate) struct Shape {
     pub panels: Vec<Panel>,
-    pub(crate) corners: Vec<[u32; 3]>,
-    pub(crate) nodes: usize,
-    pub(crate) blocks: Vec<Block>,
+    /// Nodes of every triangle.
+    pub corners: Vec<[u32; 3]>,
+    /// How many there are.
+    pub nodes: usize,
+    pub blocks: Vec<Block>,
     /// Distance of the farthest node from the origin.
     pub reach: f64,
 }
@@ -108,7 +110,7 @@ impl Shape {
         }
     }
 
-    pub(crate) fn row(&self, t: u32, i: usize) -> usize {
+    fn row(&self, t: u32, i: usize) -> usize {
         self.corners[t as usize][i] as usize
     }
 }
@@ -208,7 +210,7 @@ impl Block {
     ///
     /// The only place where this is decided, for the processor, the card and the near pairs. It gives the
     /// same answer with the two triangles exchanged.
-    pub(crate) fn far(&self, slot: &Slot, t: &Panel, from: &Block) -> (Lanes, bool) {
+    pub fn far(&self, slot: &Slot, t: &Panel, from: &Block) -> (Lanes, bool) {
         let limit = self.limit(from);
         let mut mask = NONE;
         let mut all = true;
@@ -227,7 +229,7 @@ impl Block {
     }
 
     /// No triangle here can be near one of `other`.
-    pub(crate) fn apart(&self, other: &Block) -> bool {
+    pub fn apart(&self, other: &Block) -> bool {
         let gap = norm(sub(self.centre, other.centre)) - self.radius - other.radius;
         gap > self.limit(other) * (self.largest + other.largest)
     }
@@ -417,13 +419,12 @@ macro_rules! wide {
             $inner::<true>($($arg),*)
         }
         #[allow(clippy::too_many_arguments)]
-        fn $name(wide: bool, $($arg: $type),*) {
+        fn $name($($arg: $type),*) {
             #[cfg(target_arch = "x86_64")]
-            if wide {
-                // SAFETY: `wide` is true only if the processor has these instructions
+            if $crate::rules::has_wide() {
+                // SAFETY: the processor has AVX2 and FMA
                 return unsafe { $wide($($arg),*) };
             }
-            let _ = wide;
             $inner::<false>($($arg),*)
         }
     };
@@ -434,31 +435,13 @@ wide!(entries_far, entries_wide, far_entries, (slot: &Slot, receive: usize, send
 wide!(flux_far, flux_wide, far_flux, (slot: &Slot, receive: usize, send: &[Sender],
     loads: &[[[f32; 2]; 6]], k: f32, mask: &Lanes, out: &mut [[[Lanes; 2]; 6]]));
 
-pub(crate) fn has_wide() -> bool {
-    #[cfg(target_arch = "x86_64")]
-    return std::arch::is_x86_feature_detected!("avx2")
-        && std::arch::is_x86_feature_detected!("fma");
-    #[cfg(not(target_arch = "x86_64"))]
-    false
-}
-
 /// The matrix, and what is kept from making it.
-pub struct Filled {
+pub(crate) struct Filled {
     /// ½M − K + (j/k)W, column after column.
     pub a: Vec<Complex32>,
     pub near: Near,
+    /// Why the processor did some of it although the card looked worth it.
     pub note: Option<String>,
-    pub times: Times,
-}
-
-/// Where the time went, seconds by the clock on the wall.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Times {
-    pub near: f64,
-    pub far: f64,
-    /// The part of `far` that the card did, with opening it.
-    pub card: f64,
-    pub all: f64,
 }
 
 /// Progress of near and far pairs, which run at the same time.
@@ -496,54 +479,55 @@ impl Meter<'_> {
 /// A near pair takes as long as so many far ones.
 const NEAR: f64 = 60.0;
 
-pub fn assemble(
+/// Whether the card is to do the far pairs of `senders` triangles, and the seconds after which it is slower
+/// than the processor. `sources`: for the fluxes of so many, 0 for the matrix.
+fn choose(shape: &Shape, k: f64, options: &Options, senders: f64, sources: usize) -> (bool, f64) {
+    match options.method {
+        Method::Processor => (false, f64::INFINITY),
+        Method::Card => (true, f64::INFINITY),
+        Method::Auto => {
+            let limit = on_processor(shape, senders, sources);
+            let columns = if sources == 0 { shape.nodes } else { 0 };
+            let worth = fill::worth(limit, senders, shape.panels.len() as f64, columns);
+            (worth && fill::fine(shape, k).is_ok(), limit)
+        }
+    }
+}
+
+pub(crate) fn assemble(
     shape: &Shape,
     k: f64,
     options: &Options,
     progress: &(dyn Fn(Progress) + Sync),
     stop: &Stop,
 ) -> Result<Filled, String> {
-    let start = Instant::now();
     let n = shape.nodes;
-    let mut a = zeros(n * n);
+    // written by all threads: `vec!` takes 0.3 to 0.7 s for 19,000 points
+    let mut a: Vec<Complex32> = rayon::iter::repeat_n(Complex32::default(), n * n).collect();
     let columns: Vec<Mutex<&mut [Complex32]>> = a.chunks_mut(n).map(Mutex::new).collect();
     let list = near::list(shape);
     stop.check()?;
     let triangles = shape.panels.len() as f64;
-    let limit = match options.method {
-        Method::Auto => on_processor(shape, triangles, 0),
-        _ => f64::INFINITY,
-    };
-    let use_card = match options.method {
-        Method::Processor => false,
-        Method::Card => true,
-        Method::Auto => fill::fine(shape, k).is_ok() && fill::worth(limit, triangles, triangles, n),
-    };
-    let meter = |shared| Meter {
+    let (use_card, limit) = choose(shape, k, options, triangles, 0);
+    let meter = Meter {
         tell: progress,
         done: Mutex::default(),
         all: [NEAR * list.len() as f64, triangles * triangles],
-        shared,
+        shared: !use_card,
     };
-    let mut times = Times::default();
-    let near = |meter: &Meter, time: &mut f64| {
-        let clock = Instant::now();
+    let near = || {
         let done = |pairs: usize| meter.add(0, NEAR * pairs as f64);
-        let near = near::integrate(shape, k, &list, &columns, &done, stop);
-        *time = clock.elapsed().as_secs_f64();
-        near
+        near::integrate(shape, k, &list, &columns, &done, stop)
     };
     let work = |b: &Block| triangles * b.triangles.len() as f64;
     let mut note = None;
     // blocks whose columns the card has done
     let mut finished = 0;
-    let meter = meter(!use_card);
     let near = if use_card {
         let mut found = Ok(Near::default());
         let mut tried = Ok(());
         rayon::in_place_scope(|s| {
-            s.spawn(|_| found = near(&meter, &mut times.near));
-            let clock = Instant::now();
+            s.spawn(|_| found = near());
             tried = fill::matrix(
                 shape,
                 k,
@@ -559,7 +543,6 @@ pub fn assemble(
                     finished = blocks;
                 },
             );
-            times.card = clock.elapsed().as_secs_f64();
         });
         match tried {
             Ok(()) => (),
@@ -576,9 +559,8 @@ pub fn assemble(
         }
         found?
     } else {
-        near(&meter, &mut times.near)?
+        near()?
     };
-    let clock = Instant::now();
     shape.blocks[finished..]
         .par_iter()
         .try_for_each(|from| -> Result<(), String> {
@@ -586,27 +568,8 @@ pub fn assemble(
             meter.add(1, work(from));
             Ok(())
         })?;
-    times.far = times.card + clock.elapsed().as_secs_f64();
     drop(columns);
-    times.all = start.elapsed().as_secs_f64();
-    Ok(Filled {
-        a,
-        near,
-        note,
-        times,
-    })
-}
-
-/// Zeros that the system hands out page by page when they are first used, so that all threads share the
-/// work of it. `vec!` writes them one by one for complex numbers (0.3 to 0.7 s for 19,000 points).
-fn zeros(count: usize) -> Vec<Complex32> {
-    let mut plain = std::mem::ManuallyDrop::new(vec![0.0f32; 2 * count]);
-    if plain.capacity() != 2 * count {
-        return vec![Complex32::new(0.0, 0.0); count];
-    }
-    // SAFETY: `Complex32` is `repr(C)` with two `f32`, so size and alignment of the memory are the same;
-    // the first owner never frees it.
-    unsafe { Vec::from_raw_parts(plain.as_mut_ptr().cast(), count, count) }
+    Ok(Filled { a, near, note })
 }
 
 /// Everything that one block sends to triangles far away, on the processor.
@@ -617,7 +580,6 @@ fn far_columns(
     columns: &[Mutex<&mut [Complex32]>],
     stop: &Stop,
 ) -> Result<(), String> {
-    let wide = has_wide();
     // the nodes this block touches
     let mut touched: Vec<u32> = from
         .triangles
@@ -656,7 +618,6 @@ fn far_columns(
                     continue;
                 };
                 entries_far(
-                    wide,
                     slot,
                     to.points,
                     &send[..count],
@@ -683,9 +644,9 @@ fn far_columns(
     Ok(())
 }
 
-/// Seconds that all cores need for the far pairs of `senders` triangles with all others: the matrix, or
+/// Seconds that all cores need for the far pairs of `sending` triangles with all others: the matrix, or
 /// the fluxes of some sources. From the speed of one core, measured once.
-fn on_processor(shape: &Shape, senders: f64, sources: usize) -> f64 {
+fn on_processor(shape: &Shape, sending: f64, sources: usize) -> f64 {
     static SPEED: OnceLock<f64> = OnceLock::new();
     let Some(block) = shape.blocks.last() else {
         return 0.0;
@@ -698,7 +659,7 @@ fn on_processor(shape: &Shape, senders: f64, sources: usize) -> f64 {
     let each = points / shape.panels.len() as f64;
     let speed = SPEED.get_or_init(|| {
         let p = &shape.panels[block.triangles[0] as usize];
-        let (send, count) = senders_of(p, block);
+        let (send, count) = senders(p, block.points, block.centre, 1.0);
         let mut out = [[[NONE; 2]; 3]; 3];
         let mut best = f64::INFINITY;
         for _ in 0..5 {
@@ -707,7 +668,6 @@ fn on_processor(shape: &Shape, senders: f64, sources: usize) -> f64 {
                 let slot = &block.lanes[i % block.lanes.len()];
                 let [a, b, c] = &mut out;
                 entries_far(
-                    has_wide(),
                     slot,
                     block.points,
                     &send[..count],
@@ -729,20 +689,16 @@ fn on_processor(shape: &Shape, senders: f64, sources: usize) -> f64 {
     } else {
         FLUX[0] + FLUX[1] * sources as f64
     };
-    senders * each * points * speed * kind / cores
+    sending * each * points * speed * kind / cores
 }
 
 /// Time for fluxes over that for the matrix: for any number, and for each source.
 const FLUX: [f64; 2] = [0.6, 0.05];
 
-fn senders_of(p: &Panel, block: &Block) -> ([Sender; 6], usize) {
-    senders(p, block.points, block.centre, 1.0)
-}
-
 /// −Vg + (j/k)(½ + K′)g tested with every hat function, for a flux g given at the corners of each
 /// triangle. `flux[source][triangle]`; the result is one column per source. Second, why the processor did
 /// it although the card looked worth it.
-pub fn apply(
+pub(crate) fn apply(
     shape: &Shape,
     k: f64,
     flux: &[Vec<[C64; 3]>],
@@ -767,18 +723,7 @@ pub fn apply(
     if senders == 0 {
         return Ok((out, None));
     }
-    let limit = match options.method {
-        Method::Auto => on_processor(shape, senders as f64, many),
-        _ => f64::INFINITY,
-    };
-    let use_card = match options.method {
-        Method::Processor => false,
-        Method::Card => true,
-        Method::Auto => {
-            fill::fine(shape, k).is_ok()
-                && fill::worth(limit, senders as f64, shape.panels.len() as f64, 0)
-        }
-    };
+    let (use_card, limit) = choose(shape, k, options, senders as f64, many);
     let mut note = None;
     let mut done = false;
     if use_card {
@@ -822,7 +767,6 @@ fn far_fluxes(
     stop: &Stop,
 ) -> Result<(), String> {
     let (n, many) = (shape.nodes, flux.len());
-    let wide = has_wide();
     let zero = C64::new(0.0, 0.0);
     let live: Vec<Vec<u32>> = shape
         .blocks
@@ -861,7 +805,6 @@ fn far_fluxes(
                         };
                         let out = &mut sums[s * many..(s + 1) * many];
                         flux_far(
-                            wide,
                             slot,
                             to.points,
                             &send[..count],
@@ -873,7 +816,7 @@ fn far_fluxes(
                     }
                 }
             }
-            for (at, _) in to.triangles.iter().enumerate() {
+            for at in 0..to.triangles.len() {
                 let slot = &to.lanes[at / L];
                 let m = at % L;
                 for c in 0..many {
@@ -899,78 +842,4 @@ fn far_fluxes(
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::pair::Pairs;
-
-    #[test]
-    #[ignore = "prints times"]
-    fn speed_of_the_parts() {
-        let scene = parts::Scene::bat16();
-        let mesh = parts::mesh(&scene, &parts::Detail::even(2.5e-3)).unwrap();
-        let k = 732.0;
-        let shape = Shape::new(&mesh, k);
-        let pairs = Pairs::new(k);
-        let t = &shape.panels[0];
-        let far = &shape.blocks[shape.blocks.len() / 2];
-        for wide in [true, false] {
-            let (send, count) = senders(t, 6, far.centre, 1.0);
-            let mut buffer = vec![[[NONE; 2]; 3]; 3 * far.lanes.len()];
-            let clock = Instant::now();
-            let n = 20_000;
-            for i in 0..n {
-                let s = i % far.lanes.len();
-                let slot = &far.lanes[s];
-                let [a, b, c] = buffer
-                    .get_disjoint_mut([s, s + far.lanes.len(), s + 2 * far.lanes.len()])
-                    .unwrap();
-                entries_far(
-                    wide,
-                    slot,
-                    6,
-                    &send[..count],
-                    [0.0, 0.0, 1.0],
-                    [[1.0; 3]; 3],
-                    k as f32,
-                    &slot.real,
-                    [a, b, c],
-                );
-            }
-            let per = clock.elapsed().as_secs_f64() / (n * L * 36) as f64;
-            println!("wide {wide}: {:.2} ns per pair of points", per * 1e9);
-        }
-        let mut kinds = [(0usize, 0.0f64); 8];
-        for (s, p) in shape.panels.iter().enumerate().step_by(50) {
-            for (t, q) in shape.panels.iter().enumerate() {
-                let gap = norm(sub(p.centre, q.centre)) / (p.radius + q.radius);
-                let shared = shape.corners[s]
-                    .iter()
-                    .filter(|i| shape.corners[t].contains(i))
-                    .count();
-                let kind = match (shared, gap) {
-                    (1.., _) => shared,
-                    (_, g) if g < 1.0 => 4,
-                    (_, g) if g < 1.5 => 5,
-                    _ => continue,
-                };
-                let clock = Instant::now();
-                std::hint::black_box(pairs.both(p, q, shape.corners[s], shape.corners[t]));
-                kinds[kind].0 += 1;
-                kinds[kind].1 += clock.elapsed().as_secs_f64();
-            }
-        }
-        for (name, (n, t)) in ["", "corner", "edge", "same", "exact inside", "12 by 12"]
-            .iter()
-            .zip(kinds)
-        {
-            println!(
-                "{name}: {:.1} per triangle, {:.2} µs each",
-                50.0 * n as f64 / shape.panels.len() as f64,
-                t / n.max(1) as f64 * 1e6
-            );
-        }
-    }
 }

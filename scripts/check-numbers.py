@@ -339,7 +339,7 @@ def smith(prog, rng, n):
                               (wrap((th + PI) / (4 * PI)), z0 / math.sqrt(s), "V min")])
             for k, (dd, zq, where) in enumerate(quarter, 1):
                 length(f"{nth[k]} quarter wave, d", dd, "quarter wave, d")
-                got = first(d.get(f"{nth[k]} quarter wave, section Z0"))
+                got = first(d.get(f"{nth[k]} quarter wave, section Z₀"))
                 same("quarter wave, section Z0", got, zq, c)
                 # carry the load back: along Z0 to the section, through the section (Zin = Z1²/Z), against Z0
                 gd = g * cmath.exp(-4j * PI * dd)
@@ -392,9 +392,9 @@ def one_medium(d, pre, m, c):
     same("|η|", nth("η"), abs(m.eta), c)
     same("angle of η", nth("η", 1), ang(m.eta), c)
     th = math.degrees(math.atan(m.s))
-    same("angles θ, τ, arg γ", nth("θ = atan(σ/ωε)"), th, c)
-    same("angles θ, τ, arg γ", nth("arg η = τ = θ/2"), th / 2, c)
-    same("angles θ, τ, arg γ", nth("arg γ = 90° − τ"), 90 - th / 2, c)
+    same("angles θ, arg η, arg γ", nth("θ = atan(σ/ωε)"), th, c)
+    same("angles θ, arg η, arg γ", nth("arg η = θ/2"), th / 2, c)
+    same("angles θ, arg η, arg γ", nth("arg γ = 90° − θ/2"), 90 - th / 2, c)
     kind = ("perfect dielectric" if m.s == 0 else "imperfect dielectric" if m.s < 0.1 else
             "good conductor" if m.s > 10 else "in between: use exact forms")
     text("regime (limits 0.1 and 10)", row("regime"), kind, c)
@@ -1281,7 +1281,7 @@ def field(prog, rng, n):
         P = Pattern(q)
         lam, N, h, pos = C0 / q["frequency"], q["elements"], q["box_half_wl"], np.array(q["position"])
         same("elements", first(d["Elements"]), N, c)
-        s = nums(d["D"])
+        s = nums(d["Directivity"])
         same("directivity", s[0], P.D, c)
         same("directivity, dBi", s[1], 10 * math.log10(P.D), c, 1e-9)
         same("frequency", first(d["f"]), q["frequency"], c)
@@ -1661,10 +1661,10 @@ def ultrasound(prog, rng, n):
                     same("steering where the lobe is 6 dB down", first(s), math.degrees(math.asin(x[k])), c, 0.6)
             else:
                 text("steering where lobe = beam", "no angle" in eq, True, c)
-        # near field; the tab counts pitch times number as the size of a row or grid, tip to tip for a hexagon
+        # near field; the tab counts pitch times number as the size of a row or grid, a hexagon as a disc of the same area
         if lay == "hex":
             size = (2 * q["rings"] * pit + q["diameter"],) * 2
-            near = size[0] ** 2 / 4 / lam
+            near = (3 * q["rings"] * (q["rings"] + 1) + 1) * math.sqrt(3) / 2 * pit**2 / math.pi / lam
         else:
             nx, ny = (q["columns"], q["rows"]) if lay == "grid" else (q["elements"], 1)
             pit = max(q["pitch"], q["diameter"])

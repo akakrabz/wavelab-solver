@@ -1,5 +1,6 @@
 //! Texts in pictures: none cut off, none over another, nothing drawn over them.
 
+use egui::epaint::ClippedShape;
 use egui::{Pos2, RawInput, Rect, Shape};
 use lab_ui::RenderStyle;
 
@@ -50,19 +51,36 @@ fn draw(tab: usize, example: Option<usize>, sets: &[(&str, &str)], size: [f32; 2
         };
         let mut full = ctx.run_ui(input, |ui| drop(app.show(ui)));
         full.textures_delta.clear();
-        out.0.clear();
-        for s in std::mem::take(&mut full.shapes) {
-            flat(s.shape, s.clip_rect, &mut out.0);
-        }
+        out.0 = flat(std::mem::take(&mut full.shapes));
     }
     out
 }
 
-fn flat(s: Shape, clip: Rect, out: &mut Vec<(Shape, Rect)>) {
-    match s {
-        Shape::Vec(all) => all.into_iter().for_each(|s| flat(s, clip, out)),
-        s => out.push((s, clip)),
+/// Shapes without groups, each with what it is clipped to.
+fn flat(shapes: Vec<ClippedShape>) -> Vec<(Shape, Rect)> {
+    fn add(s: Shape, clip: Rect, out: &mut Vec<(Shape, Rect)>) {
+        match s {
+            Shape::Vec(all) => all.into_iter().for_each(|s| add(s, clip, out)),
+            s => out.push((s, clip)),
+        }
     }
+    let mut out = Vec::new();
+    shapes
+        .into_iter()
+        .for_each(|s| add(s.shape, s.clip_rect, &mut out));
+    out
+}
+
+/// Every text of a frame, and where it is.
+pub fn texts(shapes: Vec<ClippedShape>) -> Vec<(Rect, String)> {
+    let text = |(s, _)| match s {
+        Shape::Text(t) => {
+            let at = t.galley.rect.translate(t.pos.to_vec2());
+            Some((at, t.galley.text().to_owned()))
+        }
+        _ => None,
+    };
+    flat(shapes).into_iter().filter_map(text).collect()
 }
 
 impl Drawn {
@@ -122,11 +140,6 @@ impl Drawn {
             None => Ok(()),
         }
     }
-
-    fn check_all(&self) -> Vec<String> {
-        let words = self.words();
-        words.iter().filter_map(|w| self.check(w).err()).collect()
-    }
 }
 
 fn name(s: &Shape) -> String {
@@ -178,10 +191,9 @@ fn the_sketch_of_an_array_is_not_cut() {
         let sets = [("antenna.elements", "2"), ("antenna.spacing_wl", "0.25")];
         let d = draw(ANTENNA, Some(1), &sets, size);
         assert_eq!(d.check(&d.one("(N−1)d = ")), Ok(()));
-        d.words()
-            .iter()
-            .filter(|w| w.text == "d")
-            .for_each(|w| assert_eq!(d.check(w), Ok(()), "{size:?}"));
+        for w in d.words().iter().filter(|w| w.text == "d") {
+            assert_eq!(d.check(w), Ok(()), "{size:?}");
+        }
     }
 }
 
@@ -235,6 +247,30 @@ fn waves_in_3d_have_their_names() {
     }
 }
 
+/// In the view of a window of 900x600 with both panels open.
+#[test]
+fn two_media_have_their_names_in_a_narrow_view() {
+    for parts in ["on", "off"] {
+        let d = draw(
+            MEDIA,
+            Some(13),
+            &[("media.show.parts", parts)],
+            [292.0, 372.0],
+        );
+        for axis in ["z  [mm]", "z  [µm]"] {
+            assert_eq!(d.check(&d.one(axis)), Ok(()));
+        }
+        let title = d.one("medium 2").rect;
+        for name in ["E", "|η₁|·H", "|E| envelope"] {
+            assert!(!d.one(name).rect.intersects(title), "{name}");
+        }
+    }
+    let d = draw(MEDIA, Some(13), &[("media.show.power", "off")], SIZES[1]);
+    for part in ["z in medium 1", "z in medium 2", "medium 2 · εr"] {
+        assert_eq!(d.check(&d.one(part)), Ok(()));
+    }
+}
+
 #[test]
 fn the_heading_names_what_is_drawn() {
     let heading = |e: &str, h: &str| {
@@ -276,7 +312,7 @@ fn the_depth_is_named_everywhere() {
     }
 }
 
-/// From mains to millimetre waves, every tab part draws and reports numbers.
+/// No frequency from mains to millimetre waves writes `NaN` or `∞`.
 #[test]
 fn ten_hertz_is_a_frequency_too() {
     for f in ["10", "60", "1000", "1e11"] {
@@ -295,31 +331,4 @@ fn ten_hertz_is_a_frequency_too() {
     let sets = [("media.frequency", "60"), ("media.fit_window", "on")];
     let d = draw(MEDIA, Some(7), &sets, SIZES[1]);
     assert_eq!(d.one("δ = ").text, "δ = 8.532 mm");
-}
-
-/// Prints what is wrong with the texts of all examples.
-#[test]
-#[ignore = "a list to read, run by hand"]
-fn texts_of_all_examples() {
-    let views: [(usize, usize, &str, &[&str]); 2] = [
-        (MEDIA, 13, "media.view", &["graph", "3-d"]),
-        (
-            ANTENNA,
-            15,
-            "antenna.view",
-            &["cuts", "3-d", "wave", "match"],
-        ),
-    ];
-    for (tab, examples, setting, views) in views {
-        for example in 1..=examples {
-            for view in views {
-                for size in SIZES {
-                    let d = draw(tab, Some(example), &[(setting, view)], size);
-                    for wrong in d.check_all() {
-                        println!("{tab} example {example} {view} {size:?}: {wrong}");
-                    }
-                }
-            }
-        }
-    }
 }

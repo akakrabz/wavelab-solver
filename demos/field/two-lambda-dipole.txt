@@ -1,6 +1,7 @@
 # The dipole that is deaf broadside
-# See: a dipole 2 λ long. Its halves carry as much current up as down, so straight out from the middle everything cancels: four beams go out 57° from the wire, with D = 2.53. Arrows show the mean power.
-# Try: `set field.length_wl 1`: at half the length all of the current flows one way, and the beam is broadside with D = 2.41.
+# See: An upright dipole 2 λ long, with arrows of mean power. Four beams leave at 57° from the wire. Straight out from the middle the arrows are small and soon vanish. Directivity 2.53.
+# Why: The current on the wire stands in half waves of λ/2. On 2 λ there are four of them, two that flow up and two that flow down. Straight out from the middle all four have equal paths, so their waves cancel. At an angle the paths differ, which makes up for the opposite signs, and they add up best at 57° from the wire. An antenna receives in the same directions in which it sends, so this one is deaf straight to the side.
+# Try: `set field.length_wl 1`: at half the length all of the current flows one way, and the beam goes straight out, with a directivity of 2.41.
 new
 theme dark
 tab field

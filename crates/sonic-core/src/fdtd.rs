@@ -72,7 +72,7 @@ pub enum Shape {
 }
 
 impl Shape {
-    pub fn contains(&self, z: f64, x: f64) -> bool {
+    fn contains(&self, z: f64, x: f64) -> bool {
         match *self {
             Shape::Disc { z: z0, x: x0, r } => (z - z0).hypot(x - x0) <= r,
             Shape::Bar {
@@ -126,7 +126,7 @@ impl Shape {
 /// Default layer depth, cells.
 pub const LAYER: usize = 14;
 /// Steps advanced per sweep of the grid.
-pub const BATCH: usize = 8;
+const BATCH: usize = 8;
 /// Fraction of the stability limit.
 const SAFETY: f64 = 0.99;
 /// Keeps numbers out of slow denormals.
@@ -537,20 +537,20 @@ impl Fdtd {
     }
 
     /// x of a (fractional) row centre.
-    pub fn x_of(&self, row: f64) -> f64 {
+    fn x_of(&self, row: f64) -> f64 {
         (row + 0.5 - 0.5 * self.rows as f64) * self.spec.dx
     }
 
     /// z of a (fractional) column centre.
-    pub fn z_of(&self, col: f64) -> f64 {
+    fn z_of(&self, col: f64) -> f64 {
         (col + 0.5 - self.left as f64) * self.spec.dx
     }
 
-    pub fn row_at(&self, x: f64) -> f64 {
+    fn row_at(&self, x: f64) -> f64 {
         x / self.spec.dx + 0.5 * self.rows as f64 - 0.5
     }
 
-    pub fn col_at(&self, z: f64) -> f64 {
+    fn col_at(&self, z: f64) -> f64 {
         z / self.spec.dx + self.left as f64 - 0.5
     }
 
@@ -571,10 +571,6 @@ impl Fdtd {
         &self.peak
     }
 
-    pub fn clear_peak(&mut self) {
-        self.peak.fill(0.0);
-    }
-
     /// Silence; time back to zero.
     pub fn reset(&mut self) {
         for v in [
@@ -589,25 +585,6 @@ impl Fdtd {
         }
         self.t = 0.0;
         self.steps = 0;
-    }
-
-    /// Acoustic energy, arbitrary but consistent units.
-    pub fn energy(&self) -> f64 {
-        let sq = |v: &f32| (*v as f64).powi(2);
-        let mut sum = 0.0;
-        for j in 0..self.rows {
-            for i in 0..self.cols {
-                let m = self.props(j, i);
-                if !matches!(m.fill, Fill::Matter { .. }) {
-                    continue;
-                }
-                let at = j * self.cols + i;
-                sum += sq(&self.p[at]) / m.kappa;
-                sum += m.rho * sq(&self.vz[at + j]);
-                sum += m.rho * sq(&self.vx[at]);
-            }
-        }
-        0.5 * sum
     }
 
     /// Advance; `drive(t, out)` fills strip velocities.
@@ -1008,7 +985,7 @@ kernel! {
 /// Outgoing cylindrical wave H₀⁽²⁾(x), x > 0.
 ///
 /// Abramowitz & Stegun 9.4.1–9.4.3.
-pub fn hankel0(x: f64) -> C64 {
+fn hankel0(x: f64) -> C64 {
     let poly = |c: &[f64], t: f64| c.iter().rev().fold(0.0, |s, a| s * t + a);
     if x < 3.0 {
         let t = (x / 3.0).powi(2);
@@ -1176,6 +1153,27 @@ mod tests {
     const RHO: f64 = 1.2;
     const F: f64 = 40e3;
     const LAM: f64 = C / F;
+
+    impl Fdtd {
+        /// Acoustic energy, arbitrary but consistent units.
+        fn energy(&self) -> f64 {
+            let sq = |v: &f32| (*v as f64).powi(2);
+            let mut sum = 0.0;
+            for j in 0..self.rows {
+                for i in 0..self.cols {
+                    let m = self.props(j, i);
+                    if !matches!(m.fill, Fill::Matter { .. }) {
+                        continue;
+                    }
+                    let at = j * self.cols + i;
+                    sum += sq(&self.p[at]) / m.kappa;
+                    sum += m.rho * sq(&self.vz[at + j]);
+                    sum += m.rho * sq(&self.vx[at]);
+                }
+            }
+            0.5 * sum
+        }
+    }
 
     /// Rigid sides: a plane-wave duct.
     fn duct(nz: usize, per_lambda: f64) -> Fdtd {
@@ -1552,7 +1550,7 @@ mod tests {
         while g.t < until {
             g.run(8, play);
         }
-        g.clear_peak();
+        g.peak.fill(0.0);
         let period = (2.0 / F / g.dt) as usize;
         g.run(period, play);
     }

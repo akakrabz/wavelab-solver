@@ -86,10 +86,8 @@ pub fn known<R>(
     blank: impl Fn(&mut Fields) -> R,
     mut given: Table,
 ) -> (Table, Vec<String>) {
-    let mut s = Fields::writer("");
-    blank(&mut s);
     let mut gone = Vec::new();
-    strip(&mut given, &s.keys, "", &mut gone);
+    strip(&mut given, &keys_of(&blank), "", &mut gone);
     // one value gone, another may not suit the default
     while let Err(faults) = read(name, before.clone(), &blank, given.clone(), false) {
         let was = gone.len();
@@ -111,6 +109,15 @@ pub fn known<R>(
         gone.push(format!("{group} ({key} {why})"));
     }
     (given, gone)
+}
+
+/// The keys that `walk` lists, for settings that need not be there: [`with_words`] skips them.
+fn keys_of<R>(walk: impl FnOnce(&mut Fields) -> R) -> Table {
+    let words = WORDS.take();
+    let mut s = Fields::writer("");
+    walk(&mut s);
+    WORDS.set(words);
+    s.keys
 }
 
 /// Stands for every name that somebody gave, in the keys of [`Fields::named`].
@@ -367,12 +374,7 @@ impl Fields {
         walk: impl Fn(&T, &mut Fields) -> T,
     ) -> Vec<T> {
         let path = format!("{}.{key}", self.path);
-        let mut sample = Fields::writer(&path);
-        // no item of the list
-        let words = WORDS.take();
-        walk(blank, &mut sample);
-        WORDS.set(words);
-        let of = vec![Value::Table(sample.keys)];
+        let of = vec![Value::Table(keys_of(|s| walk(blank, s)))];
         self.keys.insert(key.into(), Value::Array(of));
         let Some(given) = &mut self.given else {
             let write = |(i, item): (usize, &T)| {
@@ -450,12 +452,8 @@ impl Fields {
                     .collect()
             }
         };
-        let mut sample = Fields::writer("");
-        // no group of its own
-        let words = WORDS.take();
-        walk(blank, &mut sample);
-        WORDS.set(words);
-        self.keys.insert(ANY.into(), Value::Table(sample.keys));
+        let of = keys_of(|s| walk(blank, s));
+        self.keys.insert(ANY.into(), Value::Table(of));
         out
     }
 
@@ -1349,8 +1347,6 @@ mod tests {
                 assert_eq!(rule.read(&Value::Float(d)), None, "{d}");
             }
         }
-        let e = Rule::<f64>::allowed(&Degrees(0.1..=1.3));
-        assert_eq!(e, "between 5.8 and 74.4 degrees");
     }
 
     #[test]

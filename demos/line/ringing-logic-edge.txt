@@ -1,5 +1,6 @@
 # 3.3 V logic that reaches 5 V
-# See: A strong driver (15 Ω) switches a 15 cm trace of 50 Ω that ends at a gate, so nearly open. The first wave of 2.54 V doubles there to 5.08 V, the next echo pulls it down to 2.34 V, and it takes a dozen nanoseconds (T = 1 ns) to calm down.
+# See: A 3.3 V step from a strong driver, 15 Ω, into a 15 cm trace that ends at a gate, so nearly open. The gate (dashed blue) sees 5.08 V, then 2.34 V, and takes about a dozen nanoseconds to settle at 3.3 V. T, the time one way, is 1 ns.
+# Why: The first wave is 3.3 V · 50 / 65 = 2.54 V, and the open end doubles it. The driver reflects Γ = (15 − 50) / (15 + 50) = −0.54 of the echo, so it returns with the opposite sign, and each round trip of 2 ns leaves 54 % of the error. 5 V can damage a 3.3 V input, and the dip can switch it twice. A trace needs a resistor when an edge rises faster than the wave gets there and back.
 # Try: `set transient_generator_r 50` adds 35 Ω in series with the driver, and the first edge ends at 3.3 V and stays.
 new
 theme dark

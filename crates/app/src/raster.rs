@@ -14,7 +14,7 @@ use egui::{Color32, ColorImage, TextureFilter, TextureId};
 /// Output rows done at once.
 const BAND: usize = 24;
 /// Vertex positions snap to 1/256 sample.
-const SNAP: f32 = 256.0;
+const ONE: i64 = 256;
 /// Farthest snapped position: areas stay inside an `i64`.
 const FAR: i64 = 1 << 29;
 
@@ -79,6 +79,23 @@ fn sample((img, smooth): &(ColorImage, bool), u: f32, v: f32) -> [f32; 4] {
     })
 }
 
+/// Sample columns, half open, whose centres lie inside all three edges at the height `y`.
+///
+/// An edge is `a`, `b`, `c` of a·x + b·y + c ≥ 0 inside.
+fn span(edges: &[(i64, i64, i64); 3], y: i64, (mut from, mut to): (i64, i64)) -> (i64, i64) {
+    for (a, b, c) in edges {
+        let rest = b * y + c + a * (ONE / 2);
+        let step = a * ONE;
+        match step.signum() {
+            1 => from = from.max((-rest + step - 1).div_euclid(step)),
+            -1 => to = to.min(rest.div_euclid(-step) + 1),
+            _ if rest < 0 => to = from,
+            _ => {}
+        }
+    }
+    (from, to)
+}
+
 /// A strip of samples being painted.
 struct Strip {
     /// First sample row and size.
@@ -96,6 +113,27 @@ struct Clip {
 }
 
 impl Strip {
+    /// Pixels that are each the mean of `n`×`n` samples.
+    fn means(&self, n: usize) -> Vec<Color32> {
+        let share = 1.0 / (n * n) as f32;
+        let mut out = Vec::with_capacity(self.px.len() / (n * n));
+        for row in (0..self.h).step_by(n) {
+            for col in (0..self.w).step_by(n) {
+                let mut sum = [0.0f32; 3];
+                for j in row..row + n {
+                    for px in &self.px[j * self.w + col..][..n] {
+                        for (a, b) in sum.iter_mut().zip(px) {
+                            *a += b;
+                        }
+                    }
+                }
+                let [r, g, b] = sum.map(|x| (x * share + 0.5) as u8);
+                out.push(Color32::from_rgb(r, g, b));
+            }
+        }
+        out
+    }
+
     fn mesh(&mut self, m: &Mesh, tex: Option<&(ColorImage, bool)>, k: f32, clip: Clip) {
         for t in m.indices.chunks(3) {
             if let &[a, b, c] = t {
@@ -107,7 +145,7 @@ impl Strip {
 
     /// Fill with the top-left rule: no seams.
     fn triangle(&mut self, v: [&Vertex; 3], tex: Option<&(ColorImage, bool)>, k: f32, clip: Clip) {
-        let snap = |x: f32| ((x * k * SNAP).round() as i64).clamp(-FAR, FAR);
+        let snap = |x: f32| ((x * k * ONE as f32).round() as i64).clamp(-FAR, FAR);
         let mut p = v.map(|v| [snap(v.pos.x), snap(v.pos.y)]);
         let mut v = v;
         let area = |p: &[[i64; 2]; 3]| {
@@ -122,12 +160,11 @@ impl Strip {
             v.swap(1, 2);
             size = -size;
         }
-        let one = SNAP as i64;
         let (lo, hi) = p
             .iter()
             .fold((i64::MAX, i64::MIN), |(l, h), p| (l.min(p[1]), h.max(p[1])));
-        let first = lo.div_euclid(one).max(clip.y.0).max(self.y0);
-        let last = (hi.div_euclid(one) + 1)
+        let first = lo.div_euclid(ONE).max(clip.y.0).max(self.y0);
+        let last = (hi.div_euclid(ONE) + 1)
             .min(clip.y.1)
             .min(self.y0 + self.h as i64);
         if first >= last {
@@ -150,19 +187,8 @@ impl Strip {
         };
         let inv = 1.0 / size as f32;
         for y in first..last {
-            let yc = y * one + one / 2;
-            let (mut from, mut to) = (clip.x.0, clip.x.1);
-            for (a, b, c) in edges {
-                // a·x + rest ≥ 0 at sample centres
-                let rest = b * yc + c + a * (one / 2);
-                let step = a * one;
-                match step.signum() {
-                    1 => from = from.max((-rest + step - 1).div_euclid(step)),
-                    -1 => to = to.min(rest.div_euclid(-step) + 1),
-                    _ if rest < 0 => to = from,
-                    _ => {}
-                }
-            }
+            let yc = y * ONE + ONE / 2;
+            let (from, to) = span(&edges, yc, clip.x);
             if from >= to {
                 continue;
             }
@@ -171,10 +197,10 @@ impl Strip {
             // corner weights along the row
             let w = |i: usize, x: i64| {
                 let (a, b, c) = edges[i];
-                (a * (x * one + one / 2) + b * yc + c) as f32 * inv
+                (a * (x * ONE + ONE / 2) + b * yc + c) as f32 * inv
             };
             let start = [0, 1, 2].map(|i| w(i, from));
-            let step = [0, 1, 2].map(|i| (edges[i].0 * one) as f32 * inv);
+            let step = [0, 1, 2].map(|i| (edges[i].0 * ONE) as f32 * inv);
             for (n, px) in out.iter_mut().enumerate() {
                 let w: [f32; 3] = std::array::from_fn(|i| start[i] + n as f32 * step[i]);
                 let mix = |f: [f32; 3]| f[0] * w[0] + f[1] * w[1] + f[2] * w[2];
@@ -232,38 +258,18 @@ pub fn paint(
                 continue;
             };
             // whole pixels, as the window clips
-            let edge = |x: f32, most: usize| ((x * scale).round() as i64).clamp(0, most as i64);
-            let one = n as i64;
+            let edge =
+                |x: f32, most: usize| ((x * scale).round() as i64).clamp(0, most as i64) * n as i64;
+            let (min, max) = (p.clip_rect.min, p.clip_rect.max);
             let clip = Clip {
-                x: (
-                    edge(p.clip_rect.min.x, w) * one,
-                    edge(p.clip_rect.max.x, w) * one,
-                ),
-                y: (
-                    edge(p.clip_rect.min.y, h) * one,
-                    edge(p.clip_rect.max.y, h) * one,
-                ),
+                x: (edge(min.x, w), edge(max.x, w)),
+                y: (edge(min.y, h), edge(max.y, h)),
             };
             if clip.y.0 < s.y0 + s.h as i64 && clip.y.1 > s.y0 && clip.x.0 < clip.x.1 {
                 s.mesh(m, textures.0.get(&m.texture_id), k, clip);
             }
         }
-        let share = 1.0 / (n * n) as f32;
-        let mut out = Vec::with_capacity(w * tall);
-        for row in 0..tall {
-            for col in 0..w {
-                let mut sum = [0.0f32; 3];
-                for j in 0..n {
-                    for px in &s.px[(row * n + j) * s.w + col * n..][..n] {
-                        for (a, b) in sum.iter_mut().zip(px) {
-                            *a += b;
-                        }
-                    }
-                }
-                let [r, g, b] = sum.map(|x| (x * share + 0.5) as u8);
-                out.push(Color32::from_rgb(r, g, b));
-            }
-        }
+        let out = s.means(n);
         let mut all = rows.lock().expect("no painter panics");
         all[y * w..(y + tall) * w].copy_from_slice(&out);
     };

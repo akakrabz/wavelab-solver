@@ -279,11 +279,14 @@ impl Client {
     }
 
     /// Percent of each engine used since `before`, `seconds` ago.
-    pub fn busy_since(&self, before: &Self, seconds: f64) -> impl Iterator<Item = (&str, f64)> {
+    pub fn busy_since<'a>(
+        &'a self,
+        before: &'a Self,
+        seconds: f64,
+    ) -> impl Iterator<Item = (&'a str, f64)> {
         let grown = |now: Option<u64>, old: Option<u64>| Some(now?.saturating_sub(old?) as f64);
-        let before = before.engines.clone();
         self.engines.iter().filter_map(move |(name, now)| {
-            let old = before.get(name).cloned().unwrap_or(Engine {
+            let old = before.engines.get(name).cloned().unwrap_or(Engine {
                 nanoseconds: Some(0),
                 cycles: Some(0),
                 ..Engine::default()

@@ -5,8 +5,7 @@
 //!
 //! SI units. Phasors e^(+jωt), so waves run as e^(−jkr)/r. Pressures are peak values in pascal.
 
-mod adapt;
-pub mod card;
+mod card;
 pub mod dense;
 mod emit;
 mod fill;
@@ -19,7 +18,6 @@ mod run;
 mod source;
 mod system;
 
-pub use adapt::{adapt, adapt_scene, Adapted, Ended, Goal, Round, Split};
 pub use num_complex::Complex64 as C64;
 pub use run::{Progress, Step, Stop};
-pub use system::{memory, Air, Blend, Method, Options, Source, Surface, System};
+pub use system::{free_memory, memory, Air, Blend, Method, Options, Source, Surface, System};

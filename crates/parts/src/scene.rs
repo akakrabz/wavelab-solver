@@ -1,11 +1,11 @@
 //! What is there: a board, parts on it, and the small ports that hear or send.
 
 use crate::Mesh;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::sync::Arc;
 
 /// Everything rigid in the scene, and its ports.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Scene {
     pub parts: Vec<Part>,
@@ -14,7 +14,7 @@ pub struct Scene {
 }
 
 /// One solid. Its sizes have names, `c1.x` or `board.width`, for `set`, sweeps and files.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Part {
     /// One word, unique in the scene.
     pub name: String,
@@ -34,7 +34,7 @@ pub struct Part {
     pub on: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Shape {
     /// The plate, top face at z = 0. `outline` is in units of width and depth, from −0.5 to 0.5,
@@ -62,7 +62,7 @@ pub enum Shape {
 }
 
 /// A round opening on a face of the board: a microphone port, or a small piston.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Port {
     pub name: String,
     pub x: f64,

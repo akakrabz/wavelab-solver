@@ -39,14 +39,21 @@ fn walk(path: &str, value: &Value, out: &mut Vec<(String, Value)>) {
 
 /// The value at `a.b.0.c`.
 pub fn at<'a>(root: &'a Table, path: &str) -> Option<&'a Value> {
-    let (first, rest) = match path.split_once('.') {
-        Some((first, rest)) => (first, Some(rest)),
-        None => (path, None),
-    };
-    let mut keys = rest.into_iter().flat_map(|r| r.split('.'));
-    keys.try_fold(root.get(first)?, |v, key| match v {
+    let mut keys = path.split('.');
+    let first = root.get(keys.next()?)?;
+    keys.try_fold(first, |v, key| match v {
         Value::Table(t) => t.get(key),
         Value::Array(a) => a.get(key.parse::<usize>().ok()?),
+        _ => None,
+    })
+}
+
+fn at_mut<'a>(root: &'a mut Table, path: &str) -> Option<&'a mut Value> {
+    let mut keys = path.split('.');
+    let first = root.get_mut(keys.next()?)?;
+    keys.try_fold(first, |v, key| match v {
+        Value::Table(t) => t.get_mut(key),
+        Value::Array(a) => a.get_mut(key.parse::<usize>().ok()?),
         _ => None,
     })
 }
@@ -135,33 +142,18 @@ pub fn edit(state: &Table, name: &str, text: &str) -> Result<Edit, String> {
 
 /// Put `new` at `path`; none if a group above it does not exist.
 pub fn put(root: &mut Table, path: &str, new: Value) -> Option<()> {
-    let (above, last) = match path.rsplit_once('.') {
-        Some((a, l)) => (Some(a), l),
-        None => (None, path),
+    let (here, last) = match path.rsplit_once('.') {
+        None => (root, path),
+        Some((above, last)) => match at_mut(root, above)? {
+            Value::Table(t) => (t, last),
+            Value::Array(a) => {
+                *a.get_mut(last.parse::<usize>().ok()?)? = new;
+                return Some(());
+            }
+            _ => return None,
+        },
     };
-    let mut here: Option<&mut Value> = None;
-    for key in above.into_iter().flat_map(|a| a.split('.')) {
-        let next = match here {
-            None => root.get_mut(key),
-            Some(Value::Table(t)) => t.get_mut(key),
-            Some(Value::Array(a)) => key.parse().ok().and_then(|i: usize| a.get_mut(i)),
-            Some(_) => None,
-        };
-        here = Some(next?);
-    }
-    match here {
-        None => {
-            root.insert(last.to_owned(), new);
-        }
-        Some(Value::Table(t)) => {
-            t.insert(last.to_owned(), new);
-        }
-        Some(Value::Array(a)) => {
-            let i = last.parse::<usize>().ok().filter(|i| *i < a.len());
-            a[i?] = new;
-        }
-        Some(_) => return None,
-    }
+    here.insert(last.to_owned(), new);
     Some(())
 }
 
@@ -307,7 +299,7 @@ pub fn show(v: &Value) -> String {
 }
 
 /// Texts that [`parse`] may take for this value, the plainest first.
-pub fn typed(v: &Value) -> Vec<String> {
+pub fn typed(v: &Value) -> [String; 2] {
     let plain = match v {
         Value::Boolean(on) => if *on { "on" } else { "off" }.to_owned(),
         Value::String(s) => s.clone(),
@@ -318,13 +310,13 @@ pub fn typed(v: &Value) -> Vec<String> {
         }
         other => other.to_string(),
     };
-    vec![plain, show(v)]
+    [plain, show(v)]
 }
 
 /// `75`, not `75.0`.
 fn short(x: f64) -> String {
     let text = show(&Value::Float(x));
-    text.strip_suffix(".0").map_or(text.clone(), str::to_owned)
+    text.strip_suffix(".0").unwrap_or(&text).to_owned()
 }
 
 #[cfg(test)]
@@ -472,9 +464,6 @@ mod tests {
             ("line.length_wl", "0,25 λ", 0.25),
             ("antenna.steer_deg", "60 deg", 60.0),
         ] {
-            if at(&state, name).is_none() {
-                panic!("no {name}");
-            }
             assert_eq!(set(name, text), Ok(want), "{name} {text}");
         }
         for (name, text, says) in [
@@ -501,7 +490,6 @@ mod tests {
             .parse()
             .unwrap();
         for text in typed(&point) {
-            println!("{text}");
             let edit = edit(&state, "smith.points", &text).unwrap();
             let mut lab = crate::app::WavelabApp::blank();
             lab.change(0, edit.table).unwrap();

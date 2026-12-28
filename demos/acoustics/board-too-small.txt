@@ -1,6 +1,7 @@
 # A board that the sound overlooks
-# See: the same 60 × 50 mm board at 1 kHz, where λ is 34 cm. The microphone hears all round like one in open air, +0.6 dB at most: a plate doubles the pressure only if it is not small against the wavelength.
-# Try: `set acoustics.frequency 5kHz`, then `solve`: straight up it hears +10.4 dB, more than an endless plate gives, because the sound from all edges arrives there almost in step.
+# See: One microphone in the middle of a bare 60 × 50 mm board at 1 kHz. The pattern is a ball: the microphone hears all directions alike, as in open air, +0.6 dB at most. The grey lines are an endless plate with its +6.0 dB.
+# Why: A large plate doubles the pressure. At an edge the extra pressure escapes round to the back, which sends a wave of opposite sign to the microphone. At 1 kHz λ = c / f = 34 cm. The 25 to 30 mm to the edges are less than a tenth of that, so the edge wave comes at once and cancels the gain: 2 − 1 = 1, or 0 dB. After half a wavelength of path it comes in step: 2 + 1 = 3, or +9.5 dB.
+# Try: `set acoustics.frequency 5kHz`, then `solve`: half a wavelength is now 34 mm, about the way to the edges. Straight up the microphone hears +10.4 dB, more than an endless plate gives.
 new
 theme dark
 tab acoustics

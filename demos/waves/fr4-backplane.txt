@@ -1,6 +1,7 @@
 # 20 inches of FR-4 at 10 GHz
-# See: A tan δ of 0.02 looks small, but 35 wavelengths add up: 0.96 dB per inch, so after 20 inches 11 % of the field is left, 19 dB down. The copper has not lost anything yet.
-# Try: `set medium.eps_r 3.66` and then `set medium.conductivity 0.00753` is an RF laminate with tan δ = 0.0037: 6.4 dB/m instead of 37.7.
+# See: 20 inches (508 mm) of FR-4 board at 10 GHz, which is 35 wavelengths. The blue wave shrinks to 11 % of its height; the grey dashed wave is the same one without loss.
+# Why: The loss tangent tan δ = σ / (ωε) compares the part of the current that heats the board with the part that only stores energy. FR-4 has 0.02. The wave falls as e^(−αz), and for a small loss α = (π / λ) tan δ. That is only 0.55 dB per wavelength, but 35 wavelengths add up to 19 dB: 1.2 % of the power arrives. The loss in the copper of the trace comes on top and is not in this picture.
+# Try: `set medium.eps_r 3.66` and then `set medium.conductivity 0.00753`: a laminate made for radio frequencies, with tan δ = 0.0037, loses 6.4 dB per metre instead of 37.7.
 new
 theme dark
 tab media

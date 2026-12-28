@@ -1,6 +1,6 @@
 //! Step and pulse transients, bounce diagram.
 
-use egui::{pos2, vec2, Align2, Rect, Sense, Stroke, Ui};
+use egui::{pos2, vec2, Align2, Color32, Rect, Sense, Stroke, Ui};
 use lab_ui::drag::Scale;
 use lab_ui::fmt;
 use lab_ui::knobs::Track;
@@ -166,83 +166,26 @@ pub fn show(ui: &mut Ui, st: &mut LineState) {
         ui.painter(),
         &pal,
         strip,
-        fv.left(),
-        fv.right(),
+        (fv.left(), fv.right()),
         // the sketch has no room for powers of ten
         &fmt::automatic(|| ends(st, &b)),
-        Some(probe_px),
+        probe_px,
     );
 
-    let n = 600;
-    let ss: Vec<f64> = (0..=n).map(|k| k as f64 / n as f64).collect();
-    let v_range = range(&b, st.t_max, st.show.parts, false);
-    let i_range = range(&b, st.t_max, st.show.parts, true);
-    let (i_div, i_prefix) = fmt::si_scale(i_range.0.abs().max(i_range.1.abs()));
-    let i_range = (i_range.0 / i_div, i_range.1 / i_div);
-    let is_step = b.source == Source::Step;
-
-    // voltage along the line
-    {
-        let plot = Plot::new(ui, fv, (0.0, 1.0), under_heading(v_range, fv.height()));
-        plot.background();
-        plot.x_axis("", tick_label);
-        plot.y_axis("voltage along the line  [V]");
-        plot.zero_line();
-        let mut legend = vec![Legend::solid("total", pal.e)];
-        if is_step && b.settles() {
-            plot.hline_dashed(b.v_final(), Stroke::new(1.0, pal.weak));
-            legend.push(Legend::dashed("final", pal.weak));
-        }
-        if st.show.parts {
-            plot.dashed(
-                ss.iter().map(|&s| (s, b.v_fwd(s, t))),
-                Stroke::new(1.4, pal.fwd),
-            );
-            plot.dashed(
-                ss.iter().map(|&s| (s, b.v_bwd(s, t))),
-                Stroke::new(1.4, pal.bwd),
-            );
-            legend.push(Legend::dashed("forward", pal.fwd));
-            legend.push(Legend::dashed("backward", pal.bwd));
-        }
-        plot.line(ss.iter().map(|&s| (s, b.v(s, t))), Stroke::new(2.0, pal.e));
-        plot.vline(probe, Stroke::new(1.3, pal.mark));
-        plot.dot(probe, b.v(probe, t), 4.0, pal.mark);
-        plot.border();
-        plot.legend_above(&legend);
+    let (v, i) = (voltage(st, &b, &pal), current(st, &b, &pal));
+    let mut legend = vec![Legend::solid("total", pal.e)];
+    if v.last.is_some() {
+        legend.push(Legend::dashed("final", pal.weak));
     }
-
-    // current along the line
+    if st.show.parts {
+        legend.push(Legend::dashed("forward", pal.fwd));
+        legend.push(Legend::dashed("backward", pal.bwd));
+    }
+    along_line(ui, st, fv, &v, t).legend_above(&legend);
     if with_current {
-        let plot = Plot::new(ui, fi, (0.0, 1.0), under_heading(i_range, fi.height()));
-        plot.background();
-        plot.x_axis("", tick_label);
-        plot.y_axis(&format!("current toward the load   [{i_prefix}A]"));
-        plot.zero_line();
-        if is_step && b.settles() {
-            plot.hline_dashed(b.i_final() / i_div, Stroke::new(1.0, pal.weak));
-        }
-        if st.show.parts {
-            plot.dashed(
-                ss.iter().map(|&s| (s, b.v_fwd(s, t) / b.z0 / i_div)),
-                Stroke::new(1.4, pal.fwd),
-            );
-            plot.dashed(
-                ss.iter().map(|&s| (s, -b.v_bwd(s, t) / b.z0 / i_div)),
-                Stroke::new(1.4, pal.bwd),
-            );
-        }
-        plot.line(
-            ss.iter().map(|&s| (s, b.i(s, t) / i_div)),
-            Stroke::new(2.0, pal.h),
-        );
-        plot.vline(probe, Stroke::new(1.3, pal.mark));
-        plot.dot(probe, b.i(probe, t) / i_div, 4.0, pal.mark);
-        plot.border();
+        along_line(ui, st, fi, &i, t);
     }
-
     diagram(ui, st, &b, fb, t);
-
     if two_cols {
         let right = Rect::from_min_max(pos2(left.right(), area.top()), area.max);
         let half = right.center().y;
@@ -252,53 +195,116 @@ pub fn show(ui: &mut Ui, st: &mut LineState) {
                 pos2(right.right() - 10.0, y1 - 38.0),
             )
         };
-        let m = 900;
-        let ts: Vec<f64> = (0..=m).map(|k| st.t_max * k as f64 / m as f64).collect();
-        let traces = |plot: &Plot, f: &dyn Fn(f64, f64) -> f64, color| {
-            plot.line(ts.iter().map(|&x| (x, f(0.0, x))), Stroke::new(2.0, color));
-            plot.dashed(ts.iter().map(|&x| (x, f(1.0, x))), Stroke::new(2.0, color));
-            plot.line(
-                ts.iter().map(|&x| (x, f(probe, x))),
-                Stroke::new(1.3, pal.mark),
-            );
-            plot.vline(t, Stroke::new(1.3, pal.ink));
-        };
-        let legend = |color| {
-            [
-                Legend::solid("generator end", color),
-                Legend::dashed("load end", color),
-                Legend::solid("probe", pal.mark),
-            ]
-        };
-
-        let at = frame(right.top(), half);
-        let y = under_heading(v_range, at.height());
-        let plot = Plot::new(ui, at, (0.0, st.t_max), y);
-        plot.background();
-        plot.x_axis("time  t / T", tick_label);
-        plot.y_axis("voltage against time   [V]");
-        plot.zero_line();
-        if is_step && b.settles() {
-            plot.hline_dashed(b.v_final(), Stroke::new(1.0, pal.weak));
-        }
-        traces(&plot, &|s, x| b.v(s, x), pal.e);
-        plot.border();
-        plot.legend_above(&legend(pal.e));
-
-        let at = frame(half, right.bottom());
-        let y = under_heading(i_range, at.height());
-        let plot = Plot::new(ui, at, (0.0, st.t_max), y);
-        plot.background();
-        plot.x_axis("time  t / T", tick_label);
-        plot.y_axis(&format!("current against time   [{i_prefix}A]"));
-        plot.zero_line();
-        if is_step && b.settles() {
-            plot.hline_dashed(b.i_final() / i_div, Stroke::new(1.0, pal.weak));
-        }
-        traces(&plot, &|s, x| b.i(s, x) / i_div, pal.h);
-        plot.border();
-        plot.legend_above(&legend(pal.h));
+        against_time(ui, st, frame(right.top(), half), &v, t);
+        against_time(ui, st, frame(half, right.bottom()), &i, t);
     }
+}
+
+/// Voltage or current, by the place (0 generator, 1 load) and the time in one-way delays.
+struct Quantity<'a> {
+    /// Headings of the plots along the line and against time.
+    titles: [String; 2],
+    color: Color32,
+    range: (f64, f64),
+    /// What a step settles to.
+    last: Option<f64>,
+    total: Box<dyn Fn(f64, f64) -> f64 + 'a>,
+    fwd: Box<dyn Fn(f64, f64) -> f64 + 'a>,
+    bwd: Box<dyn Fn(f64, f64) -> f64 + 'a>,
+}
+
+fn settles(b: &Bounce) -> bool {
+    b.source == Source::Step && b.settles()
+}
+
+fn voltage<'a>(st: &LineState, b: &'a Bounce, pal: &Palette) -> Quantity<'a> {
+    Quantity {
+        titles: [
+            "voltage along the line  [V]".into(),
+            "voltage against time   [V]".into(),
+        ],
+        color: pal.e,
+        range: range(b, st.t_max, st.show.parts, false),
+        last: settles(b).then(|| b.v_final()),
+        total: Box::new(|s, t| b.v(s, t)),
+        fwd: Box::new(|s, t| b.v_fwd(s, t)),
+        bwd: Box::new(|s, t| b.v_bwd(s, t)),
+    }
+}
+
+fn current<'a>(st: &LineState, b: &'a Bounce, pal: &Palette) -> Quantity<'a> {
+    let (lo, hi) = range(b, st.t_max, st.show.parts, true);
+    let (div, prefix) = fmt::si_scale(lo.abs().max(hi.abs()));
+    Quantity {
+        titles: [
+            format!("current toward the load   [{prefix}A]"),
+            format!("current against time   [{prefix}A]"),
+        ],
+        color: pal.h,
+        range: (lo / div, hi / div),
+        last: settles(b).then(|| b.i_final() / div),
+        total: Box::new(move |s, t| b.i(s, t) / div),
+        fwd: Box::new(move |s, t| b.v_fwd(s, t) / b.z0 / div),
+        bwd: Box::new(move |s, t| -b.v_bwd(s, t) / b.z0 / div),
+    }
+}
+
+/// Everywhere on the line at the time `t`.
+fn along_line(ui: &Ui, st: &LineState, frame: Rect, q: &Quantity, t: f64) -> Plot {
+    let y = under_heading(q.range, frame.height());
+    let plot = Plot::new(ui, frame, (0.0, 1.0), y);
+    let pal = plot.pal;
+    plot.background();
+    plot.x_axis("", tick_label);
+    plot.y_axis(&q.titles[0]);
+    plot.zero_line();
+    if let Some(last) = q.last {
+        plot.hline_dashed(last, Stroke::new(1.0, pal.weak));
+    }
+    let curve = |f: &dyn Fn(f64, f64) -> f64| -> Vec<(f64, f64)> {
+        (0..=600)
+            .map(|k| k as f64 / 600.0)
+            .map(|s| (s, f(s, t)))
+            .collect()
+    };
+    if st.show.parts {
+        plot.dashed(curve(&q.fwd), Stroke::new(1.4, pal.fwd));
+        plot.dashed(curve(&q.bwd), Stroke::new(1.4, pal.bwd));
+    }
+    plot.line(curve(&q.total), Stroke::new(2.0, q.color));
+    plot.vline(st.probe, Stroke::new(1.3, pal.mark));
+    plot.dot(st.probe, (q.total)(st.probe, t), 4.0, pal.mark);
+    plot.border();
+    plot
+}
+
+/// Both ends and the probe at all times, with a mark at `t`.
+fn against_time(ui: &Ui, st: &LineState, frame: Rect, q: &Quantity, t: f64) {
+    let y = under_heading(q.range, frame.height());
+    let plot = Plot::new(ui, frame, (0.0, st.t_max), y);
+    let pal = plot.pal;
+    plot.background();
+    plot.x_axis("time  t / T", tick_label);
+    plot.y_axis(&q.titles[1]);
+    plot.zero_line();
+    if let Some(last) = q.last {
+        plot.hline_dashed(last, Stroke::new(1.0, pal.weak));
+    }
+    let trace = |place: f64| {
+        (0..=900)
+            .map(|k| st.t_max * k as f64 / 900.0)
+            .map(move |x| (x, (q.total)(place, x)))
+    };
+    plot.line(trace(0.0), Stroke::new(2.0, q.color));
+    plot.dashed(trace(1.0), Stroke::new(2.0, q.color));
+    plot.line(trace(st.probe), Stroke::new(1.3, pal.mark));
+    plot.vline(t, Stroke::new(1.3, pal.ink));
+    plot.border();
+    plot.legend_above(&[
+        Legend::solid("generator end", q.color),
+        Legend::dashed("load end", q.color),
+        Legend::solid("probe", pal.mark),
+    ]);
 }
 
 /// The bounce (lattice) diagram.
@@ -306,9 +312,7 @@ fn diagram(ui: &Ui, st: &LineState, b: &Bounce, frame: Rect, t: f64) {
     let plot = Plot::new(ui, frame, (0.0, 1.0), (st.t_max, 0.0));
     let pal = plot.pal;
     plot.background();
-    plot.x_axis("position  z / ℓ      (0 generator, 1 load)", |v, step| {
-        tick_label(v, step)
-    });
+    plot.x_axis("position  z / ℓ      (0 generator, 1 load)", tick_label);
     plot.y_axis("");
     let px_per_delay = frame.height() / st.t_max as f32;
     let width = match b.source {
@@ -351,25 +355,19 @@ fn diagram(ui: &Ui, st: &LineState, b: &Bounce, frame: Rect, t: f64) {
     }
     // voltage at each end between bounces
     if width.is_none() && px_per_delay >= 14.0 {
-        let mut k = 0.0;
-        while 2.0 * k + 1.0 < st.t_max {
-            let tm = 2.0 * k + 1.0;
+        let times = (1..).map(f64::from).take_while(|tm| *tm < st.t_max);
+        for (tm, end) in times.zip([0.0, 1.0].into_iter().cycle()) {
+            let (gap, anchor) = if end == 0.0 {
+                (5.0, Align2::LEFT_CENTER)
+            } else {
+                (-5.0, Align2::RIGHT_CENTER)
+            };
             plot.boxed_text(
-                plot.pos(0.0, tm) + vec2(5.0, 0.0),
-                Align2::LEFT_CENTER,
-                &fmt::on_scale(b.v(0.0, tm), volts(b), 3, "V"),
+                plot.pos(end, tm) + vec2(gap, 0.0),
+                anchor,
+                &fmt::on_scale(b.v(end, tm), volts(b), 3, "V"),
                 pal.weak,
             );
-            let tm = 2.0 * k + 2.0;
-            if tm < st.t_max {
-                plot.boxed_text(
-                    plot.pos(1.0, tm) + vec2(-5.0, 0.0),
-                    Align2::RIGHT_CENTER,
-                    &fmt::on_scale(b.v(1.0, tm), volts(b), 3, "V"),
-                    pal.weak,
-                );
-            }
-            k += 1.0;
         }
     }
     plot.vline_dashed(st.probe, Stroke::new(1.0, pal.mark));

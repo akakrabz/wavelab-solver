@@ -1,7 +1,6 @@
 //! Triangles from STL, OBJ and PLY files, text or binary. The files are in millimetres.
 
 use crate::V3;
-use std::collections::HashMap;
 use std::path::Path;
 
 const MM: f64 = 1e-3;
@@ -13,11 +12,7 @@ pub type Triangle = [V3; 3];
 pub fn triangles(path: &Path) -> Result<Vec<Triangle>, String> {
     let say = |e: String| format!("{}: {e}", path.display());
     let bytes = std::fs::read(path).map_err(|e| say(e.to_string()))?;
-    let end = path
-        .extension()
-        .map(|e| e.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-    let found = match &end[..] {
+    let found = match &super::ending(path)[..] {
         "stl" => stl(&bytes),
         "obj" => obj(&String::from_utf8_lossy(&bytes)),
         "ply" => ply(&bytes),
@@ -232,12 +227,12 @@ fn ply(b: &[u8]) -> Result<Vec<Triangle>, String> {
             continue;
         }
         for _ in 0..e.count {
-            let mut one: HashMap<&str, f64> = HashMap::new();
+            let mut point = [0.0; 3];
             for (kind, name, list) in &e.fields {
                 let Some(n) = list else {
                     let v = read.next(kind).ok_or_else(cut)?;
-                    if e.name == "vertex" && matches!(&name[..], "x" | "y" | "z") {
-                        one.insert(name, v);
+                    if let Some(k) = ["x", "y", "z"].iter().position(|n| n == name) {
+                        point[k] = v;
                     }
                     continue;
                 };
@@ -252,8 +247,7 @@ fn ply(b: &[u8]) -> Result<Vec<Triangle>, String> {
                 }
             }
             if e.name == "vertex" {
-                let at = |k: &str| one.get(k).copied().unwrap_or(0.0);
-                points.push([at("x"), at("y"), at("z")]);
+                points.push(point);
             }
         }
     }

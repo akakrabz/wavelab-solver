@@ -1,6 +1,6 @@
 //! The tree of tiles and the threads that evaluate it.
 
-use egui::{Pos2, Rect};
+use egui::Rect;
 use num_complex::Complex64 as C64;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::RangeInclusive;
@@ -9,10 +9,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::cheb::{basis, cheb, fill, spread, tail, value, MORE, N, P, PP, TESTS};
+use crate::scene3d::{Lens, V3};
 
 /// Tile points, tests, and points in place of hidden ones.
 const SLOTS: usize = PP + TESTS + MORE;
-use crate::scene3d::{Lens, V3};
 
 /// Computes the field at many points; NaN inside bodies.
 pub type Eval = dyn Fn(&[[f64; 3]]) -> Vec<C64> + Send + Sync;
@@ -155,70 +155,38 @@ impl Scale {
     }
 }
 
-/// How the rectangle lies on the screen.
-///
-/// `dense`: picture elements per point.
+/// How the rectangle is seen.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum View {
-    /// u to the right, v up or down: screen points of u = v = 0 and u = v = 1.
-    Flat {
-        zero: Pos2,
-        one: Pos2,
-        clip: Rect,
-        dense: f32,
-    },
-    Space {
-        lens: Lens,
-        clip: Rect,
-        dense: f32,
-    },
+pub struct View {
+    pub(super) lens: Lens,
+    pub(super) clip: Rect,
+    /// Picture elements per point.
+    pub(super) dense: f32,
 }
 
 impl View {
-    pub fn dense(&self) -> f32 {
-        match self {
-            View::Flat { dense, .. } | View::Space { dense, .. } => *dense,
-        }
-    }
-
-    /// Screen place; none behind the eye.
-    pub fn place(&self, patch: &Patch, u: f64, v: f64) -> Option<Pos2> {
-        match self {
-            View::Flat { zero, one, .. } => {
-                let d = *one - *zero;
-                Some(*zero + egui::vec2(u as f32 * d.x, v as f32 * d.y))
-            }
-            View::Space { lens, .. } => {
-                let q = lens.view(V3::from_f64(patch.at(u, v)));
-                (q.z >= lens.near).then(|| lens.screen(q))
-            }
-        }
-    }
-
-    fn clip(&self) -> Rect {
-        match self {
-            View::Flat { clip, .. } | View::Space { clip, .. } => *clip,
-        }
-    }
-
     /// Longest width and height in picture elements; none if out of sight.
-    pub fn size(&self, patch: &Patch, [u0, v0, u1, v1]: [f64; 4]) -> Option<[f32; 2]> {
-        let at = [(u0, v0), (u1, v0), (u1, v1), (u0, v1)].map(|(u, v)| self.place(patch, u, v));
-        let clip = self.clip();
-        let d = self.dense();
-        let seen = at.iter().flatten().count();
-        if seen == 0 {
+    pub(super) fn size(&self, patch: &Patch, [u0, v0, u1, v1]: [f64; 4]) -> Option<[f32; 2]> {
+        // no place on the screen behind the eye
+        let corners = [(u0, v0), (u1, v0), (u1, v1), (u0, v1)].map(|(u, v)| {
+            let q = self.lens.view(V3::from_f64(patch.at(u, v)));
+            (q.z >= self.lens.near).then(|| self.lens.screen(q))
+        });
+        if corners.iter().all(Option::is_none) {
             return None;
         }
-        let [Some(a), Some(b), Some(c), Some(e)] = at else {
+        let [Some(a), Some(b), Some(c), Some(e)] = corners else {
             // partly behind the eye: as large as can be
-            return Some([d * clip.width(), d * clip.height()]);
+            return Some([
+                self.dense * self.clip.width(),
+                self.dense * self.clip.height(),
+            ]);
         };
-        let r = Rect::from_points(&[a, b, c, e]);
-        clip.intersects(r).then(|| {
+        let seen = self.clip.intersects(Rect::from_points(&[a, b, c, e]));
+        seen.then(|| {
             [
-                d * a.distance(b).max(e.distance(c)),
-                d * a.distance(e).max(b.distance(c)),
+                self.dense * a.distance(b).max(e.distance(c)),
+                self.dense * a.distance(e).max(b.distance(c)),
             ]
         })
     }
@@ -273,11 +241,12 @@ pub enum Cover {
 pub struct Sides {
     /// 0, 1, …; inside a body that of the nearest air.
     map: Box<[u8; LOOK * LOOK]>,
+    count: usize,
 }
 
 impl Sides {
     /// `air`: cells outside bodies. None if they are all connected.
-    fn new(air: &[bool; LOOK * LOOK]) -> Option<(Self, usize)> {
+    fn new(air: &[bool; LOOK * LOOK]) -> Option<Self> {
         const NONE: u8 = u8::MAX;
         let mut map = Box::new([NONE; LOOK * LOOK]);
         let beside = |k: usize| {
@@ -326,7 +295,8 @@ impl Sides {
             }
             front = next;
         }
-        Some((Self { map }, n as usize))
+        let count = n.into();
+        Some(Self { map, count })
     }
 
     /// `u`, `v` in 0…1 of the tile.
@@ -346,6 +316,24 @@ pub struct Sheet {
 }
 
 impl Sheet {
+    /// The smooth polynomial through the values `all` at the `known` points, near the samples
+    /// `more` at other places; its error by the coefficients, and the root mean square of the
+    /// known values.
+    fn fit(all: &[C64], known: u128, more: &[([f64; 2], C64)]) -> (Self, [f32; 2]) {
+        let on = |i: usize| known >> i & 1 == 1;
+        let mut v: [C64; PP] = std::array::from_fn(|i| all[i]);
+        if known == 0 {
+            // too thin a strip to hold a point
+            v = [C64::new(0.0, 0.0); PP];
+        } else {
+            fill(&mut v, on, more);
+        }
+        let power: f64 = (0..PP).filter(|i| on(*i)).map(|i| all[i].norm_sqr()).sum();
+        let size = (power / f64::from(known.count_ones().max(1))).sqrt();
+        let tail = tail(&v);
+        (Self { v, known }, [tail as f32, size as f32])
+    }
+
     /// The polynomial at `t` on the side that faces a neighbour's `side`.
     pub fn on_edge(&self, side: usize, t: f64) -> C64 {
         let far = side % 2 == 1;
@@ -419,34 +407,17 @@ impl Tile {
             return tile;
         }
         let c = cheb();
-        let count = parted.as_ref().map_or(1, |p| p.1);
-        let side = |u: f64, v: f64| parted.as_ref().map_or(0, |(s, _)| s.at(u, v));
+        let count = parted.as_ref().map_or(1, |s| s.count);
+        let side = |u: f64, v: f64| parted.as_ref().map_or(0, |s| s.at(u, v));
         for n in 0..count {
-            let mut sheet = Sheet {
-                v: std::array::from_fn(|i| all[i]),
-                known: 0,
-            };
             let more: Vec<_> = (TESTS..TESTS + MORE)
                 .map(|k| (draft.spots[k], all[PP + k]))
                 .filter(|([u, v], c)| c.re.is_finite() && c.im.is_finite() && side(*u, *v) == n)
                 .collect();
-            for i in 0..PP {
-                let mine = side(c.t[i % P], c.t[i / P]) == n;
-                sheet.known |= known & u128::from(mine) << i;
-            }
-            let on = |i: usize| sheet.known >> i & 1 == 1;
-            let held: Vec<f64> = (0..PP)
-                .filter(|i| on(*i))
-                .map(|i| all[i].norm_sqr())
-                .collect();
-            if held.is_empty() {
-                // too thin a strip to hold a point
-                sheet.v = [C64::new(0.0, 0.0); PP];
-            } else {
-                fill(&mut sheet.v, on, &more);
-            }
-            let size = (held.iter().sum::<f64>() / held.len().max(1) as f64).sqrt();
-            tile.tails.push([tail(&sheet.v) as f32, size as f32]);
+            let mine = (0..PP).filter(|i| side(c.t[i % P], c.t[i / P]) == n);
+            let mine = mine.fold(0, |all, i| all | 1 << i);
+            let (sheet, tail) = Sheet::fit(all, known & mine, &more);
+            tile.tails.push(tail);
             for (k, [u, v]) in draft.spots[..TESTS].iter().enumerate() {
                 if side(*u, *v) == n {
                     let c = all[PP + k];
@@ -456,7 +427,7 @@ impl Tile {
             }
             tile.sheets.push(sheet);
         }
-        tile.sides = parted.map(|p| p.0);
+        tile.sides = parted;
         tile
     }
 
@@ -603,10 +574,8 @@ struct Draft {
 pub struct Counts {
     /// Points the field was computed at, for the slice on show or on its way.
     pub points: usize,
-    pub calls: usize,
-    /// Tiles on show and their finest level.
+    /// Tiles on show.
     pub tiles: usize,
-    pub finest: usize,
     /// Still being computed.
     pub busy: bool,
     /// The picture belongs to an earlier field or slice.
@@ -633,16 +602,13 @@ pub(super) struct Work {
     queue: VecDeque<(u32, [f64; 3])>,
     /// Tiles to split, most important last.
     todo: Vec<(f32, Key)>,
-    view: Option<(View, Scale, f32)>,
+    view: Option<(View, Scale)>,
     /// Tiles split since the last look.
     pub news: Vec<Key>,
     /// Calls under way.
     flying: usize,
     per_point: Option<f64>,
     pub points: usize,
-    pub calls: usize,
-    /// A call of the field failed.
-    pub failed: bool,
     ctx: Option<egui::Context>,
     stop: bool,
 }
@@ -713,17 +679,9 @@ impl Work {
         self.flying > 0 || !self.queue.is_empty() || !self.todo.is_empty()
     }
 
-    /// The first tiles are all there.
-    pub fn ready(&self) -> bool {
-        self.job.is_some() && self.waiting == 0
-    }
-
-    pub fn patch(&self) -> Option<&Patch> {
-        self.job.as_ref().map(|(_, p)| p)
-    }
-
-    pub fn field(&self) -> Option<&Field> {
-        self.job.as_ref().map(|(f, _)| f)
+    /// What is drawn, once the first tiles are all there.
+    pub fn first_picture(&self) -> Option<&(Field, Patch)> {
+        self.job.as_ref().filter(|_| self.waiting == 0)
     }
 
     /// Drop everything; answers under way count no more.
@@ -738,9 +696,9 @@ impl Work {
         };
     }
 
-    pub fn start(&mut self, ctx: Option<&egui::Context>, patch: Patch, field: Field) {
+    pub fn start(&mut self, ctx: &egui::Context, patch: Patch, field: Field) {
         self.forget();
-        self.ctx = ctx.cloned();
+        self.ctx = Some(ctx.clone());
         let sides = patch.sides().map(|s| s.max(1e-30));
         let short = sides[0].min(sides[1]);
         let mut n = sides.map(|s| (s / short).round().clamp(1.0, MOST_FIRST));
@@ -917,7 +875,7 @@ impl Work {
     }
 
     fn weight(&self, key: Key) -> Option<f32> {
-        let (view, scale, fine) = self.view.as_ref()?;
+        let (view, scale) = self.view.as_ref()?;
         let (field, patch) = self.job.as_ref()?;
         if key.level >= DEEPEST || self.tree.tiles.len() >= MOST {
             return None;
@@ -930,8 +888,7 @@ impl Work {
         let border = self.borders.get(&key).into_iter().flatten();
         let error = border
             .map(|[d, size]| *d as f64 / scale.step(*size as f64))
-            .fold(own, f64::max)
-            * *fine as f64;
+            .fold(own, f64::max);
         if error <= 1.0 {
             return None;
         }
@@ -944,8 +901,8 @@ impl Work {
     }
 
     /// New view or colour scale: other tiles matter now.
-    pub fn look(&mut self, view: View, scale: Scale, fine: f32) {
-        let now = Some((view, scale, fine));
+    pub fn look(&mut self, view: View, scale: Scale) {
+        let now = Some((view, scale));
         if self.view == now {
             return;
         }
@@ -1000,11 +957,10 @@ impl Work {
             return;
         }
         self.flying -= 1;
-        self.calls += 1;
         self.points += ids.len();
         let new = took / ids.len() as f64;
         self.per_point = Some(self.per_point.map_or(new, |old| 0.5 * (old + new)));
-        self.failed |= out.as_ref().is_none_or(|o| o.len() != ids.len());
+        // points without an answer stay clear
         let out = out.unwrap_or_default();
         for (n, id) in ids.iter().enumerate() {
             let v = out.get(n).copied();

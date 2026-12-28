@@ -70,7 +70,7 @@ impl Frame {
     }
 
     /// `(angle, tilt)` of a unit vector.
-    pub fn angles(&self, d: V3) -> (f64, f64) {
+    pub(crate) fn angles(&self, d: V3) -> (f64, f64) {
         let angle = dot(d, self.axis).clamp(-1.0, 1.0).asin();
         (angle, dot(d, self.side).atan2(dot(d, self.front)))
     }
@@ -106,7 +106,7 @@ pub struct Looks {
 
 impl Looks {
     /// −90° to 90° along the line, at one tilt.
-    pub fn line(frame: &Frame, tilt: f64, count: usize) -> Self {
+    pub(crate) fn line(frame: &Frame, tilt: f64, count: usize) -> Self {
         let count = count.max(3);
         let angles: Vec<f64> = (0..count)
             .map(|i| PI * i as f64 / (count - 1) as f64 - FRAC_PI_2)
@@ -118,7 +118,7 @@ impl Looks {
         }
     }
 
-    pub fn plane(frame: &Frame, columns: usize) -> Self {
+    pub(crate) fn plane(frame: &Frame, columns: usize) -> Self {
         let columns = columns.max(3);
         let at = |i: usize| 2.0 * i as f64 / (columns - 1) as f64 - 1.0;
         let mut to = Vec::with_capacity(columns * columns);
@@ -140,7 +140,7 @@ impl Looks {
         }
     }
 
-    pub fn is_line(&self) -> bool {
+    pub(crate) fn is_line(&self) -> bool {
         !self.angles.is_empty()
     }
 
@@ -210,24 +210,24 @@ impl Echoes {
     }
 
     /// In the plane of the line and straight ahead only.
-    pub fn flat(within: f64, count: usize) -> Self {
+    pub(crate) fn flat(within: f64, count: usize) -> Self {
         Self {
             angles: steps(-within.to_degrees(), within.to_degrees(), count),
             tilts: vec![0.0],
         }
     }
 
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.angles.len() * self.tilts.len()
     }
 
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.len() == 0
     }
 }
 
 /// `count` even steps in degrees, as radians.
-pub(crate) fn steps(from: f64, to: f64, count: usize) -> Vec<f64> {
+fn steps(from: f64, to: f64, count: usize) -> Vec<f64> {
     let last = count.max(2) as f64 - 1.0;
     (0..count.max(1))
         .map(|i| (from + (to - from) * i as f64 / last).to_radians())
@@ -237,7 +237,8 @@ pub(crate) fn steps(from: f64, to: f64, count: usize) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Beam, Bodies, Body, Free, Mode, Taper};
+    use crate::hears::tests::{Bodies, Body};
+    use crate::{Beam, Free, Mode, Taper};
     use std::sync::Arc;
 
     /// Towards the edge beside the microphones, on whichever side of the board they are.

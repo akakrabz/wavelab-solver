@@ -5,33 +5,23 @@ use egui::{
     Stroke, Ui, Vec2,
 };
 use lab_ui::plot::dashes;
-use lab_ui::{around, Labels};
+use lab_ui::{around, fmt, Labels};
 use rf_core::{
-    distance_toward_generator, gamma_to_y, gamma_to_z, rotate, rotate_lossy, swr, StubKind, C64,
+    distance_toward_generator, gamma_to_y, gamma_to_z, rotate, rotate_lossy, swr, wrap_pi,
+    QuarterWave, StubKind, StubSolution, C64,
 };
 use std::f64::consts::{PI, TAU};
 
-use crate::fmt;
-use crate::grid::{self, Arc, Family, GridParams};
-use crate::state::{Drag, Overlay, SmithState, Tool};
+use crate::grid::{self, Arc, Family, GridLine, LABEL_PX};
+use crate::state::{toward, Drag, Overlay, SmithState, Tool};
 use crate::view::Transform;
 
-/// Room around the unit circle for scales.
-const RIM_MARGIN: f32 = 92.0;
-const PLAIN_MARGIN: f32 = 18.0;
 const HIT_RADIUS: f32 = 10.0;
 const SNAP_PX: f32 = 7.0;
 /// Pixel offsets of the three rim rings.
 const RING_ANGLE: f32 = 0.0;
 const RING_WTG: f32 = 30.0;
 const RING_WTL: f32 = 58.0;
-
-/// What [`show`] hands back.
-pub struct ChartResponse {
-    pub response: Response,
-    /// Γ under the cursor, if any.
-    pub hover: Option<C64>,
-}
 
 struct Palette {
     bg: Color32,
@@ -91,43 +81,29 @@ impl Palette {
 }
 
 /// Draw the chart and handle its input.
-pub fn show(ui: &mut Ui, st: &mut SmithState) -> ChartResponse {
+pub fn show(ui: &mut Ui, st: &mut SmithState) {
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-    // rim scales need room
-    st.rim_now = st.opts.rim && rect.width().min(rect.height()) >= 430.0;
-    let margin = if st.rim_now { RIM_MARGIN } else { PLAIN_MARGIN };
-    let tf = handle_input(ui, &response, rect, margin, st);
-    let pal = Palette::of(ui);
+    let tf = handle_input(ui, &response, rect, st);
     let painter = ui.painter_at(rect);
-    paint(&painter, &tf, st, &pal, response.hover_pos());
-    ChartResponse {
-        response,
-        hover: st.hover,
-    }
+    paint(&painter, &tf, st, &Palette::of(ui), response.hover_pos());
 }
 
 // ───────────────────────────────────────────────────────────── input
 
-fn handle_input(
-    ui: &Ui,
-    resp: &Response,
-    rect: Rect,
-    margin: f32,
-    st: &mut SmithState,
-) -> Transform {
-    let mut tf = Transform::new(rect, &st.view, margin);
+fn handle_input(ui: &Ui, resp: &Response, rect: Rect, st: &mut SmithState) -> Transform {
+    let mut tf = Transform::new(rect, st);
 
     if let Some(pos) = resp.hover_pos() {
         let (pinch, scroll) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta.y));
         let factor = pinch * (scroll * 0.005).exp();
         if (factor - 1.0).abs() > 1e-4 {
             st.view.zoom_about(&tf, pos, factor);
-            tf = Transform::new(rect, &st.view, margin);
+            tf = Transform::new(rect, st);
         }
     }
     if resp.dragged_by(PointerButton::Secondary) || resp.dragged_by(PointerButton::Middle) {
         st.view.pan(&tf, resp.drag_delta());
-        tf = Transform::new(rect, &st.view, margin);
+        tf = Transform::new(rect, st);
     }
 
     let pointer = resp.interact_pointer_pos();
@@ -139,7 +115,7 @@ fn handle_input(
     if resp.dragged_by(PointerButton::Primary) {
         if let Some(p) = pointer {
             update_drag(st, &tf, p, resp.drag_delta());
-            tf = Transform::new(rect, &st.view, margin);
+            tf = Transform::new(rect, st);
         }
     }
     if resp.drag_stopped_by(PointerButton::Primary) {
@@ -160,6 +136,14 @@ fn handle_input(
     }
 
     st.hover = resp.hover_pos().map(|p| tf.to_gamma(p));
+    menu(resp, st);
+    if resp.hovered() {
+        keys(ui, st);
+    }
+    tf
+}
+
+fn menu(resp: &Response, st: &mut SmithState) {
     if resp.secondary_clicked() {
         st.menu_at = st.hover;
     }
@@ -193,31 +177,30 @@ fn handle_input(
             ui.close();
         }
     });
+}
 
-    if resp.hovered() {
-        // `escape` looks into the context itself, so never from inside `input`
-        let esc = lab_ui::boxes::escape(ui.ctx());
-        let del = ui.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace));
-        if esc {
-            st.drag = Drag::None;
-            st.overlay = None;
-        }
-        if ui.memory(|m| m.focused().is_none()) {
-            if del {
-                if let Some(i) = st.selected {
-                    st.remove_marker(i);
-                }
-            }
-            // number keys pick a tool
-            let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5];
-            for (key, tool) in keys.into_iter().zip(Tool::ALL) {
-                if ui.input(|i| i.key_pressed(key)) {
-                    st.tool = tool;
-                }
-            }
+/// Escape, Delete and the number keys.
+fn keys(ui: &Ui, st: &mut SmithState) {
+    // `escape` looks into the context itself, so never from inside `input`
+    if lab_ui::boxes::escape(ui.ctx()) {
+        st.drag = Drag::None;
+        st.overlay = None;
+    }
+    if ui.memory(|m| m.focused().is_some()) {
+        return;
+    }
+    let pressed = |k: Key| ui.input(|i| i.key_pressed(k));
+    if pressed(Key::Delete) || pressed(Key::Backspace) {
+        if let Some(i) = st.selected {
+            st.remove_marker(i);
         }
     }
-    tf
+    let numbers = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5];
+    for (key, tool) in numbers.into_iter().zip(Tool::ALL) {
+        if pressed(key) {
+            st.tool = tool;
+        }
+    }
 }
 
 /// Nearest visible marker under the pointer.
@@ -256,15 +239,6 @@ fn snap(st: &SmithState, tf: &Transform, p: Pos2, skip: Option<usize>) -> C64 {
     g
 }
 
-fn compass_mag(st: &SmithState, tf: &Transform, p: Pos2) -> f64 {
-    if st.opts.snap {
-        if let Some(i) = hit(st, tf, p, None) {
-            return st.markers[i].gamma.norm();
-        }
-    }
-    snap(st, tf, p, None).norm()
-}
-
 fn begin_drag(st: &mut SmithState, tf: &Transform, p: Pos2) {
     let over = hit(st, tf, p, None);
     st.drag = match st.tool {
@@ -277,7 +251,7 @@ fn begin_drag(st: &mut SmithState, tf: &Transform, p: Pos2) {
         },
         Tool::Add => Drag::Pan,
         Tool::Compass => Drag::Compass {
-            mag: compass_mag(st, tf, p),
+            mag: snap(st, tf, p, None).norm(),
         },
         Tool::Travel => {
             if let Some(i) = over {
@@ -316,7 +290,7 @@ fn update_drag(st: &mut SmithState, tf: &Transform, p: Pos2, delta: Vec2) {
         }
         Drag::Compass { .. } => {
             st.drag = Drag::Compass {
-                mag: compass_mag(st, tf, p),
+                mag: snap(st, tf, p, None).norm(),
             }
         }
         Drag::Travel {
@@ -367,25 +341,9 @@ fn end_drag(st: &mut SmithState) {
     match std::mem::take(&mut st.drag) {
         Drag::Compass { mag } => st.add_swr_circle(mag),
         Drag::Travel { from, d, .. } if d.abs() > 1e-4 => {
-            let src = st
-                .markers
-                .iter()
-                .find(|m| (m.gamma - from).norm() < 1e-9)
-                .map_or("point".to_owned(), |m| m.name.clone());
-            let dir = if d > 0.0 {
-                "toward generator"
-            } else {
-                "toward load"
-            };
-            st.add_marker(
-                rotate(from, d),
-                format!("{src} moved {} {dir}", fmt::lambda(d.abs())),
-            );
-            st.overlay = Some(Overlay::Travel {
-                from,
-                d,
-                loss_db: 0.0,
-            });
+            let mut at_start = st.markers.iter().filter(|m| (m.gamma - from).norm() < 1e-9);
+            let name = at_start.next().map_or("point".into(), |m| m.name.clone());
+            st.add_moved(&name, from, d);
         }
         Drag::Ruler { a, b } if (a - b).norm() > 1e-9 => st.overlay = Some(Overlay::Ruler { a, b }),
         _ => {}
@@ -403,7 +361,7 @@ fn click(st: &mut SmithState, tf: &Transform, p: Pos2) {
             }
         }
         Tool::Compass => {
-            let mag = compass_mag(st, tf, p);
+            let mag = snap(st, tf, p, None).norm();
             st.add_swr_circle(mag);
         }
         Tool::Travel | Tool::Ruler => match over {
@@ -413,58 +371,12 @@ fn click(st: &mut SmithState, tf: &Transform, p: Pos2) {
     }
 }
 
-fn wrap_pi(a: f64) -> f64 {
-    let mut a = a % TAU;
-    if a > PI {
-        a -= TAU;
-    } else if a < -PI {
-        a += TAU;
-    }
-    a
-}
-
 // ───────────────────────────────────────────────────────────── painting
 
 fn paint(p: &Painter, tf: &Transform, st: &SmithState, pal: &Palette, hover: Option<Pos2>) {
-    let clip = tf.rect;
-    p.rect_filled(clip, 0.0, pal.bg);
-
-    let lines = grid::build(&GridParams {
-        scale: tf.scale as f64,
-        min_px: 26.0,
-        label_px: 40.0,
-        window: Some(tf.window()),
-    });
-    let grid_stroke =
-        |c: Color32, strength: f32| Stroke::new(1.0, c.gamma_multiply(0.22 + 0.5 * strength));
-    if st.opts.y_grid {
-        for l in &lines {
-            stroke_arc(
-                p,
-                tf,
-                &l.arc.mirrored(),
-                grid_stroke(pal.y_grid, l.strength),
-            );
-        }
-    }
-    if st.opts.z_grid {
-        for l in &lines {
-            stroke_arc(p, tf, &l.arc, grid_stroke(pal.z_grid, l.strength));
-        }
-    }
-    let axis = if st.opts.z_grid || !st.opts.y_grid {
-        pal.z_grid
-    } else {
-        pal.y_grid
-    };
-    p.line_segment(
-        [
-            tf.to_screen(C64::new(-1.0, 0.0)),
-            tf.to_screen(C64::new(1.0, 0.0)),
-        ],
-        Stroke::new(1.0, axis.gamma_multiply(0.8)),
-    );
-    stroke_arc(p, tf, &Arc::swr_circle(1.0), Stroke::new(1.6, pal.ink));
+    p.rect_filled(tf.rect, 0.0, pal.bg);
+    let lines = grid::build(tf.scale as f64, tf.window());
+    paint_grid(p, tf, st, pal, &lines);
 
     // painted once it is known where the texts are, but under all else
     let under = p.add(Shape::Noop);
@@ -472,40 +384,22 @@ fn paint(p: &Painter, tf: &Transform, st: &SmithState, pal: &Palette, hover: Opt
     // the numbers round the rim stay readable
     let rim = (0..=180).map(|i| tf.to_screen(C64::from_polar(1.0, i as f64 * PI / 90.0)));
     texts.labels.avoid(rim.collect());
-    if st.rim_now {
+    if tf.rim {
         paint_rim(p, tf, pal, &mut texts);
     }
-
-    for &m in &st.swr_circles {
-        let c = pal.weak;
-        dashed_arc(p, tf, &Arc::swr_circle(m), Stroke::new(1.2, c), 6.0, 4.0);
-        let along = |k: i32| {
-            let turn = f64::from((k + 1) / 2 * if k % 2 == 0 { 1 } else { -1 });
-            tf.to_screen(C64::from_polar(m, 3.0 * PI / 4.0 + turn * PI / 16.0))
-        };
-        let tries = (0..24).map(|k| (along(k), Align2::CENTER_CENTER));
-        let text = format!("SWR {}", fmt::sig(swr(m), 3));
-        texts.add(Rank::Circle, text, 11.0, tries.collect());
+    paint_circles(p, tf, st, pal, &mut texts);
+    let selected = st.selected_marker().filter(|m| m.visible);
+    // a move along the line lies on the point's own circle
+    if let Some(m) = selected {
+        paint_curves(p, tf, st, m.gamma, m.color);
     }
-
     if let Some(o) = &st.overlay {
         paint_overlay(p, tf, st, pal, o, &mut texts);
     }
-    if let Some(m) = st.selected_marker().filter(|m| m.visible) {
+    if let Some(m) = selected {
         paint_selection(p, tf, st, pal, m.gamma, m.color, &mut texts);
     }
-    for (i, m) in st.markers.iter().enumerate().filter(|(_, m)| m.visible) {
-        let at = tf.to_screen(m.gamma);
-        let selected = st.selected == Some(i);
-        if selected {
-            p.circle_stroke(at, 9.0, Stroke::new(1.5, pal.ink));
-        }
-        p.circle_filled(at, 5.5, pal.bg);
-        p.circle_filled(at, 4.5, m.color);
-        texts.labels.keep_dot(at, if selected { 9.0 } else { 5.5 });
-        let round = corners(at, 9.0).into_iter().chain(around(at, 11.0));
-        texts.add(Rank::Name, m.name.clone(), 13.0, round.collect());
-    }
+    paint_points(p, tf, st, pal, &mut texts);
     paint_drag(p, tf, st, pal, &mut texts);
     let labels = texts.paint();
     if st.opts.labels && (st.opts.z_grid || st.opts.y_grid) {
@@ -523,6 +417,58 @@ fn paint(p: &Painter, tf: &Transform, st: &SmithState, pal: &Palette, hover: Opt
     }
 }
 
+/// Both grids, the real axis and the unit circle.
+fn paint_grid(p: &Painter, tf: &Transform, st: &SmithState, pal: &Palette, lines: &[GridLine]) {
+    let ink = |c: Color32, strength: f32| Stroke::new(1.0, c.gamma_multiply(0.22 + 0.5 * strength));
+    if st.opts.y_grid {
+        for l in lines {
+            stroke_arc(p, tf, &l.arc.mirrored(), ink(pal.y_grid, l.strength));
+        }
+    }
+    if st.opts.z_grid {
+        for l in lines {
+            stroke_arc(p, tf, &l.arc, ink(pal.z_grid, l.strength));
+        }
+    }
+    let axis = if st.opts.z_grid || !st.opts.y_grid {
+        pal.z_grid
+    } else {
+        pal.y_grid
+    };
+    let ends = [-1.0, 1.0].map(|x| tf.to_screen(C64::new(x, 0.0)));
+    p.line_segment(ends, Stroke::new(1.0, axis.gamma_multiply(0.8)));
+    stroke_arc(p, tf, &Arc::swr_circle(1.0), Stroke::new(1.6, pal.ink));
+}
+
+/// Circles left by the compass.
+fn paint_circles(p: &Painter, tf: &Transform, st: &SmithState, pal: &Palette, texts: &mut Texts) {
+    for &m in &st.swr_circles {
+        dashed_circle(p, tf, m, Stroke::new(1.2, pal.weak), 6.0);
+        let along = |k: i32| {
+            let turn = f64::from((k + 1) / 2 * if k % 2 == 0 { 1 } else { -1 });
+            tf.to_screen(C64::from_polar(m, 3.0 * PI / 4.0 + turn * PI / 16.0))
+        };
+        let tries = (0..24).map(|k| (along(k), Align2::CENTER_CENTER));
+        let text = format!("SWR {}", fmt::sig(swr(m), 3));
+        texts.add(Rank::Circle, text, 11.0, tries.collect());
+    }
+}
+
+fn paint_points(p: &Painter, tf: &Transform, st: &SmithState, pal: &Palette, texts: &mut Texts) {
+    for (i, m) in st.markers.iter().enumerate().filter(|(_, m)| m.visible) {
+        let at = tf.to_screen(m.gamma);
+        let selected = st.selected == Some(i);
+        if selected {
+            p.circle_stroke(at, 9.0, Stroke::new(1.5, pal.ink));
+        }
+        p.circle_filled(at, 5.5, pal.bg);
+        p.circle_filled(at, 4.5, m.color);
+        texts.labels.keep_dot(at, if selected { 9.0 } else { 5.5 });
+        let round = corners(at, 9.0).into_iter().chain(around(at, 11.0));
+        texts.add(Rank::Name, m.name.clone(), 13.0, round.collect());
+    }
+}
+
 fn trim(v: f64) -> String {
     let s = format!("{v:.4}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
@@ -532,12 +478,11 @@ fn trim(v: f64) -> String {
 fn paint_grid_labels(
     p: &Painter,
     tf: &Transform,
-    lines: &[grid::GridLine],
+    lines: &[GridLine],
     pal: &Palette,
     impedance: bool,
     texts: &Labels,
 ) -> Vec<Shape> {
-    const LABEL_PX: f64 = 40.0;
     let clip = tf.rect.shrink(4.0);
     let inner = tf.rect.shrink(18.0);
     let color = pal.weak;
@@ -776,15 +721,8 @@ const LEGENDS: [&str; 3] = [
     "Rings, inside out:\nangle of Γ, °\nλ to generator\nλ to load",
 ];
 
-fn paint_selection(
-    p: &Painter,
-    tf: &Transform,
-    st: &SmithState,
-    pal: &Palette,
-    g: C64,
-    color: Color32,
-    texts: &mut Texts,
-) {
+/// The circles that the selected point lies on.
+fn paint_curves(p: &Painter, tf: &Transform, st: &SmithState, g: C64, color: Color32) {
     let mag = g.norm();
     let o = &st.opts;
     if o.rx_curves && mag < 1.0 - 1e-9 {
@@ -798,6 +736,19 @@ fn paint_selection(
     if o.swr_circle && mag > 1e-9 {
         stroke_arc(p, tf, &Arc::swr_circle(mag), Stroke::new(1.5, color));
     }
+}
+
+fn paint_selection(
+    p: &Painter,
+    tf: &Transform,
+    st: &SmithState,
+    pal: &Palette,
+    g: C64,
+    color: Color32,
+    texts: &mut Texts,
+) {
+    let mag = g.norm();
+    let o = &st.opts;
     if o.extrema && mag > 1e-9 && mag < 1.0 - 1e-9 {
         let s = swr(mag);
         for (x, name, val) in [(mag, "V max", s), (-mag, "V min", 1.0 / s)] {
@@ -812,10 +763,10 @@ fn paint_selection(
     }
     if o.radial && mag > 1e-9 {
         let dir = vec2((g.re / mag) as f32, -(g.im / mag) as f32);
-        let reach = tf.scale + if st.rim_now { RING_WTL } else { 0.0 };
+        let reach = tf.scale + if tf.rim { RING_WTL } else { 0.0 };
         let ends = [tf.origin, tf.origin + dir * reach];
         dashed_segment(p, tf, ends, Stroke::new(1.0, color), 5.0, 4.0);
-        if st.rim_now {
+        if tf.rim {
             for off in [RING_ANGLE, RING_WTG, RING_WTL] {
                 p.circle_filled(tf.origin + dir * (tf.scale + off), 3.0, color);
             }
@@ -859,11 +810,6 @@ fn paint_travel(
     p.circle_filled(tf.to_screen(from), 3.5, color);
     texts.labels.keep_dot(tf.to_screen(end), 5.5);
     texts.labels.keep_dot(tf.to_screen(from), 5.5);
-    let dir = if d >= 0.0 {
-        "toward generator"
-    } else {
-        "toward load"
-    };
     let lost = if loss_db > 0.0 {
         format!(", {} dB lost", fmt::sig(loss_db, 3))
     } else {
@@ -871,8 +817,9 @@ fn paint_travel(
     };
     let z = gamma_to_z(end);
     let label = format!(
-        "{} {dir}{lost}\nz = {}",
+        "{} {}{lost}\nz = {}",
         st.length_text(d.abs()),
+        toward(d),
         fmt::complex(z, 3)
     );
     // label sits outside the way's midpoint, or of another point of it
@@ -945,92 +892,89 @@ fn paint_overlay(
     o: &Overlay,
     texts: &mut Texts,
 ) {
-    match o {
+    match *o {
         Overlay::Travel { from, d, loss_db } => {
-            paint_travel(p, tf, st, (*from, *d, *loss_db), pal.accent, texts);
+            paint_travel(p, tf, st, (from, d, loss_db), pal.accent, texts);
         }
-        Overlay::Ruler { a, b } => paint_ruler(p, tf, st, pal, (*a, *b), texts),
+        Overlay::Ruler { a, b } => paint_ruler(p, tf, st, pal, (a, b), texts),
         Overlay::Stub { load, sol } => {
-            dashed_arc(
-                p,
-                tf,
-                &Arc::swr_circle(load.norm()),
-                Stroke::new(1.2, pal.weak),
-                6.0,
-                4.0,
-            );
-            // circle of unit real part
-            let unit = match sol.kind {
-                StubKind::Shunt => grid::r_circle(1.0).mirrored(),
-                StubKind::Series => grid::r_circle(1.0),
-            };
-            let unit_color = if sol.kind == StubKind::Shunt {
-                pal.y_grid
-            } else {
-                pal.z_grid
-            };
-            stroke_arc(p, tf, &unit, Stroke::new(1.8, unit_color));
-            paint_travel(p, tf, st, (*load, sol.d, 0.0), pal.accent, texts);
-            // stub slides along it to centre
-            let at_stub = sol.gamma_at_stub;
-            let a0 = (at_stub - unit.center).arg();
-            let a1 = (-unit.center).arg();
-            let slide = Arc {
-                center: unit.center,
-                radius: unit.radius,
-                start: a0,
-                sweep: wrap_pi(a1 - a0),
-            };
-            stroke_arc(p, tf, &slide, Stroke::new(2.6, pal.second));
-            texts.labels.avoid(arc_points(tf, &slide));
-            arrow_head(p, tf.to_screen(slide.at(0.93)), tf.origin, pal.second);
-            let ps = tf.to_screen(at_stub);
-            p.circle_filled(ps, 4.0, pal.second);
-            texts.labels.keep_dot(ps, 4.5);
-            let (what, unit_name) = match sol.kind {
-                StubKind::Shunt => ("y", "shunt"),
-                StubKind::Series => ("z", "series"),
-            };
-            let sign = if sol.imm < 0.0 { "−" } else { "+" };
-            // with metres they need a line each
-            let gap = if st.physical_lengths { "\n" } else { " " };
-            let label = format!(
-                "{what} = 1 {sign} j{}\n{unit_name} stub:{gap}short {},{gap}open {}",
-                fmt::reading(sol.imm.abs(), 3),
-                st.length_text(sol.len_short),
-                st.length_text(sol.len_open),
-            );
-            let first = if at_stub.im < 0.0 {
-                (ps + vec2(0.0, 12.0), Align2::CENTER_TOP)
-            } else {
-                (ps + vec2(0.0, -12.0), Align2::CENTER_BOTTOM)
-            };
-            let tries = std::iter::once(first).chain(around(ps, 12.0));
-            texts.add(Rank::Match, label, 11.5, tries.collect());
+            dashed_circle(p, tf, load.norm(), Stroke::new(1.2, pal.weak), 6.0);
+            paint_stub(p, tf, st, pal, load, &sol, texts);
         }
         Overlay::QuarterWave { load, sol } => {
-            dashed_arc(
-                p,
-                tf,
-                &Arc::swr_circle(load.norm()),
-                Stroke::new(1.2, pal.weak),
-                6.0,
-                4.0,
-            );
-            if sol.d > 1e-9 {
-                paint_travel(p, tf, st, (*load, sol.d, 0.0), pal.accent, texts);
-            }
-            let at = tf.to_screen(rotate(*load, sol.d));
-            p.circle_filled(at, 4.0, pal.second);
-            texts.labels.keep_dot(at, 4.5);
-            let label = format!(
-                "z = {} (real)\nλ/4 section: {} Ω",
-                fmt::reading(sol.r, 3),
-                fmt::sig(sol.z0t * st.z0, 4)
-            );
-            texts.add(Rank::Match, label, 11.5, around(at, 12.0).collect());
+            dashed_circle(p, tf, load.norm(), Stroke::new(1.2, pal.weak), 6.0);
+            paint_quarter_wave(p, tf, st, pal, load, &sol, texts);
         }
     }
+}
+
+/// The way to the circle of unit real part, then along it to the centre.
+fn paint_stub(
+    p: &Painter,
+    tf: &Transform,
+    st: &SmithState,
+    pal: &Palette,
+    load: C64,
+    sol: &StubSolution,
+    texts: &mut Texts,
+) {
+    let (unit, color, what, name) = match sol.kind {
+        StubKind::Shunt => (grid::r_circle(1.0).mirrored(), pal.y_grid, "y", "shunt"),
+        StubKind::Series => (grid::r_circle(1.0), pal.z_grid, "z", "series"),
+    };
+    stroke_arc(p, tf, &unit, Stroke::new(1.8, color));
+    paint_travel(p, tf, st, (load, sol.d, 0.0), pal.accent, texts);
+    let start = (sol.gamma_at_stub - unit.center).arg();
+    let slide = Arc {
+        start,
+        sweep: wrap_pi((-unit.center).arg() - start),
+        ..unit
+    };
+    stroke_arc(p, tf, &slide, Stroke::new(2.6, pal.second));
+    texts.labels.avoid(arc_points(tf, &slide));
+    arrow_head(p, tf.to_screen(slide.at(0.93)), tf.origin, pal.second);
+    let at = tf.to_screen(sol.gamma_at_stub);
+    p.circle_filled(at, 4.0, pal.second);
+    texts.labels.keep_dot(at, 4.5);
+    let sign = if sol.imm < 0.0 { "−" } else { "+" };
+    // with metres they need a line each
+    let gap = if st.physical_lengths { "\n" } else { " " };
+    let label = format!(
+        "{what} = 1 {sign} j{}\n{name} stub:{gap}short {},{gap}open {}",
+        fmt::reading(sol.imm.abs(), 3),
+        st.length_text(sol.len_short),
+        st.length_text(sol.len_open),
+    );
+    let first = if sol.gamma_at_stub.im < 0.0 {
+        (at + vec2(0.0, 12.0), Align2::CENTER_TOP)
+    } else {
+        (at + vec2(0.0, -12.0), Align2::CENTER_BOTTOM)
+    };
+    let tries = std::iter::once(first).chain(around(at, 12.0));
+    texts.add(Rank::Match, label, 11.5, tries.collect());
+}
+
+fn paint_quarter_wave(
+    p: &Painter,
+    tf: &Transform,
+    st: &SmithState,
+    pal: &Palette,
+    load: C64,
+    sol: &QuarterWave,
+    texts: &mut Texts,
+) {
+    if sol.d > 1e-9 {
+        paint_travel(p, tf, st, (load, sol.d, 0.0), pal.accent, texts);
+    }
+    let at = tf.to_screen(rotate(load, sol.d));
+    p.circle_filled(at, 4.0, pal.second);
+    texts.labels.keep_dot(at, 4.5);
+    let label = format!(
+        "z = {} (real)\nλ/4 section: {} Ω",
+        fmt::reading(sol.r, 3),
+        fmt::sig(sol.z0t * st.z0, 4)
+    );
+    texts.add(Rank::Match, label, 11.5, around(at, 12.0).collect());
 }
 
 fn paint_drag(p: &Painter, tf: &Transform, st: &SmithState, pal: &Palette, texts: &mut Texts) {
@@ -1050,14 +994,7 @@ fn paint_drag(p: &Painter, tf: &Transform, st: &SmithState, pal: &Palette, texts
             texts.add(Rank::Way, label, 12.0, round.collect());
         }
         Drag::Travel { from, d, .. } => {
-            dashed_arc(
-                p,
-                tf,
-                &Arc::swr_circle(from.norm()),
-                Stroke::new(1.0, pal.weak),
-                5.0,
-                4.0,
-            );
+            dashed_circle(p, tf, from.norm(), Stroke::new(1.0, pal.weak), 5.0);
             paint_travel(p, tf, st, (from, d, 0.0), pal.accent, texts);
             p.circle_filled(tf.to_screen(rotate(from, d)), 4.5, pal.accent);
         }
@@ -1151,10 +1088,11 @@ fn stroke_arc(p: &Painter, tf: &Transform, arc: &Arc, stroke: Stroke) {
     }
 }
 
-fn dashed_arc(p: &Painter, tf: &Transform, arc: &Arc, stroke: Stroke, dash: f32, gap: f32) {
-    let pts = arc_points(tf, arc);
+/// Circle of constant |Γ|, dashed.
+fn dashed_circle(p: &Painter, tf: &Transform, mag: f64, stroke: Stroke, dash: f32) {
+    let pts = arc_points(tf, &Arc::swr_circle(mag));
     if pts.len() >= 2 {
-        p.extend(dashes(&pts, stroke, dash, gap));
+        p.extend(dashes(&pts, stroke, dash, 4.0));
     }
 }
 
@@ -1290,50 +1228,28 @@ fn corners(at: Pos2, d: f32) -> [(Pos2, Align2); 4] {
 mod tests {
     use super::*;
 
-    /// Frame at a zoom: least ms, shapes.
-    fn frame_ms(zoom: f32) -> (f64, usize) {
-        let ctx = egui::Context::default();
-        let mut st = SmithState::default();
-        st.add_marker(C64::new(0.4, 0.2), "test");
-        st.view.zoom = zoom;
-        // look at the rim
-        st.view.center = C64::from_polar(if zoom > 1.0 { 1.0 } else { 0.0 }, 0.7);
-        let (mut least, mut shapes) = (f64::INFINITY, 0);
-        for _ in 0..30 {
-            let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 800.0))),
-                ..Default::default()
-            };
-            let t = std::time::Instant::now();
-            let out = ctx.run_ui(input, |ui| {
-                show(ui, &mut st);
-            });
-            least = least.min(t.elapsed().as_secs_f64() * 1e3);
-            shapes = out.shapes.len();
-            out.drop_without_applying_deltas();
-        }
-        (least, shapes)
-    }
-
-    /// Texts of one frame with their patches.
-    fn texts(st: &mut SmithState, size: Vec2) -> Vec<(Rect, String)> {
-        let ctx = egui::Context::default();
+    /// Shapes of one frame.
+    fn frame(st: &mut SmithState, size: Vec2) -> Vec<Shape> {
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
             ..Default::default()
         };
-        let out = ctx.run_ui(input, |ui| {
-            show(ui, st);
-        });
-        let mut all = Vec::new();
-        for s in &out.shapes {
-            if let Shape::Text(t) = &s.shape {
-                let r = t.galley.rect.translate(t.pos.to_vec2());
-                all.push((r, t.galley.text().to_owned()));
-            }
-        }
+        let mut out = egui::Context::default().run_ui(input, |ui| show(ui, st));
+        let shapes = std::mem::take(&mut out.shapes);
         out.drop_without_applying_deltas();
-        all
+        shapes.into_iter().map(|s| s.shape).collect()
+    }
+
+    /// Texts of one frame with their patches.
+    fn texts(st: &mut SmithState, size: Vec2) -> Vec<(Rect, String)> {
+        let text = |s| match s {
+            Shape::Text(t) => {
+                let r = t.galley.rect.translate(t.pos.to_vec2());
+                Some((r, t.galley.text().to_owned()))
+            }
+            _ => None,
+        };
+        frame(st, size).into_iter().filter_map(text).collect()
     }
 
     /// Every solution of many loads, in several windows.
@@ -1374,18 +1290,11 @@ mod tests {
                         let own: Vec<_> = all.iter().filter(|t| what(&t.1)).collect();
                         // the point, both extremes, the construction
                         assert!(own.len() >= 4, "{r} {x}: {own:?}");
-                        let at = Transform::new(
-                            Rect::from_min_size(Pos2::ZERO, size),
-                            &st.view,
-                            if st.rim_now { RIM_MARGIN } else { PLAIN_MARGIN },
-                        )
-                        .to_screen(load);
+                        let window = Rect::from_min_size(Pos2::ZERO, size);
+                        let at = Transform::new(window, &st).to_screen(load);
                         for (k, (a, t)) in own.iter().enumerate() {
                             assert!(a.distance_to_pos(at) >= 5.0, "{t} on the point");
-                            assert!(
-                                Rect::from_min_size(Pos2::ZERO, size).contains_rect(*a),
-                                "{t}"
-                            );
+                            assert!(window.contains_rect(*a), "{t}");
                             for (b, u) in own[..k].iter() {
                                 assert!(!a.shrink(0.5).intersects(b.shrink(0.5)), "{t} on {u}");
                             }
@@ -1409,9 +1318,17 @@ mod tests {
 
     #[test]
     fn zooming_in_does_not_grow_the_frame() {
-        let whole = frame_ms(1.0).1;
+        let shapes = |zoom: f32| {
+            let mut st = SmithState::default();
+            st.add_marker(C64::new(0.4, 0.2), "test");
+            st.view.zoom = zoom;
+            // look at the rim
+            st.view.center = C64::from_polar(if zoom > 1.0 { 1.0 } else { 0.0 }, 0.7);
+            frame(&mut st, vec2(800.0, 800.0)).len()
+        };
+        let whole = shapes(1.0);
         for zoom in [30.0, 400.0] {
-            let shapes = frame_ms(zoom).1;
+            let shapes = shapes(zoom);
             assert!(shapes < 2 * whole, "zoom {zoom}: {shapes} against {whole}");
         }
     }
@@ -1429,14 +1346,5 @@ mod tests {
         let far = Pos2::new(400.0, 0.0);
         assert_eq!(clip_segment(Pos2::ZERO, far, r), Some((0.25, 0.5)));
         assert_eq!(clip_segment(Pos2::ZERO, Pos2::new(0.0, 90.0), r), None);
-    }
-
-    #[test]
-    #[ignore = "timing report, run by hand"]
-    fn zoomed_frame_times() {
-        for zoom in [1.0, 10.0, 100.0, 400.0] {
-            let (ms, shapes) = frame_ms(zoom);
-            println!("zoom {zoom:>4}: {ms:.2} ms, {shapes} shapes");
-        }
     }
 }

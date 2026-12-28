@@ -1,11 +1,13 @@
 //! The 3-D view: box, emitter, layers.
 
-use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Sense, Ui};
-use lab_ui::render::{backdrop, Fog};
+use egui::{pos2, vec2, Align2, Color32, FontId, Painter, Rect, Sense, Ui};
+use lab_ui::render::{backdrop, sky, Fog};
 use lab_ui::scene3d::{
-    arrow, colour_bar_on, gizmo, ground_grid, rod, sphere, wire_box, BoxStyle, ColourBar, Scene, V3,
+    arrow, colour_bar_on, gizmo, ground_grid, mouse_help, rod, sphere, wire_box, BoxStyle,
+    ColourBar, Scene, V3,
 };
 use lab_ui::{fmt, Palette};
+use rf_core::{ArrayAxis, Element};
 
 use crate::model::{ElementGeom, Shape as Kind};
 use crate::state::FieldState;
@@ -21,14 +23,11 @@ pub fn show(ui: &mut Ui, st: &mut FieldState) {
     }
     st.clock.tick(ui);
     let t = st.clock.t;
-    // solved once per antenna; layers reuse it
-    st.radiation();
-    let (src, generation) = st.source();
-    let cam = st.camera;
     let busy = ui.input(|i| i.pointer.any_down());
-    let ctx = st.ctx(src.as_ref(), generation, pal, &cam, busy);
+    let ctx = st.ctx(pal, busy);
     st.layers.update(ui, &ctx, t);
 
+    let cam = st.camera;
     let mut scene = st.scene.take().unwrap_or_else(|| Scene::new(cam));
     scene.clear(cam);
     let h = st.half as f32;
@@ -38,7 +37,7 @@ pub fn show(ui: &mut Ui, st: &mut FieldState) {
     if st.show.floor {
         let c = Palette::fade(pal.frame, if pal.dark { 0.28 } else { 0.35 });
         ground_grid(&mut scene, -h, [-h, -h], [h, h], step, c);
-        shadows(&mut scene, src.elements(), -h, &pal);
+        shadows(&mut scene, &ctx.source.elements, -h, &pal);
     }
     if st.show.frame {
         let style = BoxStyle {
@@ -57,28 +56,26 @@ pub fn show(ui: &mut Ui, st: &mut FieldState) {
     // emitter wins ties with coplanar slices
     scene.depth_bias = 0.3;
     if st.show.emitter {
-        for g in src.elements() {
+        for g in &ctx.source.elements {
             element(&mut scene, g, &pal, wire_radius(h));
         }
     }
     if st.show.arrows {
-        arrows(&mut scene, st, &pal);
+        arrows(&mut scene, st, &pal, ctx.beam);
     }
     scene.depth_bias = 0.0;
 
     let painter = ui.painter_at(rect);
-    let own = if pal.dark {
-        [Color32::from_rgb(30, 35, 48), Color32::from_rgb(11, 12, 16)]
-    } else {
-        [
-            Color32::from_rgb(252, 252, 250),
-            Color32::from_rgb(226, 231, 238),
-        ]
-    };
-    backdrop(&painter, rect, &pal, own);
+    backdrop(&painter, rect, &pal, sky(&pal));
     scene.paint(&painter);
     st.layers.overlay(&painter, &ctx);
-    overlays(&painter, rect, st, &pal, t);
+    let bars = st.layers.colour_bars();
+    if !pal.look.quiet {
+        // the title wraps clear of the colour bars
+        let side = if bars.is_empty() { 20.0 } else { 110.0 };
+        captions(&painter, rect, st, &pal, rect.width() - side);
+    }
+    side_marks(&painter, rect, st, &pal, &bars);
     st.scene = Some(scene);
 }
 
@@ -112,25 +109,24 @@ fn element(scene: &mut Scene, g: &ElementGeom, pal: &Palette, wire_r: f32) {
                 0.06
             };
             let gap = (0.025f32).min(0.3 * half);
-            rod(scene, c + a * gap, c + a * half, wire_r, copper(pal));
+            let ink = copper(pal);
+            rod(scene, c + a * gap, c + a * half, wire_r, ink);
+            rod(scene, c - a * gap, c - a * half, wire_r, ink);
             if let Some(path) = g.hook_path() {
                 // one wire up to the tip, bent under it; fed near the bottom
-                rod(scene, c - a * gap, c + a * gap, wire_r, copper(pal));
-                let least = 3.0 * wire_r;
-                hook(scene, path.map(V3::from_f64), least, wire_r, pal);
-                rod(scene, c - a * gap, c - a * half, wire_r, copper(pal));
-                return;
+                rod(scene, c - a * gap, c + a * gap, wire_r, ink);
+                hook(scene, path.map(V3::from_f64), wire_r, pal);
+            } else {
+                sphere(scene, c, 1.6 * wire_r, pal.mark);
             }
-            rod(scene, c - a * gap, c - a * half, wire_r, copper(pal));
-            sphere(scene, c, 1.6 * wire_r, pal.mark);
         }
     }
 }
 
-/// The shorted section of a J-pole, its wires at least `least` apart.
-fn hook(scene: &mut Scene, path: [V3; 4], least: f32, wire_r: f32, pal: &Palette) {
+/// The shorted section of a J-pole, its wires far enough apart to be two.
+fn hook(scene: &mut Scene, path: [V3; 4], wire_r: f32, pal: &Palette) {
     let [top, low, mut corner, mut open] = path;
-    let gap = (corner - low).len();
+    let (gap, least) = ((corner - low).len(), 3.0 * wire_r);
     if gap < least {
         let out = (corner - low) * (least / gap.max(1e-6) - 1.0);
         (corner, open) = (corner + out, open + out);
@@ -199,79 +195,63 @@ fn name(scene: &mut Scene, at: V3, text: &str, size: f32, c: Color32) {
 }
 
 /// Array axis, local z′ and beam arrows.
-fn arrows(scene: &mut Scene, st: &mut FieldState, pal: &Palette) {
+fn arrows(scene: &mut Scene, st: &FieldState, pal: &Palette, beam: [f64; 3]) {
     let pose = st.pose;
     let centre = V3::from_f64(pose.position);
-    let ant = st.antenna;
-    let z_len = match ant.element {
-        rf_core::Element::Isotropic | rf_core::Element::Hertzian => 0.7,
-        e => 0.5 * e.wire_wl().unwrap_or(0.5) as f32 + 0.45,
-    };
+    let ant = &st.antenna;
+    let wire_wl = ant.element.wire_wl();
+    let z_len = wire_wl.map_or(0.7, |len| 0.5 * len as f32 + 0.45);
     let zdir = V3::from_f64(pose.dir([0.0, 0.0, 1.0]));
     let tip = centre + zdir * z_len;
     arrow(scene, centre + zdir * (z_len - 0.3), tip, 0.008, pal.weak);
     name(scene, tip + zdir * 0.15, "z'", 12.0, pal.weak);
-    let arr = &ant.array;
-    if arr.n > 1 {
-        let local = match arr.axis {
-            rf_core::ArrayAxis::X => [1.0, 0.0, 0.0],
-            rf_core::ArrayAxis::Z => [0.0, 0.0, 1.0],
-        };
-        let d = V3::from_f64(pose.dir(local));
-        let span = 0.5 * (arr.n - 1) as f32 * arr.spacing_wl as f32;
-        let to = centre + d * (span + 0.7);
-        // pieces between elements, never over them
-        let bead = 1.6 * wire_radius(st.half as f32) + 0.01;
-        let clear = match (arr.axis, ant.element) {
-            // the section reaches down to the next one
-            (rf_core::ArrayAxis::Z, rf_core::Element::JPole { section_wl, .. }) => {
-                bead.max((0.25 + section_wl) as f32 + 0.01)
-            }
-            (rf_core::ArrayAxis::Z, rf_core::Element::Dipole { len_wl }) => {
-                bead.max(0.5 * len_wl as f32 + 0.01)
-            }
-            _ => bead,
-        };
-        let step = arr.spacing_wl as f32;
-        if step > 2.0 * clear {
-            for i in 0..arr.n - 1 {
-                let p = centre + d * (step * i as f32 - span);
-                rod(scene, p + d * clear, p + d * (step - clear), 0.012, pal.fwd);
-            }
-        }
-        if clear < 0.6 {
-            let first = centre - d * (span + clear);
-            rod(scene, first - d * 0.25, first, 0.012, pal.fwd);
-            arrow(scene, centre + d * (span + clear), to, 0.012, pal.fwd);
-        }
-        name(scene, to + d * 0.25, "array axis", 11.0, pal.fwd);
-        // main beam, local frame to world
-        let beam = st.radiation().beam.unit();
-        let b = V3::from_f64(pose.dir(beam));
+    if ant.array.n > 1 {
+        array_arrow(scene, st, pal, centre);
+        let b = V3::from_f64(beam);
         let len = (0.35 * st.half as f32).clamp(1.0, 3.0);
         arrow(scene, centre, centre + b * len, 0.02, pal.mark);
         name(scene, centre + b * (len + 0.3), "beam", 12.0, pal.mark);
     }
 }
 
-fn overlays(painter: &egui::Painter, rect: Rect, st: &FieldState, pal: &Palette, t: f64) {
-    let caps = st.layers.captions().join("  ·  ");
-    let title = if caps.is_empty() {
-        "Field 3-D".to_owned()
-    } else {
-        format!("Field 3-D  ·  {caps}")
+/// The array axis, in pieces between the elements and never over them.
+fn array_arrow(scene: &mut Scene, st: &FieldState, pal: &Palette, centre: V3) {
+    let arr = &st.antenna.array;
+    let d = V3::from_f64(st.pose.dir(arr.axis.along(1.0)));
+    let span = 0.5 * (arr.n - 1) as f32 * arr.spacing_wl as f32;
+    let bead = 1.6 * wire_radius(st.half as f32) + 0.01;
+    let clear = match (arr.axis, st.antenna.element) {
+        // the section reaches down to the next one
+        (ArrayAxis::Z, Element::JPole { section_wl, .. }) => {
+            bead.max((0.25 + section_wl) as f32 + 0.01)
+        }
+        (ArrayAxis::Z, Element::Dipole { len_wl }) => bead.max(0.5 * len_wl as f32 + 0.01),
+        _ => bead,
     };
-    let bars = st.layers.colour_bars();
-    let at = rect.left_top() + vec2(10.0, 8.0);
-    // wrap clear of the colour bars
-    let side = if bars.is_empty() { 20.0 } else { 110.0 };
-    let width = (rect.width() - side).max(120.0);
-    let title = painter.layout(title, FontId::proportional(13.0), pal.ink, width);
-    let below = title.size().y + 2.0;
-    if pal.look.quiet {
-        side_marks(painter, rect, st, pal, &bars);
-        return;
+    let step = arr.spacing_wl as f32;
+    if step > 2.0 * clear {
+        for i in 0..arr.n - 1 {
+            let p = centre + d * (step * i as f32 - span);
+            rod(scene, p + d * clear, p + d * (step - clear), 0.012, pal.fwd);
+        }
     }
+    let tip = centre + d * (span + 0.7);
+    if clear < 0.6 {
+        let first = centre - d * (span + clear);
+        rod(scene, first - d * 0.25, first, 0.012, pal.fwd);
+        arrow(scene, centre + d * (span + clear), tip, 0.012, pal.fwd);
+    }
+    name(scene, tip + d * 0.25, "array axis", 11.0, pal.fwd);
+}
+
+/// Title, not wider than `width`, time and hint.
+fn captions(painter: &Painter, rect: Rect, st: &FieldState, pal: &Palette, width: f32) {
+    let mut parts = vec!["Field 3-D".to_owned()];
+    parts.extend(st.layers.captions());
+    let at = rect.left_top() + vec2(10.0, 8.0);
+    let font = FontId::proportional(13.0);
+    let title = painter.layout(parts.join("  ·  "), font, pal.ink, width.max(120.0));
+    let below = title.size().y + 2.0;
     // readable over a zoomed-in scene
     let plate = vec2(title.size().x.max(190.0), below + 14.0);
     let plate = Rect::from_min_size(at, plate).expand2(vec2(6.0, 4.0));
@@ -279,7 +259,7 @@ fn overlays(painter: &egui::Painter, rect: Rect, st: &FieldState, pal: &Palette,
     painter.galley(at, title, pal.ink);
     let time = format!(
         "t = {} T   ·   λ = {}",
-        fmt::fixed(t.rem_euclid(1000.0), 2),
+        fmt::fixed(st.clock.t.rem_euclid(1000.0), 2),
         fmt::metres(st.wavelength())
     );
     painter.text(
@@ -289,27 +269,11 @@ fn overlays(painter: &egui::Painter, rect: Rect, st: &FieldState, pal: &Palette,
         FontId::monospace(11.0),
         pal.weak,
     );
-    let hint = if rect.width() > 560.0 {
-        "drag: rotate  ·  right-drag or shift-drag: pan  ·  scroll: zoom  ·  double-click: reset"
-    } else {
-        "drag rotate · right-drag pan · scroll zoom"
-    };
-    let galley = painter.layout_no_wrap(hint.into(), FontId::proportional(11.0), pal.weak);
-    let at = rect.left_bottom() + vec2(10.0, -8.0 - galley.size().y);
-    let back = Rect::from_min_size(at, galley.size()).expand2(vec2(6.0, 3.0));
-    painter.rect_filled(back, 4.0, Palette::fade(pal.bg, 0.8));
-    painter.galley(at, galley, pal.weak);
-    side_marks(painter, rect, st, pal, &bars);
+    mouse_help(painter, rect, pal);
 }
 
 /// Gizmo and colour bars.
-fn side_marks(
-    painter: &egui::Painter,
-    rect: Rect,
-    st: &FieldState,
-    pal: &Palette,
-    bars: &[ColourBar],
-) {
+fn side_marks(painter: &Painter, rect: Rect, st: &FieldState, pal: &Palette, bars: &[ColourBar]) {
     if st.show.gizmo {
         let c = rect.right_bottom() + vec2(-46.0, -46.0);
         gizmo(painter, &st.camera, c, 28.0, pal.dark, pal.gizmo_plate());

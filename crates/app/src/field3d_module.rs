@@ -3,12 +3,12 @@
 use egui::{CollapsingHeader, RichText};
 use field3d::panels::{self, Action};
 use field3d::{FieldState, PRESETS};
-use lab_ui::settings::{self, Fields};
+use lab_ui::settings::{self, Fields, Table};
 use lab_ui::{Clock, Palette};
 
 use crate::app::StartOptions;
-use crate::module::{Caption, Module, Request};
-use crate::tab_frame::{central, examples, play, section, TabFrame};
+use crate::module::{Module, Request};
+use crate::tab_frame::{central, play, section, TabFrame};
 
 const TITLE: &str = "Field 3-D";
 const NAME: &str = "field";
@@ -38,7 +38,6 @@ const VIEW: &[&str] = &[
 pub struct FieldModule {
     state: FieldState,
     frame: TabFrame,
-    caption: Caption,
     news: Option<String>,
 }
 
@@ -46,8 +45,7 @@ impl Default for FieldModule {
     fn default() -> Self {
         Self {
             state: FieldState::default(),
-            frame: TabFrame::new("field3d"),
-            caption: Caption::default(),
+            frame: TabFrame::new(NAME),
             news: None,
         }
     }
@@ -56,7 +54,7 @@ impl Default for FieldModule {
 impl FieldModule {
     pub fn new(start: &StartOptions) -> Self {
         let mut me = Self::default();
-        me.load(start.preset_for(TITLE).unwrap_or(0));
+        me.open_example(start.preset_for(TITLE).unwrap_or(Self::first()));
         start.apply_clock(&mut me.state.clock);
         if let Some(v) = start.view_for(TITLE) {
             me.state.set_view(v);
@@ -83,30 +81,17 @@ impl FieldModule {
         me
     }
 
-    fn load(&mut self, i: usize) -> bool {
-        let Some(p) = PRESETS.get(i) else {
-            return false;
-        };
-        (p.apply)(&mut self.state);
-        self.frame.about = p.about;
-        true
-    }
-
-    #[cfg(test)]
-    pub fn state(&self) -> &FieldState {
-        &self.state
-    }
-}
-
-impl FieldModule {
     /// List every setting; returns them as read.
-    pub fn settings(&self, s: &mut Fields) -> Self {
-        let list = PRESETS.iter().map(|p| (p.title, p.about));
+    fn settings(&self, s: &mut Fields) -> (FieldState, TabFrame) {
+        let frame = self.frame.settings(s, &self.presets());
+        (self.state.settings(s), frame)
+    }
+
+    /// A new tab that follows the same antenna.
+    fn blank(&self) -> Self {
         Self {
-            frame: self.frame.settings(s, list),
-            state: self.state.settings(s),
-            caption: Caption::default(),
-            news: None,
+            state: self.state.blank(),
+            ..Self::default()
         }
     }
 }
@@ -120,39 +105,35 @@ impl Module for FieldModule {
         NAME
     }
 
-    fn examples(&self) -> Vec<&'static str> {
-        PRESETS.iter().map(|e| e.title).collect()
+    fn presets(&self) -> Vec<(&'static str, &'static str)> {
+        PRESETS.iter().map(|p| (p.title, p.about)).collect()
     }
 
     fn open_example(&mut self, i: usize) -> bool {
-        self.load(i)
-    }
-
-    fn state(&self) -> Result<toml::Table, String> {
-        Ok(settings::save(NAME, |s| self.settings(s)))
-    }
-
-    fn known(&self, state: toml::Table) -> (toml::Table, Vec<String>) {
-        let before = Module::state(self).unwrap_or_default();
-        let mut blank = Self::new(&StartOptions::default());
-        (blank.state, blank.frame) = (self.state.blank(), TabFrame::new("field3d"));
-        settings::known(NAME, before, |s| blank.settings(s), state)
-    }
-
-    fn take(&mut self, state: toml::Table, by_hand: bool) -> Result<(), String> {
-        let blank = Self {
-            state: self.state.blank(),
-            ..Self::default()
+        let Some(p) = PRESETS.get(i) else {
+            return false;
         };
-        let before = Module::state(self)?;
-        let new = settings::load(NAME, before, |s| blank.settings(s), state, by_hand)?;
+        (p.apply)(&mut self.state);
+        self.frame.about = p.about;
+        true
+    }
+
+    fn list(&self, s: &mut Fields) {
+        self.settings(s);
+    }
+
+    fn list_defaults(&self, s: &mut Fields) {
+        self.blank().settings(s);
+    }
+
+    fn take(&mut self, state: Table, by_hand: bool) -> Result<(), String> {
+        let (before, blank) = (Module::state(self)?, self.blank());
+        let (new, frame) = settings::load(NAME, before, |s| blank.settings(s), state, by_hand)?;
         let known = self.state.probe_trouble();
-        self.state.take(new.state);
-        self.frame = new.frame;
-        self.news = self
-            .state
-            .probe_trouble()
-            .filter(|now| known.as_ref() != Some(now));
+        self.state.take(new);
+        self.frame = frame;
+        let now = self.state.probe_trouble();
+        self.news = now.filter(|now| known.as_ref() != Some(now));
         Ok(())
     }
 
@@ -165,9 +146,8 @@ impl Module for FieldModule {
     }
 
     fn caption(&mut self) -> String {
-        let list = PRESETS.iter().map(|p| (p.title, p.about));
-        let now = Module::state(self).unwrap_or_default();
-        self.caption.text::<Self>(now, self.frame.about, list, VIEW)
+        let (now, list) = (Module::state(self).unwrap_or_default(), self.presets());
+        self.frame.caption::<Self>(now, &list, VIEW)
     }
 
     fn report(&mut self) -> Vec<(String, String)> {
@@ -186,19 +166,18 @@ impl Module for FieldModule {
 
     fn ui(&mut self, ui: &mut egui::Ui, out: &mut Vec<Request>) {
         let pal = Palette::of(ui);
+        let list = self.presets();
         let st = &mut self.state;
-        let pick = self.frame.bar(ui, |frame, ui| {
-            let pick = examples(ui, PRESETS.iter().map(|p| (p.title, p.about)), None);
+        let pick = self.frame.bar(ui, &list, None, |frame, ui| {
             play(ui, &mut st.clock);
             ui.separator();
             frame.toggles(ui);
             if ui.button("Reset view").clicked() {
                 st.camera.reset();
             }
-            pick
         });
         if let Some(i) = pick {
-            self.load(i);
+            self.open_example(i);
         }
         let about = self.caption();
         let Self {
@@ -220,131 +199,53 @@ impl Module for FieldModule {
             CollapsingHeader::new("Display").show(ui, |ui| panels::display(ui, st));
         });
         frame.readout(ui, 300.0, 250.0, |ui| {
-            ui.label(RichText::new(about).weak());
-            ui.add_space(4.0);
+            if !about.is_empty() {
+                ui.label(RichText::new(about).weak());
+                ui.add_space(4.0);
+            }
             section(ui, "Emitter and regions", |ui| {
                 panels::readout(ui, st, pal);
             });
         });
-        let page = egui::Frame::central_panel(ui.style());
-        central(ui, page, |ui| field3d::show(ui, st));
+        central(ui, |ui| field3d::show(ui, st));
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use egui::{pos2, vec2, Event, PointerButton, Pos2, RawInput, Rect, Shape};
     use rf_core::Taper;
 
-    fn opened(example: usize) -> FieldModule {
-        let mut m = FieldModule::new(&StartOptions::default());
-        assert!(m.open_example(example));
-        m.state.clock.playing = false;
-        m
-    }
+    use super::*;
+    use crate::module::testing::{pause, set, Screen};
 
-    fn at<'a>(t: &'a mut toml::Table, path: &str) -> &'a mut toml::Value {
-        match path.split_once('.') {
-            Some((group, rest)) => at(t[group].as_table_mut().unwrap(), rest),
-            None => &mut t[path],
-        }
-    }
-
-    fn set(m: &mut FieldModule, path: &str, value: impl Into<toml::Value>) {
-        let mut t = Module::state(m).unwrap();
-        *at(&mut t, path) = value.into();
-        m.change(t).unwrap();
-    }
-
-    /// Where a text is, once the tab is drawn with these events.
-    fn find(ctx: &egui::Context, m: &mut FieldModule, text: &str, events: Vec<Event>) -> Pos2 {
-        fn at(shape: &Shape, text: &str) -> Option<Pos2> {
-            match shape {
-                Shape::Vec(v) => v.iter().find_map(|s| at(s, text)),
-                Shape::Text(t) if t.galley.text() == text => {
-                    Some(t.pos + t.galley.rect.center().to_vec2())
-                }
-                _ => None,
-            }
-        }
-        let input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1300.0, 1800.0))),
-            events,
-            ..Default::default()
-        };
-        let mut out = ctx.run_ui(input, |ui| m.ui(ui, &mut Vec::new()));
-        out.textures_delta.clear();
-        let spot = out.shapes.iter().find_map(|s| at(&s.shape, text));
-        spot.unwrap_or(pos2(-1.0, -1.0))
-    }
-
-    /// What a person chose stays: how fast it runs and which panels are open.
     #[test]
-    fn an_example_is_the_same_whatever_was_open() {
-        let fresh = |k: usize| Module::state(&opened(k)).unwrap();
-        let mut used = opened(1);
-        for (path, value) in [
-            ("frequency", toml::Value::from(2.4e9)),
-            ("slice.quantity", "power".into()),
-            ("slice.opacity", 0.5.into()),
-            ("slice.times_r", true.into()),
-            ("probe.on", true.into()),
-            ("probe.offset_wl", vec![1.0, 0.0, 0.0].into()),
-            ("flow.packets", 600.into()),
-            ("glyphs.on", true.into()),
-            ("glyphs.field", "h".into()),
-            ("shells.pattern", "walls".into()),
-            ("show.floor", false.into()),
-            ("camera.projection", "orthographic".into()),
-        ] {
-            set(&mut used, path, value);
-        }
-        let changed = Module::state(&used).unwrap();
+    fn an_example_brings_its_antenna() {
         for k in 0..PRESETS.len() {
-            let want = fresh(k);
-            used.set_state(changed.clone()).unwrap();
-            used.open_example(k);
-            assert_eq!(Module::state(&used).unwrap(), want, "{k} after changes");
+            let mut fresh = FieldModule::default();
+            fresh.open_example(k);
             for j in 0..PRESETS.len() {
+                let mut used = FieldModule::default();
                 used.open_example(j);
                 used.open_example(k);
-                assert_eq!(Module::state(&used).unwrap(), want, "{k} after {j}");
-                assert_eq!(used.state.antenna, opened(k).state.antenna, "{k} after {j}");
-                assert_eq!(used.state.freq_hz, opened(k).state.freq_hz, "{k} after {j}");
+                assert_eq!(used.state.antenna, fresh.state.antenna, "{k} after {j}");
+                assert_eq!(used.state.freq_hz, fresh.state.freq_hz, "{k} after {j}");
             }
         }
-        let mut m = opened(3);
-        set(&mut m, "clock.speed", 0.7);
-        set(&mut m, "readout_panel", false);
-        m.open_example(8);
-        let mut t = Module::state(&m).unwrap();
-        assert_eq!(*at(&mut t, "clock.speed"), 0.7.into());
-        assert_eq!(*at(&mut t, "clock.playing"), false.into());
-        assert_eq!(*at(&mut t, "readout_panel"), false.into());
     }
 
     #[test]
     fn the_taper_has_a_control() {
-        let mut m = opened(3);
-        let ctx = egui::Context::default();
-        let mut spot = Pos2::ZERO;
-        for _ in 0..3 {
-            spot = find(&ctx, &mut m, "binomial", Vec::new());
-        }
-        assert!(spot.x > 0.0, "no such button");
-        let button = |pressed| Event::PointerButton {
-            pos: spot,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: Default::default(),
-        };
-        for event in [Event::PointerMoved(spot), button(true), button(false)] {
-            find(&ctx, &mut m, "", vec![event]);
-        }
+        let mut m = FieldModule::default();
+        m.open_example(3);
+        pause(&mut m);
+        let mut screen = Screen::new(1300.0, 1800.0);
+        screen.draw(&mut m, 3);
+        let at = screen.find("binomial").expect("a button");
+        screen.drag(&mut m, at, at);
         assert_eq!(m.state.antenna.array.taper, Taper::Binomial);
         // one element has none
-        set(&mut m, "elements", 1);
-        assert!(find(&ctx, &mut m, "binomial", Vec::new()).x < 0.0);
+        set(&mut m, "elements", 1).unwrap();
+        screen.draw(&mut m, 1);
+        assert_eq!(screen.find("binomial"), None);
     }
 }

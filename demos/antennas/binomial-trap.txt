@@ -1,6 +1,7 @@
-# Binomial: no side lobes, if λ/2 apart
-# See: Binomial weights promise a pattern without side lobes, and at a spacing of 1 λ that is still true. But two more beams, as strong as the wanted ones, leave along the row: grating lobes do not care about weights.
-# Try: `set spacing_wl 0.5` leaves one clean beam to each side, 22.9° wide; `set taper uniform` makes it 12.8° and 2.2 dB stronger, but with side lobes at -12.8 dB.
+# Binomial weights do not stop grating lobes
+# See: The azimuth cut of eight dipoles 1 λ apart, with binomial amplitudes, in dB. There are no side lobes, but four beams of equal strength: the two wanted ones at 90° and 270°, and two more along the row, at 0° and 180°.
+# Why: Binomial amplitudes are a row of Pascal's triangle, here 1-7-21-35-35-21-7-1. The pattern of the row is then |cos(ψ/2)|⁷, where ψ = 360° · (d/λ) · cos φ is the phase between neighbours. It falls from 1 at ψ = 0 to 0 at 180° without side lobes, but at 360° it is 1 again. With d = λ the direction along the row has ψ = 360°. Such an extra beam is a grating lobe. Only a smaller spacing removes it: at λ/2, ψ ends at 180°.
+# Try: `set spacing_wl 0.5` leaves one clean beam to each side, 22.9° wide. Then `set taper uniform` makes it 12.8° wide and 2.2 dB stronger, with side lobes at −12.8 dB.
 new
 theme dark
 tab antenna

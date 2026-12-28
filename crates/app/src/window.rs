@@ -13,6 +13,22 @@ impl Window {
     pub fn new(desk: Desk) -> Self {
         Self { desk }
     }
+
+    /// What no console could say.
+    fn notice(&self, ui: &mut egui::Ui) {
+        let Ok(mut notice) = self.desk.notice.lock() else {
+            return;
+        };
+        let Some(text) = notice.clone() else { return };
+        egui::Panel::bottom("notice").show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(ui.visuals().warn_fg_color, text);
+                if ui.button("Close").clicked() {
+                    *notice = None;
+                }
+            });
+        });
+    }
 }
 
 impl eframe::App for Window {
@@ -51,23 +67,5 @@ impl eframe::App for Window {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.desk.end();
-    }
-}
-
-impl Window {
-    /// What no console could say.
-    fn notice(&self, ui: &mut egui::Ui) {
-        let Ok(mut notice) = self.desk.notice.lock() else {
-            return;
-        };
-        let Some(text) = notice.clone() else { return };
-        egui::Panel::bottom("notice").show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(ui.visuals().warn_fg_color, text);
-                if ui.button("Close").clicked() {
-                    *notice = None;
-                }
-            });
-        });
     }
 }

@@ -1,5 +1,6 @@
 # TDR: find the wet joint
-# See: A step of 1 V from 50 Ω into 50 Ω cable holds 0.5 V until the echo is back after 2T = 374 ns, which puts the fault at 0.66 c × 374 ns / 2 = 37 m. The fall to 0.333 V says what it is: Γ = −0.167 / 0.5 = −1/3, so 25 Ω, a joint full of water.
+# See: A 1 V step from 50 Ω into 50 Ω cable. The generator end (blue) is what the instrument shows: 0.5 V until 2T = 374 ns, then 0.333 V. T is the time one way.
+# Why: TDR, time domain reflectometry, is radar in a cable. The time tells where: 0.66 · c · 374 ns / 2 = 37 m. The height tells what: Γ = (0.333 − 0.5) / 0.5 = −1/3, and R = 50 · (1 + Γ) / (1 − Γ) = 25 Ω. A fall means too little resistance, a rise too much. If the cable goes on behind the fault, 25 Ω are a leak of 50 Ω, a wet joint, beside the 50 Ω of the cable that follows.
 # Try: `set transient_load_open on` cuts the cable at the same place, and the echo goes up instead, to 1 V.
 new
 theme dark

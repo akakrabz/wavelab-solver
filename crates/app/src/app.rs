@@ -4,16 +4,20 @@ use crate::acoustics_module::AcousticsModule;
 use crate::antenna_module::AntennaModule;
 use crate::demos::Shelf;
 use crate::field3d_module::FieldModule;
+use crate::lessons::{Guide, Place};
 use crate::line_module::LineModule;
 use crate::media_module::MediaModule;
 use crate::module::{Module, Request};
 use crate::smith_module::SmithModule;
 use crate::ultrasound_module::UltrasoundModule;
 use lab_ui::fmt::{self, Notation};
+use lab_ui::knobs::{self, Slider};
 use lab_ui::render::{self, Background, Look, RenderStyle};
+use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
 use crate::project::{self, Looks};
+use crate::{ring, tree};
 
 /// Startup choices from the command line.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -358,6 +362,8 @@ const RENDER: &str = "render window";
 const SETTINGS: &str = "settings window";
 /// The window with the demos.
 const DEMOS: &str = "demos window";
+/// The window with the lessons.
+const GUIDE: &str = "guide window";
 
 /// Width of the buttons at the right end.
 const RIGHT_BUTTONS: f32 = 310.0;
@@ -365,9 +371,7 @@ const RIGHT_BUTTONS: f32 = 310.0;
 /// What a button of the frame asks for; the desk does it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Wish {
-    /// A console command.
-    Run(&'static str),
-    /// One that a tab has put together.
+    /// A line for the console.
     Line(String),
     Open,
     SaveAs,
@@ -379,6 +383,12 @@ pub enum Wish {
     Console,
 }
 
+impl Wish {
+    pub fn line(text: &str) -> Self {
+        Self::Line(text.to_owned())
+    }
+}
+
 pub struct WavelabApp {
     modules: Vec<Box<dyn Module>>,
     active: usize,
@@ -386,8 +396,12 @@ pub struct WavelabApp {
     styling: bool,
     /// Other settings on show.
     setting: bool,
+    /// Where the drag speed is kept from one start to the next; none: not kept.
+    speed_file: Option<PathBuf>,
     /// Window and texts of the demos.
     pub shelf: Shelf,
+    /// Window and texts of the lessons.
+    pub guide: Guide,
 }
 
 /// Every tab, in order.
@@ -431,24 +445,47 @@ impl WavelabApp {
             active,
             styling: false,
             setting: false,
+            speed_file: None,
             shelf: Shelf::default(),
+            guide: Guide::default(),
         }
+    }
+
+    /// Take the drag speed from this file, and keep it there. It belongs to
+    /// the mouse and not to a project.
+    pub fn keep_speed(&mut self, file: PathBuf) {
+        let kept = std::fs::read_to_string(&file).ok();
+        if let Some(speed) = kept.and_then(|t| t.trim().parse().ok()) {
+            knobs::set_mouse(speed);
+        }
+        self.speed_file = Some(file);
     }
 
     /// Whole window, no eframe needed.
     pub fn show(&mut self, ui: &mut egui::Ui) -> Vec<Wish> {
         let mut wishes = Vec::new();
+        let mut pane = egui::Rect::NOTHING;
         self.escape(ui.ctx());
         if !RenderStyle::of(ui.ctx()).bare {
             self.top_bar(ui, &mut wishes);
             let titles: Vec<_> = self.modules.iter().map(|m| m.title()).collect();
             let id = egui::Id::unique(DEMOS);
             self.shelf.window(ui, id, &titles, &mut wishes);
-            self.shelf.pane(ui, self.active, &mut wishes);
+            let id = egui::Id::unique(GUIDE);
+            self.guide.window(ui, id, &titles, &mut wishes);
+            let open = self.modules[self.active].name();
+            self.shelf.pane(ui, open, &mut wishes);
+            let goal = self.guide.goal();
+            let value = goal.and_then(|g| self.value(ui.ctx(), g.path));
+            pane = self.guide.pane(ui, open, value, &mut wishes);
         }
+        self.guide.ring.before(ui.ctx());
         let mut requests = Vec::new();
         if let Some(m) = self.modules.get_mut(self.active) {
             m.ui(ui, &mut requests);
+        }
+        if let Some(panel) = self.guide.ring.draw(ui.ctx(), pane) {
+            self.open_panel(panel);
         }
         requests.retain_mut(|r| match r {
             Request::Run(line) => {
@@ -466,6 +503,22 @@ impl WavelabApp {
         wishes
     }
 
+    /// Open a side panel of the tab on show; the other one stays if there is room for both.
+    fn open_panel(&mut self, name: &str) {
+        let m = &mut self.modules[self.active];
+        for panel in ring::PANELS {
+            let open = match panel == name {
+                true => Value::Boolean(true),
+                false => "auto".into(),
+            };
+            // a tab takes one change at a time; without the panel there is no ring, and nothing else is lost
+            if let Ok(mut state) = m.state() {
+                state.insert(panel.to_owned(), open);
+                m.change(state).ok();
+            }
+        }
+    }
+
     /// Escape closes one of our windows, the front one first.
     ///
     /// The tabs hear of the key only if there was none.
@@ -474,6 +527,7 @@ impl WavelabApp {
             (RENDER, &mut self.styling),
             (SETTINGS, &mut self.setting),
             (DEMOS, &mut self.shelf.open),
+            (GUIDE, &mut self.guide.open),
         ];
         ours.sort_by_key(|(_, open)| !**open);
         let count = ours.iter().filter(|(_, open)| **open).count();
@@ -486,6 +540,26 @@ impl WavelabApp {
         let hit = open.iter().position(|(name, _)| is_front(*name));
         *open[hit.unwrap_or(0)].1 = false;
         ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    }
+
+    /// What the lines over the tab are about: a demo, a step of a lesson, or nothing.
+    pub fn present(&mut self, ctx: &egui::Context, demo: Option<usize>, step: Option<Place>) {
+        self.shelf.show(demo);
+        self.guide.show(ctx, step);
+    }
+
+    /// One setting by its full name; `open` is the tab on show. Only its own group is put together.
+    pub fn value(&self, ctx: &egui::Context, path: &str) -> Option<Value> {
+        let Some((group, setting)) = path.split_once('.') else {
+            return (path == project::OPEN_KEY).then(|| self.modules[self.active].name().into());
+        };
+        let table = if group == project::LOOK_KEY {
+            project::look(ctx)
+        } else {
+            let m = self.modules.iter().find(|m| m.name() == group)?;
+            m.state().ok()?
+        };
+        tree::at(&table, setting).cloned()
     }
 
     pub fn tabs(&self) -> &[Box<dyn Module>] {
@@ -517,7 +591,9 @@ impl WavelabApp {
             active: 0,
             styling: false,
             setting: false,
+            speed_file: None,
             shelf: Shelf::default(),
+            guide: Guide::default(),
         }
     }
 
@@ -665,7 +741,9 @@ impl WavelabApp {
                 ui.strong("Wavelab Solver");
                 ui.menu_button("File", |ui| file_menu(ui, wishes));
                 ui.toggle_value(&mut self.shelf.open, "Demos")
-                    .on_hover_text("Ready scenes with pictures: what to see, what to try");
+                    .on_hover_text("Ready scenes with pictures: what to see, why, what to try");
+                ui.toggle_value(&mut self.guide.open, "Guide")
+                    .on_hover_text("Lessons in steps, with something to do in each");
                 ui.separator();
                 for (i, m) in self.modules.iter().enumerate() {
                     ui.selectable_value(&mut self.active, i, m.title());
@@ -676,7 +754,7 @@ impl WavelabApp {
                     ui.toggle_value(styling, "Render")
                         .on_hover_text("Looks, background, sun, shadows");
                     ui.toggle_value(setting, "Settings")
-                        .on_hover_text("How numbers are written");
+                        .on_hover_text("How numbers are written, how fast they are dragged");
                     if ui
                         .button("Console")
                         .on_hover_text("Type commands in your terminal (F12)")
@@ -724,11 +802,38 @@ impl WavelabApp {
                 let kept = "For every readout. Angles, dB levels, percentages, axes, sketches \
                             and input boxes stay as they are.";
                 ui.label(egui::RichText::new(kept).small().weak());
+                ui.separator();
+                ui.strong("Drag speed");
+                changed |= drag_speed(ui, self.speed_file.as_deref());
             });
         if changed {
             ui.ctx().request_repaint();
         }
     }
+}
+
+/// How far the numbers go for the same movement of the mouse.
+fn drag_speed(ui: &mut egui::Ui, file: Option<&Path>) -> bool {
+    let mut speed = knobs::mouse();
+    let bar = Slider::new(&mut speed, knobs::MOUSE)
+        .logarithmic(true)
+        .suffix(" ×");
+    let r = ui.add(bar);
+    if r.changed() {
+        knobs::set_mouse(speed);
+    }
+    // written once, not at every step of the drag
+    if let Some(file) = file.filter(|_| r.changed() && !r.dragged() || r.drag_stopped()) {
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir).ok();
+        }
+        // a taste that is forgotten does no harm
+        std::fs::write(file, format!("{}\n", knobs::mouse())).ok();
+    }
+    let how = "Drag a number a short way or slowly for fine steps, far or fast for large ones. \
+               Shift: finest steps. Ctrl: coarse steps. This is kept for all projects.";
+    ui.label(egui::RichText::new(how).small().weak());
+    r.changed()
 }
 
 fn file_menu(ui: &mut egui::Ui, wishes: &mut Vec<Wish>) {
@@ -741,14 +846,14 @@ fn file_menu(ui: &mut egui::Ui, wishes: &mut Vec<Wish>) {
             ui.close();
         }
     };
-    item(ui, "New", "", Wish::Run("new"));
+    item(ui, "New", "", Wish::line("new"));
     item(ui, "Open…", "Ctrl+O", Wish::Open);
-    item(ui, "Save", "Ctrl+S", Wish::Run("save"));
+    item(ui, "Save", "Ctrl+S", Wish::line("save"));
     item(ui, "Save as…", "Ctrl+Shift+S", Wish::SaveAs);
     ui.separator();
     item(ui, "Save picture…", "", Wish::Picture);
     ui.separator();
-    item(ui, "Quit", "", Wish::Run("quit"));
+    item(ui, "Quit", "", Wish::line("quit"));
 }
 
 /// Menu entries that have keys.
@@ -758,7 +863,7 @@ pub fn shortcuts(ctx: &egui::Context) -> Vec<Wish> {
     // the longer one first: Ctrl+S would take it
     let keys = [
         (both, Key::S, Wish::SaveAs),
-        (Modifiers::COMMAND, Key::S, Wish::Run("save")),
+        (Modifiers::COMMAND, Key::S, Wish::line("save")),
         (Modifiers::COMMAND, Key::O, Wish::Open),
         (Modifiers::NONE, Key::F12, Wish::Console),
     ];
@@ -782,6 +887,7 @@ pub fn shortcuts(ctx: &egui::Context) -> Vec<Wish> {
 mod tests {
     use super::*;
     use crate::demos;
+    use crate::module::testing::{button, Screen};
     use crate::smith_module::SmithModule;
     use rf_core::C64;
     use std::cell::RefCell;
@@ -797,23 +903,11 @@ mod tests {
         fn name(&self) -> &'static str {
             "probe"
         }
-        fn examples(&self) -> Vec<&'static str> {
-            Vec::new()
-        }
         fn open_example(&mut self, _i: usize) -> bool {
             false
         }
-        fn state(&self) -> Result<Table, String> {
-            Ok(Table::new())
-        }
-        fn known(&self, state: Table) -> (Table, Vec<String>) {
-            (state, Vec::new())
-        }
         fn take(&mut self, _state: Table, _by_hand: bool) -> Result<(), String> {
             Ok(())
-        }
-        fn clock(&mut self) -> Option<&mut lab_ui::Clock> {
-            None
         }
         fn ui(&mut self, _ui: &mut egui::Ui, _out: &mut Vec<Request>) {}
         fn accept(&mut self, req: &Request) -> bool {
@@ -866,234 +960,253 @@ mod tests {
         assert_eq!(active, 0);
     }
 
-    #[test]
-    fn field_tab_follows_the_antennas_tab() {
-        let start = StartOptions::default();
-        let mut field = FieldModule::new(&start);
-        let antenna = rf_core::Antenna::single(rf_core::Element::Hertzian);
-        assert!(field.accept(&Request::AntennaConfig {
-            antenna,
-            freq_hz: 1e9
-        }));
-        assert_eq!(field.state().antenna, antenna);
-        assert_eq!(field.state().freq_hz, 1e9);
+    /// The whole window, drawn where nobody sees it.
+    struct Window {
+        screen: Screen,
+        app: WavelabApp,
     }
 
-    /// Texts of one frame and where they are.
-    fn frame(
-        ctx: &egui::Context,
-        app: &mut WavelabApp,
-        events: Vec<egui::Event>,
-    ) -> Vec<(egui::Pos2, String)> {
-        frame_in(ctx, app, events, egui::vec2(1360.0, 880.0))
-    }
+    impl Window {
+        fn new(width: f32, height: f32, start: &[(&str, &str)]) -> Self {
+            let screen = Screen::new(width, height);
+            let start = StartOptions::from_pairs(start.iter().copied());
+            let app = WavelabApp::new(&screen.ctx, &start);
+            Self { screen, app }
+        }
 
-    fn frame_in(
-        ctx: &egui::Context,
-        app: &mut WavelabApp,
-        events: Vec<egui::Event>,
-        size: egui::Vec2,
-    ) -> Vec<(egui::Pos2, String)> {
-        frame_and_wishes(ctx, app, events, size).0
-    }
+        fn frame(&mut self, events: Vec<egui::Event>) -> Vec<Wish> {
+            let mut wishes = Vec::new();
+            self.screen
+                .frame(events, |ui| wishes.extend(self.app.show(ui)));
+            wishes
+        }
 
-    fn frame_and_wishes(
-        ctx: &egui::Context,
-        app: &mut WavelabApp,
-        events: Vec<egui::Event>,
-        size: egui::Vec2,
-    ) -> (Vec<(egui::Pos2, String)>, Vec<Wish>) {
-        fn texts(shape: &egui::Shape, out: &mut Vec<(egui::Pos2, String)>) {
-            match shape {
-                egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
-                egui::Shape::Text(t) => {
-                    let at = t.pos + t.galley.rect.center().to_vec2();
-                    out.push((at, t.galley.text().to_owned()));
-                }
-                _ => {}
+        /// A window takes a frame or two to appear.
+        fn settle(&mut self) {
+            for _ in 0..3 {
+                self.frame(vec![]);
             }
         }
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
-            events,
-            ..Default::default()
-        };
-        let mut wishes = Vec::new();
-        let mut out = ctx.run_ui(input, |ui| wishes.extend(app.show(ui)));
-        out.textures_delta.clear();
-        let mut all = Vec::new();
-        out.shapes.iter().for_each(|s| texts(&s.shape, &mut all));
-        (all, wishes)
-    }
 
-    #[test]
-    fn a_demo_opens_with_a_click_and_with_enter() {
-        let Some((i, demo)) = demos::all().iter().enumerate().next() else {
-            return;
-        };
-        let line = Wish::Line(format!("demo {}", demo.name));
-        for size in [egui::vec2(1360.0, 880.0), egui::vec2(760.0, 520.0)] {
-            let ctx = egui::Context::default();
-            let mut app = WavelabApp::new(&ctx, &StartOptions::default());
-            app.shelf.open = true;
-            let mut texts = Vec::new();
-            for _ in 0..3 {
-                texts = frame_in(&ctx, &mut app, vec![], size);
-            }
-            let at = texts.iter().find(|t| t.1 == demo.title).expect("a card").0;
-            let click = |at| {
-                let press = |pressed| egui::Event::PointerButton {
-                    pos: at,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                };
-                [egui::Event::PointerMoved(at), press(true), press(false)]
-            };
-            let mut wishes = Vec::new();
-            for event in click(at) {
-                wishes.extend(frame_and_wishes(&ctx, &mut app, vec![event], size).1);
-            }
-            assert_eq!(wishes, std::slice::from_ref(&line), "{size}");
+        fn at(&self, text: &str) -> egui::Pos2 {
+            let at = self.screen.find(text);
+            at.unwrap_or_else(|| panic!("no {text} in {:?}", self.screen.texts))
+        }
 
-            app.shelf.open = false;
-            let texts = frame_in(&ctx, &mut app, vec![], size);
-            let at = texts.iter().find(|t| t.1 == "Demos").expect("a button").0;
-            for event in click(at) {
-                frame_in(&ctx, &mut app, vec![event], size);
-            }
-            assert!(app.shelf.open);
-            for _ in 0..3 {
-                frame_in(&ctx, &mut app, vec![], size);
-            }
-            let typed = egui::Event::Text(demo.title.to_owned());
-            frame_in(&ctx, &mut app, vec![typed], size);
-            let enter = egui::Event::Key {
-                key: egui::Key::Enter,
+        fn sees(&self, text: &str) -> bool {
+            self.screen.find(text).is_some()
+        }
+
+        /// What a click on a text asks for.
+        fn click(&mut self, text: &str) -> Vec<Wish> {
+            self.settle();
+            let at = self.at(text);
+            let events = [
+                egui::Event::PointerMoved(at),
+                button(at, true),
+                button(at, false),
+            ];
+            let wishes = events.map(|e| self.frame(vec![e])).concat();
+            self.settle();
+            wishes
+        }
+
+        fn key(&mut self, key: egui::Key) -> Vec<Wish> {
+            self.frame(vec![egui::Event::Key {
+                key,
                 physical_key: None,
                 pressed: true,
                 repeat: false,
                 modifiers: egui::Modifiers::NONE,
-            };
-            let (_, wishes) = frame_and_wishes(&ctx, &mut app, vec![enter], size);
-            assert_eq!(wishes, std::slice::from_ref(&line), "{size}");
+            }])
+        }
+    }
 
-            // the texts under the tab, and a button there
-            app.shelf.show(Some(i));
-            frame_in(&ctx, &mut app, vec![], size);
-            let texts = frame_in(&ctx, &mut app, vec![], size);
-            assert!(!app.shelf.open);
-            let inside = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
-            for word in [demo.title, "Back", "Next", "End demos", "Hide"] {
-                let at = texts.iter().find(|t| t.1 == word).expect(word).0;
-                assert!(inside.contains(at), "{word} at {at}, {size}");
+    const SIZES: [[f32; 2]; 2] = [[1360.0, 880.0], [760.0, 520.0]];
+
+    #[test]
+    fn a_demo_opens_with_a_click_and_with_enter() {
+        let demo = &demos::all()[0];
+        let line = [Wish::Line(format!("demo {}", demo.name))];
+        for [width, height] in SIZES {
+            let mut w = Window::new(width, height, &[]);
+            assert_eq!(w.click("Demos"), []);
+            assert_eq!(w.click(demo.title), line, "{width}");
+            w.app.shelf.open = false;
+            assert_eq!(w.click("Demos"), []);
+            w.frame(vec![egui::Event::Text(demo.title.to_owned())]);
+            assert_eq!(w.key(egui::Key::Enter), line, "{width}");
+
+            // the texts over the tab, and a button there
+            w.app.shelf.show(Some(0));
+            w.settle();
+            assert!(!w.app.shelf.open);
+            let inside = egui::Rect::from_min_size(egui::Pos2::ZERO, w.screen.size);
+            for word in [
+                demo.title,
+                "See",
+                "Why",
+                "Try",
+                "Back",
+                "Next",
+                "End demos",
+                "Hide",
+            ] {
+                let at = w.at(word);
+                assert!(inside.contains(at), "{word} at {at}, {width}");
             }
 
             // a command in them runs in its own tab
-            let tried = demos::tests::tried(demo);
-            let link = texts.iter().find(|t| tried.contains(&t.1.as_str()));
-            let Some((at, line)) = link else { continue };
-            app.go((demo.tab + 1) % 7);
-            let mut wishes = Vec::new();
-            for event in click(*at) {
-                wishes.extend(frame_and_wishes(&ctx, &mut app, vec![event], size).1);
-            }
+            let command = demos::tests::tried(demo)[0];
+            w.app.go((demo.tab + 1) % 7);
+            let wishes = w.click(command);
             assert_eq!(wishes.len(), 2, "{wishes:?}");
-            assert_eq!(wishes[1], Wish::Line(line.clone()));
+            assert_eq!(wishes[1], Wish::line(command));
+        }
+    }
+
+    #[test]
+    fn a_lesson_opens_with_a_click_and_goes_on() {
+        for [width, height] in SIZES {
+            let mut w = Window::new(width, height, &[]);
+            crate::lessons::tests::give_samples(&mut w.app.guide);
+            assert_eq!(w.click("Guide"), []);
+            assert_eq!(
+                w.click("Read a load off the chart"),
+                [Wish::line("lesson smith/1")]
+            );
+
+            let ctx = w.screen.ctx.clone();
+            let (mut place, _) = w.app.guide.find("smith/1").unwrap();
+            w.app.present(&ctx, None, Some(place));
+            assert!(!w.app.guide.open);
+            assert_eq!(w.click("Back"), [], "it is the first step");
+            assert_eq!(w.click("Next"), [Wish::line("lesson next")]);
+            place.step = 1;
+            w.app.present(&ctx, None, Some(place));
+            w.app.guide.ready(&ctx, "smith");
+            w.app.go(2);
+            let command = "set show.grid_labels off";
+            let there = [Wish::line("tab smith"), Wish::line(command)];
+            assert_eq!(w.click(command), there);
+            assert_eq!(w.click("Show me"), [Wish::line("lesson show")]);
+            assert_eq!(w.click("End lesson"), [Wish::line("lesson end")]);
         }
     }
 
     #[test]
     fn settings_change_the_readouts() {
-        let ctx = egui::Context::default();
-        let mut app = WavelabApp::new(&ctx, &StartOptions::default());
-        let mut click = |what: &str| {
-            let all = frame(&ctx, &mut app, vec![]);
-            let at = all.iter().find(|t| t.1 == what).expect(what).0;
-            let press = |pressed| egui::Event::PointerButton {
-                pos: at,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            };
-            for e in [egui::Event::PointerMoved(at), press(true), press(false)] {
-                frame(&ctx, &mut app, vec![e]);
-            }
-            // a window takes a frame or two to appear
-            frame(&ctx, &mut app, vec![]);
-            let all = frame(&ctx, &mut app, vec![]);
-            move |text: &str| all.iter().any(|t| t.1 == text)
-        };
         // the load 100 + j50 Ω, and the box that sets Z0: input stays as it is
-        let seen = click("Settings");
-        assert!(seen("Number notation") && seen("100.0 + j50.00 Ω") && seen("50.0"));
-        let seen = click("Scientific");
-        assert!(seen("1.000×10² + j5.000×10¹ Ω") && seen("50.0"));
-        let seen = click("Engineering");
-        assert!(seen("400.0×10⁻³ + j200.0×10⁻³") && seen("100.0 + j50.00 Ω"));
-        let seen = click("Automatic");
-        assert!(seen("100.0 + j50.00 Ω"));
+        let mut w = Window::new(1360.0, 880.0, &[]);
+        for (button, seen) in [
+            ("Settings", ["Number notation", "100.0 + j50.00 Ω", "50.0"]),
+            (
+                "Scientific",
+                ["Drag speed", "1.000×10² + j5.000×10¹ Ω", "50.0"],
+            ),
+            (
+                "Engineering",
+                ["Drag speed", "400.0×10⁻³ + j200.0×10⁻³", "100.0 + j50.00 Ω"],
+            ),
+            ("Automatic", ["Drag speed", "100.0 + j50.00 Ω", "50.0"]),
+        ] {
+            w.click(button);
+            for text in seen {
+                assert!(w.sees(text), "{text} after {button}");
+            }
+        }
     }
 
-    fn escape() -> egui::Event {
-        egui::Event::Key {
-            key: egui::Key::Escape,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
+    #[test]
+    fn the_drag_speed_can_be_dragged() {
+        let dir = std::env::temp_dir().join(format!("wavelab-taste-{}", std::process::id()));
+        let file = dir.join("drag-speed");
+        let mut w = Window::new(1360.0, 880.0, &[]);
+        w.app.keep_speed(file.clone());
+        w.app.setting = true;
+        for _ in 0..12 {
+            w.frame(vec![]);
         }
+        let mut below = w.screen.texts.iter().skip_while(|t| t.0 != "Drag speed");
+        let at = below.find(|t| t.0 == "1.00").expect("its box").1.center();
+        w.frame(vec![egui::Event::PointerMoved(at)]);
+        w.frame(vec![button(at, true)]);
+        let mut to = at;
+        for _ in 0..60 {
+            to.x -= 5.0;
+            w.frame(vec![egui::Event::PointerMoved(to)]);
+        }
+        assert!(!file.exists(), "not at every step");
+        w.frame(vec![button(to, false)]);
+        let speed = knobs::mouse();
+        assert!((0.2..0.9).contains(&speed), "{speed}");
+        let kept = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(kept.trim().parse(), Ok(speed));
+        knobs::set_mouse(1.0);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn the_drag_speed_outlives_the_app() {
+        let dir = std::env::temp_dir().join(format!("wavelab-speed-{}", std::process::id()));
+        let file = dir.join("new").join("drag-speed");
+        let start = |file: &Path| {
+            let ctx = egui::Context::default();
+            let mut app = WavelabApp::new(&ctx, &StartOptions::default());
+            app.keep_speed(file.to_owned());
+        };
+        start(&file);
+        assert_eq!(knobs::mouse(), 1.0, "no file yet");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        for (text, speed) in [("0.5\n", 0.5), ("ten", 0.5), ("1000", 5.0), ("1", 1.0)] {
+            std::fs::write(&file, text).unwrap();
+            start(&file);
+            assert_eq!(knobs::mouse(), speed, "{text}");
+        }
+        std::fs::remove_dir_all(dir).ok();
     }
 
     /// Windows first, then the chart.
     #[test]
     fn escape_closes_a_window_before_a_construction() {
-        let ctx = egui::Context::default();
-        let start = StartOptions::from_pairs([("example", "3")]);
-        let mut app = WavelabApp::new(&ctx, &start);
-        (app.styling, app.setting) = (true, true);
-        let over = || egui::Event::PointerMoved(egui::pos2(560.0, 300.0));
-        for _ in 0..3 {
-            frame(&ctx, &mut app, vec![over()]);
-        }
-        let built = |app: &WavelabApp| {
-            let state = app.tables().unwrap();
+        let mut w = Window::new(1360.0, 880.0, &[("example", "3")]);
+        (w.app.styling, w.app.setting) = (true, true);
+        let over = || vec![egui::Event::PointerMoved(egui::pos2(560.0, 300.0))];
+        let built = |w: &Window| {
+            let state = w.app.tables().unwrap();
             state["smith"]["construction"]["kind"].as_str() == Some("single-stub")
         };
-        let mut open = 2;
-        while open > 0 {
-            frame(&ctx, &mut app, vec![over(), escape()]);
-            open -= 1;
-            assert_eq!(usize::from(app.styling) + usize::from(app.setting), open);
-            assert!(built(&app));
-            frame(&ctx, &mut app, vec![over()]);
+        for open in [1, 0] {
+            w.settle();
+            w.frame(over());
+            w.key(egui::Key::Escape);
+            assert_eq!(
+                usize::from(w.app.styling) + usize::from(w.app.setting),
+                open
+            );
+            assert!(built(&w));
         }
-        frame(&ctx, &mut app, vec![over(), escape()]);
-        assert!(!built(&app));
+        w.frame(over());
+        w.key(egui::Key::Escape);
+        assert!(!built(&w));
     }
 
     /// In a narrow window one panel makes room for the other.
     #[test]
     fn panels_leave_the_view_its_room() {
         let shown = |width: f32, line: &str| {
-            let ctx = egui::Context::default();
-            let start = StartOptions::from_pairs([("tab", "line")]);
-            let mut app = WavelabApp::new(&ctx, &start);
-            let mut all = app.tables().unwrap();
+            let mut w = Window::new(1360.0, 520.0, &[("tab", "line")]);
+            let mut all = w.app.tables().unwrap();
             for word in line.split_whitespace() {
                 let (panel, on) = word.split_once('=').unwrap();
                 all["line"][panel] = Value::Boolean(on == "on");
             }
-            app.take(all).unwrap();
-            let mut texts = Vec::new();
+            w.app.take(all).unwrap();
+            w.settle();
             // it follows the window
-            for width in [1360.0, width] {
-                for _ in 0..3 {
-                    texts = frame_in(&ctx, &mut app, vec![], egui::vec2(width, 520.0));
-                }
-            }
-            let has = |what: &str| texts.iter().any(|t| t.1 == what);
-            (has("Generator"), has("Circuit"))
+            w.screen.size.x = width;
+            w.settle();
+            (w.sees("Generator"), w.sees("Circuit"))
         };
         assert_eq!(shown(1360.0, ""), (true, true));
         assert_eq!(shown(760.0, ""), (true, false));
@@ -1113,14 +1226,9 @@ mod tests {
     #[test]
     fn the_top_bar_keeps_its_order() {
         for width in [1360.0, 900.0, 760.0, 600.0] {
-            let ctx = egui::Context::default();
-            let mut app = WavelabApp::new(&ctx, &StartOptions::default());
-            let mut all = Vec::new();
-            for _ in 0..3 {
-                all = frame_in(&ctx, &mut app, vec![], egui::vec2(width, 520.0));
-            }
-            let at = |what: &str| all.iter().find(|t| t.1 == what).expect(what).0;
-            let places = ["Console", "Settings", "Render"].map(at);
+            let mut w = Window::new(width, 520.0, &[]);
+            w.settle();
+            let places = ["Console", "Settings", "Render"].map(|text| w.at(text));
             assert!(places
                 .iter()
                 .all(|p| p.y == places[0].y && p.x > 0.0 && p.x < width));

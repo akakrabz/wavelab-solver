@@ -1,12 +1,12 @@
 //! Acoustics tab.
 
 use acoustics::{panels, Lab, Setup, View, PRESETS};
-use lab_ui::settings::{self, Fields};
+use lab_ui::settings::{self, Fields, Table};
 use lab_ui::Clock;
 
 use crate::app::StartOptions;
-use crate::module::{Caption, Module, Request};
-use crate::tab_frame::{central, examples, play, TabFrame};
+use crate::module::{Module, Request};
+use crate::tab_frame::{central, play, TabFrame};
 
 const TITLE: &str = "Acoustics";
 const NAME: &str = "acoustics";
@@ -31,15 +31,13 @@ const SIGHT: &[&str] = &[
 pub struct AcousticsModule {
     lab: Lab,
     frame: TabFrame,
-    caption: Caption,
 }
 
 impl Default for AcousticsModule {
     fn default() -> Self {
         Self {
             lab: Lab::default(),
-            frame: TabFrame::new("acoustics"),
-            caption: Caption::default(),
+            frame: TabFrame::new(NAME),
         }
     }
 }
@@ -47,29 +45,18 @@ impl Default for AcousticsModule {
 impl AcousticsModule {
     pub fn new(start: &StartOptions) -> Self {
         let mut me = Self::default();
-        me.load(start.preset_for(TITLE).unwrap_or(0));
+        me.open_example(start.preset_for(TITLE).unwrap_or(Self::first()));
         start.apply_clock(&mut me.lab.setup.clock);
-        if let Some(v) = start.view_for(TITLE) {
-            let view = View::WORDS.iter().find(|w| w.1 == v);
+        if let Some(word) = start.view_for(TITLE) {
+            let view = View::WORDS.iter().find(|w| w.1 == word);
             me.lab.setup.view = view.map_or(me.lab.setup.view, |w| w.0);
         }
         me
     }
 
-    fn load(&mut self, i: usize) -> bool {
-        let Some(p) = PRESETS.get(i) else {
-            return false;
-        };
-        (p.apply)(&mut self.lab.setup);
-        self.lab.scene.chosen = None;
-        self.frame.about = p.about;
-        true
-    }
-
     /// List every setting; returns them as read.
     fn settings(&self, s: &mut Fields) -> (Setup, TabFrame) {
-        let list = PRESETS.iter().map(|p| (p.title, p.about));
-        let frame = self.frame.settings(s, list);
+        let frame = self.frame.settings(s, &self.presets());
         (self.lab.setup.settings(s), frame)
     }
 }
@@ -83,34 +70,32 @@ impl Module for AcousticsModule {
         NAME
     }
 
-    fn examples(&self) -> Vec<&'static str> {
-        PRESETS.iter().map(|e| e.title).collect()
+    fn presets(&self) -> Vec<(&'static str, &'static str)> {
+        PRESETS.iter().map(|p| (p.title, p.about)).collect()
     }
 
     fn open_example(&mut self, i: usize) -> bool {
-        self.load(i)
+        let Some(p) = PRESETS.get(i) else {
+            return false;
+        };
+        self.lab.open(p);
+        self.frame.about = p.about;
+        true
     }
 
-    fn state(&self) -> Result<toml::Table, String> {
-        Ok(settings::save(NAME, |s| self.settings(s)))
+    fn list(&self, s: &mut Fields) {
+        self.settings(s);
     }
 
-    fn known(&self, state: toml::Table) -> (toml::Table, Vec<String>) {
-        let before = Module::state(self).unwrap_or_default();
-        settings::known(NAME, before, |s| Self::default().settings(s), state)
+    fn list_defaults(&self, s: &mut Fields) {
+        Self::default().settings(s);
     }
 
-    fn take(&mut self, state: toml::Table, by_hand: bool) -> Result<(), String> {
+    fn take(&mut self, state: Table, by_hand: bool) -> Result<(), String> {
         let blank = Self::default();
-        let before = Module::state(self)?;
-        let (setup, frame) = settings::load(NAME, before, |s| blank.settings(s), state, by_hand)?;
-        self.lab.setup = setup;
-        self.frame = frame;
+        (self.lab.setup, self.frame) =
+            settings::load(NAME, self.state()?, |s| blank.settings(s), state, by_hand)?;
         Ok(())
-    }
-
-    fn rests(&self, setting: &str) -> Option<String> {
-        settings::resting(setting, |s| self.settings(s))
     }
 
     fn clock(&mut self) -> Option<&mut Clock> {
@@ -118,10 +103,8 @@ impl Module for AcousticsModule {
     }
 
     fn caption(&mut self) -> String {
-        let list = PRESETS.iter().map(|p| (p.title, p.about));
-        let now = Module::state(self).unwrap_or_default();
-        self.caption
-            .text::<Self>(now, self.frame.about, list, SIGHT)
+        let (now, list) = (self.state().unwrap_or_default(), self.presets());
+        self.frame.caption::<Self>(now, &list, SIGHT)
     }
 
     fn report(&mut self) -> Vec<(String, String)> {
@@ -133,9 +116,9 @@ impl Module for AcousticsModule {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, out: &mut Vec<Request>) {
+        let list = self.presets();
         let st = &mut self.lab.setup;
-        let pick = self.frame.bar(ui, |frame, ui| {
-            let pick = examples(ui, PRESETS.iter().map(|p| (p.title, p.about)), None);
+        let pick = self.frame.bar(ui, &list, None, |frame, ui| {
             for (view, _) in View::WORDS {
                 ui.selectable_value(&mut st.view, view, view.title())
                     .on_hover_text(view.about());
@@ -144,21 +127,19 @@ impl Module for AcousticsModule {
             play(ui, &mut st.clock);
             ui.separator();
             frame.toggles(ui);
-            pick
         });
         if let Some(i) = pick {
-            self.load(i);
+            self.open_example(i);
         }
         let about = self.caption();
-        let Self { lab, frame, .. } = self;
+        let Self { lab, frame } = self;
         let how =
             "Rigid surfaces, open air · boundary elements · one solve serves every microphone";
         frame.status(ui, &about, how);
         let mut wishes = Vec::new();
         frame.controls(ui, 290.0, 250.0, |ui| lab.controls(ui, &mut wishes));
         frame.readout(ui, 290.0, 240.0, |ui| lab.readout(ui));
-        let page = egui::Frame::central_panel(ui.style());
-        central(ui, page, |ui| lab.show(ui));
+        central(ui, |ui| lab.show(ui));
         out.extend(wishes.into_iter().map(Request::Run));
     }
 }

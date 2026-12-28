@@ -1,6 +1,7 @@
 # λ/2 apart, a row fires both ways
-# See: Eight sources λ/2 apart, 180° from one to the next, are meant to beam along +x. But 180° forward is also 180° backward, so a second beam as strong leaves the other end: end-fire needs less than λ/2.
-# Try: `set spacing_wl 0.4` and then `set steer_deg 0` leaves only one end, and the gain rises from 9.0 to 10.9 dBi.
+# See: Eight sources λ/2 apart, each 180° from the next. Two equal beams leave along the row, one toward +x and one toward −x, each with 9.0 dBi.
+# Why: For a beam along the row (end-fire), each source has to wait until the wave of the one before it arrives. Over λ/2 that is 180°. But 180° late is the same as 180° early, so the sources fit a wave that runs the other way just as well. In the plot below, the shaded part holds all real directions, and it reaches two full peaks, ψ = 0 and ψ = 2π. With less than λ/2 it is narrower and only one peak remains.
+# Try: `set spacing_wl 0.4` and then `set steer_deg 0` leaves only the beam toward +x, and the gain rises from 9.0 to 10.9 dBi.
 new
 theme dark
 tab antenna

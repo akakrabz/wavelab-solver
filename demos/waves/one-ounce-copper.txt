@@ -1,6 +1,7 @@
 # 1 oz copper is one skin deep
-# See: The plot is 70 µm wide, a foil of 2 oz copper: at 3.57 MHz the skin depth is 35 µm, just the first ounce, and 13.5 % of the field reaches the far side. Below this frequency thicker copper helps, above it hardly.
-# Try: `set frequency 57MHz` is 16 times the frequency and a quarter of the depth, 8.8 µm: even behind 1 oz only 2 % of the field is left.
+# See: The plot is 70 µm wide, as thick as 2 oz copper. At 3.57 MHz the dashed yellow line, the skin depth, is at 35 µm. At the right edge 13.5 % of the field is left.
+# Why: At high frequency the field, and the current with it, falls to 37 % within one skin depth, δ = √(2 / (ωμσ)). 1 oz copper, one ounce per square foot, is 35 µm thick, and δ has this value at 3.57 MHz. A second ounce would carry little more. So below this frequency thicker copper lowers the resistance of a trace. Above it a wider trace helps, a thicker one hardly.
+# Try: `set frequency 57MHz` and then `set window_wl 1.273`: 16 times the frequency and a quarter of the depth, 8.8 µm. At 35 µm, behind the first ounce, only 2 % of the field is left.
 new
 theme dark
 tab media

@@ -11,7 +11,7 @@ mod sprites;
 
 pub use camera::{Camera, CameraPreset, Lens, Projection};
 pub use kit::{
-    arrow, axis_colours, axis_triad, colour_bar, colour_bar_on, gizmo, ground_grid, rod, seg_line,
+    arrow, colour_bar, colour_bar_on, corner_help, gizmo, ground_grid, mouse_help, rod, seg_line,
     sphere, wire_box, zero_line, BoxStyle, ColourBar, Light,
 };
 pub use scene::{Corner, Scene};

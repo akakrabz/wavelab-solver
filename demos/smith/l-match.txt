@@ -1,6 +1,7 @@
 # Two parts match 10 Ω to 50
-# See: At 2.4 GHz a series part moves 10 Ω along r = 0.2 to the circle g = 1, and a part in parallel moves it on to 50 Ω. Over the top it is a coil, then a capacitor (a low-pass), underneath the other way round (a high-pass).
-# Try: `set construction.kind quarter-wave` shows the way without parts, one λ/4 section of 22.36 Ω.
+# See: Two ways from 10 Ω, left, to 50 Ω, the centre, at 2.4 GHz. Over the top: a coil in series (blue), then a capacitor in parallel (green). Underneath: a capacitor in series (pink), then a coil in parallel (yellow).
+# Why: The series part moves the point along r = 10 / 50 = 0.2 to the circle g = 1. From there a part in parallel ends at 50 Ω, because it changes only b in the admittance 1 / z = g + jb. The series part needs √(R₁ · (R₂ − R₁)) = √(10 · 40) = 20 Ω, the other one R₁ · R₂ / 20 Ω = 25 Ω. The upper way holds back harmonics (a low-pass), the lower one blocks direct current (a high-pass).
+# Try: `set construction.kind quarter-wave` shows the way without parts, one λ/4 section of line with 22.36 Ω.
 # Picture: 1200x800 dark 1.8
 new
 theme dark

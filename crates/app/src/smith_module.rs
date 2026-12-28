@@ -1,13 +1,13 @@
 //! Smith chart tab: chart plus panels.
 
-use lab_ui::settings::{self, Fields};
-use lab_ui::{fmt, Clock};
-use rf_core::{quarter_wave, rotate, single_stub, StubKind, C64};
+use lab_ui::fmt;
+use lab_ui::settings::{self, Fields, Table};
+use rf_core::{quarter_wave, rotate, rotate_lossy, single_stub, StubKind, C64};
 use smith_chart::{panels, Overlay, SmithState, Tool};
 
 use crate::app::StartOptions;
 use crate::module::{Module, Request};
-use crate::tab_frame::{central, examples, section, TabFrame};
+use crate::tab_frame::{page, section, TabFrame};
 
 const TITLE: &str = "Smith chart";
 const NAME: &str = "smith";
@@ -52,7 +52,7 @@ const EXAMPLES: &[Example] = &[
         load: |s| {
             s.add_named("short", C64::new(-1.0, 0.0), "Z = 0");
             s.add_named("open", C64::new(1.0, 0.0), "Z = ∞");
-            s.add_named("matched", C64::new(0.0, 0.0), "Z = Z0");
+            s.add_named("matched", C64::new(0.0, 0.0), "Z = Z₀");
             s.selected = None;
         },
     },
@@ -89,52 +89,30 @@ const EXAMPLES: &[Example] = &[
     },
 ];
 
-impl SmithModule {
-    pub fn new(start: &StartOptions) -> Self {
-        let mut me = Self::default();
-        let pick = start.example.or(start.preset_for(TITLE));
-        me.load_example(pick.unwrap_or(0));
-        if let Some(t) = &start.tool {
-            if let Some(tool) = Tool::ALL
-                .into_iter()
-                .find(|x| x.label().to_lowercase().starts_with(t.as_str()))
-            {
-                me.state.tool = tool;
-            }
-        }
-        me
-    }
-
-    fn load_example(&mut self, i: usize) -> bool {
-        let Some(ex) = EXAMPLES.get(i) else {
-            return false;
-        };
-        // keep line settings, drop everything else
-        let (medium, physical) = (self.state.medium, self.state.physical_lengths);
-        self.state = SmithState::default();
-        self.state.medium = medium;
-        self.state.physical_lengths = physical;
-        (ex.load)(&mut self.state);
-        true
-    }
-}
-
 impl Default for SmithModule {
     fn default() -> Self {
         Self {
             state: SmithState::default(),
-            frame: TabFrame::new("smith"),
+            frame: TabFrame::new(NAME),
         }
     }
 }
 
 impl SmithModule {
-    /// List every setting; returns them as read.
-    pub fn settings(&self, s: &mut Fields) -> Self {
-        Self {
-            state: self.state.settings(s),
-            frame: self.frame.panels(s, ""),
+    pub fn new(start: &StartOptions) -> Self {
+        let mut me = Self::default();
+        let pick = start.example.or(start.preset_for(TITLE));
+        me.open_example(pick.unwrap_or(0));
+        if let Some(word) = &start.tool {
+            let named = |t: &Tool| t.label().to_lowercase().starts_with(word.as_str());
+            me.state.tool = Tool::ALL.into_iter().find(named).unwrap_or(me.state.tool);
         }
+        me
+    }
+
+    /// List every setting; returns them as read.
+    fn settings(&self, s: &mut Fields) -> (SmithState, TabFrame) {
+        (self.state.settings(s), self.frame.panels(s, ""))
     }
 }
 
@@ -147,35 +125,36 @@ impl Module for SmithModule {
         NAME
     }
 
-    fn examples(&self) -> Vec<&'static str> {
-        EXAMPLES.iter().map(|e| e.title).collect()
+    fn presets(&self) -> Vec<(&'static str, &'static str)> {
+        EXAMPLES.iter().map(|e| (e.title, e.about)).collect()
     }
 
     fn open_example(&mut self, i: usize) -> bool {
-        self.load_example(i)
+        let Some(example) = EXAMPLES.get(i) else {
+            return false;
+        };
+        // keep line settings, drop everything else
+        let (medium, physical) = (self.state.medium, self.state.physical_lengths);
+        self.state = SmithState::default();
+        self.state.medium = medium;
+        self.state.physical_lengths = physical;
+        (example.load)(&mut self.state);
+        true
     }
 
-    fn state(&self) -> Result<toml::Table, String> {
-        Ok(settings::save(NAME, |s| self.settings(s)))
+    fn list(&self, s: &mut Fields) {
+        self.settings(s);
     }
 
-    fn known(&self, state: toml::Table) -> (toml::Table, Vec<String>) {
-        let before = Module::state(self).unwrap_or_default();
-        settings::known(NAME, before, |s| Self::default().settings(s), state)
+    fn list_defaults(&self, s: &mut Fields) {
+        Self::default().settings(s);
     }
 
-    fn take(&mut self, state: toml::Table, by_hand: bool) -> Result<(), String> {
-        let blank = |s: &mut Fields| Self::default().settings(s);
-        *self = settings::load(NAME, self.state()?, blank, state, by_hand)?;
+    fn take(&mut self, state: Table, by_hand: bool) -> Result<(), String> {
+        let blank = Self::default();
+        (self.state, self.frame) =
+            settings::load(NAME, self.state()?, |s| blank.settings(s), state, by_hand)?;
         Ok(())
-    }
-
-    fn rests(&self, setting: &str) -> Option<String> {
-        settings::resting(setting, |s| self.settings(s))
-    }
-
-    fn clock(&mut self) -> Option<&mut Clock> {
-        None
     }
 
     fn report(&mut self) -> Vec<(String, String)> {
@@ -200,25 +179,25 @@ impl Module for SmithModule {
         let i = st.add_impedance("L", z_load);
         st.markers[i].note = "load of the transmission line".into();
         if toward_gen > 0.0 {
-            let way = Overlay::Travel {
-                from: st.markers[i].gamma,
-                d: toward_gen,
-                loss_db,
-            };
+            let from = st.markers[i].gamma;
             let mut note = format!("L moved {toward_gen:.4} λ toward generator");
             if loss_db > 0.0 {
                 note += &format!(" on a lossy line, {} dB one way", fmt::sig(loss_db, 3));
             }
-            st.add_named("probe", way.end().unwrap_or_default(), note);
-            st.overlay = Some(way);
+            st.add_named("probe", rotate_lossy(from, toward_gen, loss_db), note);
+            st.overlay = Some(Overlay::Travel {
+                from,
+                d: toward_gen,
+                loss_db,
+            });
         }
         true
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _out: &mut Vec<Request>) {
+        let list = self.presets();
         let st = &mut self.state;
-        let pick = self.frame.bar(ui, |frame, ui| {
-            let pick = examples(ui, EXAMPLES.iter().map(|e| (e.title, e.about)), None);
+        let pick = self.frame.bar(ui, &list, None, |frame, ui| {
             for t in Tool::ALL {
                 ui.selectable_value(&mut st.tool, t, t.label())
                     .on_hover_text(t.hint());
@@ -228,10 +207,9 @@ impl Module for SmithModule {
             if ui.button("Reset view").clicked() {
                 st.reset_view();
             }
-            pick
         });
         if let Some(i) = pick {
-            self.load_example(i);
+            self.open_example(i);
         }
         let Self { state: st, frame } = self;
         frame.status(
@@ -254,7 +232,7 @@ impl Module for SmithModule {
             section(ui, "Move along the line", |ui| panels::travel(ui, st));
             section(ui, "Matching", |ui| panels::matching(ui, st));
         });
-        central(ui, egui::Frame::NONE, |ui| {
+        page(ui, egui::Frame::NONE, |ui| {
             smith_chart::show(ui, st);
         });
     }
@@ -262,17 +240,10 @@ impl Module for SmithModule {
 
 #[cfg(test)]
 mod tests {
-    use egui::{pos2, vec2, Event, Pos2, RawInput, Rect, Shape};
+    use egui::{pos2, Event};
 
     use crate::app::{StartOptions, WavelabApp};
-
-    fn texts(shape: &Shape, out: &mut Vec<(Pos2, String)>) {
-        match shape {
-            Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
-            Shape::Text(t) => out.push((t.pos, t.galley.text().to_owned())),
-            _ => {}
-        }
-    }
+    use crate::module::testing::Screen;
 
     /// Readings near zero neither grow nor push the chart aside.
     #[test]
@@ -290,11 +261,11 @@ mod tests {
 
     /// Cursor along the real axis, where x passes through zero, then across.
     fn sweep(notation: &str, most: usize) {
-        let ctx = egui::Context::default();
+        let mut screen = Screen::new(1360.0, 880.0);
         // nothing selected: the readout follows the cursor
         let flags = format!("--tab smith --preset 2 --notation {notation}");
         let start = StartOptions::from_args(flags.split(' ').map(String::from));
-        let mut app = WavelabApp::new(&ctx, &start);
+        let mut app = WavelabApp::new(&screen.ctx, &start);
         let mut edge = None;
         let mut read = 0;
         for k in 0..400 {
@@ -304,28 +275,20 @@ mod tests {
                 300.0 + (k % 100) as f32 * 3.0
             };
             let at = pos2(480.0 + k as f32, y);
-            let input = RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1360.0, 880.0))),
-                time: Some(k as f64 / 60.0),
-                events: vec![Event::PointerMoved(at)],
-                ..Default::default()
-            };
-            let mut out = ctx.run_ui(input, |ui| drop(app.show(ui)));
-            out.textures_delta.clear();
-            let mut all = Vec::new();
-            out.shapes.iter().for_each(|s| texts(&s.shape, &mut all));
+            screen.frame(vec![Event::PointerMoved(at)], |ui| drop(app.show(ui)));
             // a few frames settle the layout
             if k < 5 {
                 continue;
             }
-            let Some(title) = all.iter().find(|t| t.1 == "Under the cursor") else {
+            let left = |t: &(String, egui::Rect)| t.1.min.x;
+            let Some(title) = screen.texts.iter().find(|t| t.0 == "Under the cursor") else {
                 continue;
             };
-            let x: f32 = *edge.get_or_insert(title.0.x);
-            assert_eq!(x, title.0.x, "{notation} at {at}");
-            for (_, text) in all.iter().filter(|t| t.0.x > title.0.x) {
-                assert!(text.chars().count() <= most, "{notation}: {text}");
-                read += usize::from(text.contains(" j"));
+            let x: f32 = *edge.get_or_insert(left(title));
+            assert_eq!(x, left(title), "{notation} at {at}");
+            for t in screen.texts.iter().filter(|t| left(t) > x) {
+                assert!(t.0.chars().count() <= most, "{notation}: {}", t.0);
+                read += usize::from(t.0.contains(" j"));
             }
         }
         assert!(read > 1000, "{notation}: {read}");

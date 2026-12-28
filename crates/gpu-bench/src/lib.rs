@@ -1,45 +1,32 @@
 //! Is the graphics card worth using for field solving?
 //!
 //! Times NVIDIA's sparse solver cuDSS against the processor on the kind of matrix that Palace hands
-//! to its direct solver. The command-line program and a "Benchmark" button in the app call the same
-//! function:
-//!
-//! ```no_run
-//! let control = gpu_bench::Control::default(); // share it with the Stop button
-//! let report = gpu_bench::run(&gpu_bench::Options::default(), &control, &mut |event| {
-//!     // runs on the calling thread: send it to the console or a progress bar
-//!     println!("{event}");
-//! });
-//! println!("{report}");
-//! ```
-//!
-//! `run` blocks for a minute or so, so an app calls it from a worker thread.
+//! to its direct solver. The app's command `benchmark` runs [`cli::main`] in a process of its own.
 
 pub mod cli;
 mod cpu;
-pub mod fem;
+mod fem;
 mod gpu;
 
-use serde::Serialize;
+use gpu::Gpu;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI32, Ordering};
 
 /// One frequency step of a sweep is taken as one factorisation and this many solves. Palace solves
 /// once per step of its iteration; how many it needs depends on the model, so this is a round guess.
-pub const SOLVES_PER_STEP: usize = 50;
+const SOLVES_PER_STEP: usize = 50;
 /// Answers worse than this are marked as wrong.
 const GOOD: f64 = 1e-6;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Size {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Size {
     /// A few seconds and well under 1 GB: does it work at all?
     Quick,
     Normal,
     /// Up to about a million unknowns. Needs a card with 8 GB or more.
     Full,
 }
+
 impl Size {
     /// Board thickness in cells; the block is `8t x 8t x t`.
     fn boards(self) -> &'static [usize] {
@@ -51,16 +38,16 @@ impl Size {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct Options {
-    pub size: Size,
+struct Options {
+    size: Size,
     /// Folder with cuBLAS and cuDSS; `None` looks in the system's library folders.
-    pub libs: Option<PathBuf>,
-    pub cpu: bool,
-    pub gpu: bool,
-    /// Card memory to leave alone for the desktop, in bytes.
-    pub reserve: usize,
+    libs: Option<PathBuf>,
+    cpu: bool,
+    gpu: bool,
+    /// Each step takes the line of the one before it.
+    live: bool,
 }
+
 impl Default for Options {
     fn default() -> Self {
         Self {
@@ -68,61 +55,26 @@ impl Default for Options {
             libs: None,
             cpu: true,
             gpu: true,
-            reserve: 1 << 30,
+            live: false,
         }
     }
 }
 
-/// Lets another thread end a running benchmark.
-#[derive(Default)]
-pub struct Control(AtomicI32);
-impl Control {
-    pub fn stop(&self) {
-        self.0.store(1, Ordering::Release);
-    }
-    pub fn stopped(&self) -> bool {
-        self.0.load(Ordering::Acquire) != 0
-    }
-}
-
-/// Something to show while the benchmark runs.
-#[derive(Clone, Debug)]
-pub enum Event {
-    Started(String),
-    /// `done` of `total` steps are finished.
-    Step {
-        done: usize,
-        total: usize,
-        what: String,
-    },
-    Warning(String),
-}
-impl fmt::Display for Event {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Started(s) => write!(f, "{s}"),
-            Self::Step { done, total, what } => write!(f, "[{}/{total}] {what}", done + 1),
-            Self::Warning(s) => write!(f, "warning: {s}"),
-        }
-    }
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct Card {
-    pub name: String,
-    pub memory_gb: f64,
-    pub driver_cuda: String,
-    pub cudss: String,
+#[derive(Debug)]
+struct Card {
+    name: String,
+    memory_gb: f64,
+    driver_cuda: String,
+    cudss: String,
     /// Full-matrix multiplication, billions of operations per second.
-    pub single_gflops: f64,
-    pub double_gflops: f64,
+    single_gflops: f64,
+    double_gflops: f64,
     /// Copying inside the card, billions of bytes per second read and written.
-    pub memory_gbps: f64,
+    memory_gbps: f64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Method {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Method {
     /// Our multifrontal solver on all cores, double precision.
     Cpu,
     /// cuDSS in double precision, which is what Palace uses.
@@ -131,6 +83,7 @@ pub enum Method {
     /// that is accurate enough; the error in the report is after five repairs in double precision.
     GpuSingle,
 }
+
 impl Method {
     fn label(self) -> &'static str {
         match self {
@@ -141,220 +94,154 @@ impl Method {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub struct Timing {
-    pub unknowns: usize,
-    pub method: Method,
+#[derive(Debug)]
+struct Timing {
+    unknowns: usize,
+    method: Method,
     /// Ordering and planning, once per mesh.
-    pub analysis_s: f64,
+    analysis_s: f64,
     /// Factorisation, once per frequency.
-    pub factor_s: f64,
+    factor_s: f64,
     /// One right-hand side.
-    pub solve_s: f64,
-    pub residual: f64,
-    pub factor_entries: f64,
-    pub factor_gflops: f64,
+    solve_s: f64,
+    residual: f64,
     /// Peak card memory that cuDSS asked for.
-    pub card_gb: Option<f64>,
-    /// Pivots that cuDSS had to nudge. Many of them mean a poor factor.
-    pub perturbed_pivots: Option<usize>,
+    card_gb: Option<f64>,
 }
+
 impl Timing {
     /// Seconds for one frequency of a sweep.
-    pub fn step_s(&self) -> f64 {
+    fn step_s(&self) -> f64 {
         self.factor_s + SOLVES_PER_STEP as f64 * self.solve_s
     }
-    pub fn good(&self) -> bool {
+
+    fn good(&self) -> bool {
         self.residual < GOOD
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub struct Report {
-    pub version: &'static str,
-    pub size: Size,
-    pub cpu_threads: usize,
+#[derive(Debug)]
+struct Report {
+    cpu_threads: usize,
     /// Which of the two were to be timed.
-    pub cpu: bool,
-    pub gpu: bool,
-    pub card: Option<Card>,
-    pub timings: Vec<Timing>,
+    cpu: bool,
+    gpu: bool,
+    card: Option<Card>,
+    timings: Vec<Timing>,
     /// Sizes or parts that did not run, and why.
-    pub problems: Vec<String>,
-    pub stopped: bool,
+    problems: Vec<String>,
 }
 
-/// Run the benchmark. Never panics on a missing card or library: the report says what is missing.
-pub fn run(options: &Options, control: &Control, on_event: &mut dyn FnMut(Event)) -> Report {
-    let mut report = Report {
-        version: env!("CARGO_PKG_VERSION"),
-        size: options.size,
-        cpu_threads: cpu::threads(),
-        cpu: options.cpu,
-        gpu: options.gpu,
-        card: None,
-        timings: vec![],
-        problems: vec![],
-        stopped: false,
-    };
-    let warn = |report: &mut Report, on_event: &mut dyn FnMut(Event), text: String| {
-        on_event(Event::Warning(text.clone()));
-        report.problems.push(text);
-    };
-
-    let mut card = None;
-    if options.gpu {
-        match gpu::Gpu::open(options.libs.as_deref()) {
-            Ok(g) => {
-                on_event(Event::Started(format!(
-                    "{} with {:.0} GB, cuDSS {}",
-                    g.name,
-                    g.memory_total as f64 / 1e9,
-                    g.cudss_version
-                )));
-                card = Some(g);
-            }
-            Err(e) => warn(&mut report, on_event, e),
+impl Report {
+    fn new(options: &Options) -> Self {
+        Self {
+            cpu_threads: rayon::current_num_threads(),
+            cpu: options.cpu,
+            gpu: options.gpu,
+            card: None,
+            timings: vec![],
+            problems: vec![],
         }
     }
-    let methods: Vec<Method> = [
-        (options.cpu, Method::Cpu),
-        (card.is_some(), Method::GpuDouble),
-        (card.is_some(), Method::GpuSingle),
-    ]
-    .into_iter()
-    .filter_map(|(on, m)| on.then_some(m))
-    .collect();
-    let boards = options.size.boards();
-    let total = boards.len() * methods.len() + card.is_some() as usize;
-    let mut done = 0;
 
-    if let Some(g) = &card {
-        on_event(Event::Step {
-            done,
-            total,
-            what: "raw speed of the card".into(),
-        });
-        done += 1;
-        match g
-            .multiply_speed()
-            .and_then(|(s, d)| Ok((s, d, g.memory_speed()?)))
-        {
-            Ok((single_gflops, double_gflops, memory_gbps)) => {
-                report.card = Some(Card {
-                    name: g.name.clone(),
-                    memory_gb: g.memory_total as f64 / 1e9,
-                    driver_cuda: g.cuda_version.clone(),
-                    cudss: g.cudss_version.clone(),
-                    single_gflops,
-                    double_gflops,
-                    memory_gbps,
-                })
-            }
-            Err(e) => warn(&mut report, on_event, format!("raw speed: {e}")),
+    fn warn(&mut self, text: String) {
+        eprintln!("warning: {text}");
+        self.problems.push(text);
+    }
+}
+
+/// Numbers the steps on the way.
+struct Steps {
+    done: usize,
+    total: usize,
+    live: bool,
+}
+
+impl Steps {
+    fn next(&mut self, what: &str) {
+        self.done += 1;
+        let end = if self.live { '\r' } else { '\n' };
+        eprint!("[{}/{}] {what}{end}", self.done, self.total);
+    }
+}
+
+/// Run the benchmark. A missing card or library is a line in the report.
+fn run(options: &Options) -> Report {
+    let mut report = Report::new(options);
+    let mut card = None;
+    if options.gpu {
+        match Gpu::open(options.libs.as_deref()) {
+            Ok(gpu) => card = Some(gpu),
+            Err(e) => report.warn(e),
+        }
+    }
+    let mut methods = Vec::new();
+    if options.cpu {
+        methods.push(Method::Cpu);
+    }
+    if card.is_some() {
+        methods.extend([Method::GpuDouble, Method::GpuSingle]);
+    }
+    let boards = options.size.boards();
+    let mut steps = Steps {
+        done: 0,
+        total: boards.len() * methods.len() + usize::from(card.is_some()),
+        live: options.live,
+    };
+    if let Some(gpu) = &card {
+        eprintln!(
+            "{} with {:.0} GB, cuDSS {}",
+            gpu.name,
+            gpu.memory_total as f64 / 1e9,
+            gpu.cudss_version
+        );
+        steps.next("raw speed of the card");
+        match gpu.measure() {
+            Ok(card) => report.card = Some(card),
+            Err(e) => report.warn(format!("raw speed: {e}")),
         }
     }
 
     // a method that failed once is left out at the larger sizes
-    let mut failed: Vec<Method> = vec![];
-    'sizes: for &t in boards {
-        let problem = fem::board(t, 20.0);
+    let mut failed = vec![];
+    for &t in boards {
+        let problem = fem::board(t);
         let n = problem.matrix.n;
         let b = fem::right_hand_side(n);
         for &method in &methods {
-            if control.stopped() {
-                break 'sizes;
-            }
             if failed.contains(&method) {
-                done += 1;
+                steps.done += 1;
                 continue;
             }
-            on_event(Event::Step {
-                done,
-                total,
-                what: format!("{} unknowns, {}", thousands(n), method.label()),
-            });
-            done += 1;
-            let result = match (method, &card) {
-                (Method::Cpu, _) | (_, None) => cpu::run(&problem, &b, 5)
-                    .map_err(gpu::Failure::Other)
-                    .map(|r| Timing {
-                        unknowns: n,
-                        method,
-                        analysis_s: r.analysis_s,
-                        factor_s: r.factor_s,
-                        solve_s: r.solve_s,
-                        residual: r.residual,
-                        factor_entries: r.factor_entries,
-                        factor_gflops: r.flops / r.factor_s / 1e9,
-                        card_gb: None,
-                        perturbed_pivots: None,
-                    }),
-                (_, Some(g)) => if method == Method::GpuSingle {
-                    g.solve::<f32>(&problem.matrix, &b, 10, 5, options.reserve, &control.0)
-                } else {
-                    g.solve::<f64>(&problem.matrix, &b, 10, 0, options.reserve, &control.0)
-                }
-                .map(|r| Timing {
-                    unknowns: n,
-                    method,
-                    analysis_s: r.analysis_s,
-                    factor_s: r.factor_s,
-                    solve_s: r.solve_s,
-                    residual: r.residual,
-                    factor_entries: r.factor_entries,
-                    factor_gflops: r.flops / r.factor_s / 1e9,
-                    card_gb: Some(r.peak_bytes as f64 / 1e9),
-                    perturbed_pivots: Some(r.perturbed_pivots),
-                }),
+            let what = format!("{} unknowns, {}", thousands(n), method.label());
+            steps.next(&what);
+            let timing = match (method, &card) {
+                (Method::GpuDouble, Some(gpu)) => gpu.solve::<f64>(&problem.matrix, &b),
+                (Method::GpuSingle, Some(gpu)) => gpu.solve::<f32>(&problem.matrix, &b),
+                _ => cpu::run(&problem, &b),
             };
-            match result {
+            match timing {
                 Ok(timing) => {
                     if !timing.good() {
-                        warn(
-                            &mut report,
-                            on_event,
-                            format!(
-                                "{} unknowns, {}: wrong answer, relative error {:.0e}",
-                                thousands(n),
-                                method.label(),
-                                timing.residual
-                            ),
-                        );
+                        let error = timing.residual;
+                        report.warn(format!("{what}: wrong answer, relative error {error:.0e}"));
                     }
                     report.timings.push(timing);
                 }
-                Err(_) if control.stopped() => break 'sizes,
-                Err(e) => {
+                Err(why) => {
                     failed.push(method);
-                    let why = match e {
-                        gpu::Failure::TooBig { need, free } => {
-                            format!(
-                                "needs {:.1} GB, {:.1} GB is free and {:.1} GB stays reserved for the desktop",
-                                need as f64 / 1e9,
-                                free as f64 / 1e9,
-                                options.reserve as f64 / 1e9
-                            )
-                        }
-                        gpu::Failure::Other(e) => e,
-                    };
-                    warn(
-                        &mut report,
-                        on_event,
-                        format!("{} unknowns, {}: {why}", thousands(n), method.label()),
-                    );
+                    report.warn(format!("{what}: {why}"));
                 }
             }
         }
     }
-    report.stopped = control.stopped();
     report
 }
 
 impl Report {
-    /// How many times faster the card does one frequency step, at the largest size both finished
-    /// with a good answer: `(unknowns, cpu seconds, gpu seconds, gpu method)`.
-    pub fn comparison(&self, method: Method) -> Option<(usize, f64, f64)> {
+    /// One frequency step at the largest size that both finished with a good answer: unknowns, seconds
+    /// on the processor, seconds on the card.
+    fn comparison(&self, method: Method) -> Option<(usize, f64, f64)> {
         let find = |m, n| {
             self.timings
                 .iter()
@@ -382,7 +269,7 @@ impl Report {
         }
     }
 
-    pub fn verdict(&self) -> String {
+    fn verdict(&self) -> String {
         let Some((n, cpu, gpu)) = self.comparison(Method::GpuDouble) else {
             return match (self.cpu, self.gpu) {
                 (true, false) => self.alone("CPU", Method::Cpu),
@@ -476,9 +363,6 @@ impl fmt::Display for Report {
         for p in &self.problems {
             writeln!(f, "Not done: {p}")?;
         }
-        if self.stopped {
-            writeln!(f, "Stopped early.")?;
-        }
         write!(f, "\n{}", self.verdict())
     }
 }
@@ -516,23 +400,13 @@ mod tests {
             factor_s,
             solve_s: 0.0,
             residual,
-            factor_entries: 1.0,
-            factor_gflops: 1.0,
             card_gb: None,
-            perturbed_pivots: None,
         }
     }
     fn report(timings: Vec<Timing>) -> Report {
         Report {
-            version: "",
-            size: Size::Quick,
-            cpu_threads: 1,
-            cpu: true,
-            gpu: true,
-            card: None,
             timings,
-            problems: vec![],
-            stopped: false,
+            ..Report::new(&Options::default())
         }
     }
 
@@ -589,7 +463,7 @@ mod tests {
             cpu: false,
             ..Default::default()
         };
-        let r = run(&options, &Control::default(), &mut |_| {});
+        let r = run(&options);
         assert!(
             r.timings.is_empty() && r.problems.len() == 1,
             "{:?}",
@@ -597,16 +471,36 @@ mod tests {
         );
     }
 
+    /// Run `benchmark setup` in the app once to fetch the libraries, then
+    /// `WAVELAB_CUDA_LIBS=~/.cache/wavelab-solver/cuda13-cudss1.0.0 cargo test --release -p gpu-bench -- --ignored`
     #[test]
-    fn stops_when_asked() {
-        let control = Control::default();
-        let options = Options {
+    #[ignore = "needs an NVIDIA card"]
+    fn both_precisions_give_good_answers() {
+        let r = run(&Options {
+            size: Size::Quick,
+            libs: std::env::var_os("WAVELAB_CUDA_LIBS").map(Into::into),
+            cpu: false,
+            ..Default::default()
+        });
+        assert!(r.problems.is_empty(), "{:?}", r.problems);
+        assert_eq!(r.timings.len(), 4);
+        for t in &r.timings {
+            assert!(t.good() && t.method != Method::Cpu, "{t:?}");
+        }
+    }
+
+    #[test]
+    fn the_processor_alone_finishes_every_size() {
+        let r = run(&Options {
             size: Size::Quick,
             gpu: false,
             ..Default::default()
-        };
-        let r = run(&options, &control, &mut |_| control.stop());
-        assert!(r.stopped && r.timings.len() == 1);
+        });
+        assert!(r.problems.is_empty(), "{:?}", r.problems);
+        let sizes: Vec<_> = r.timings.iter().map(|t| t.unknowns).collect();
+        assert_eq!(sizes, [32_580, 62_085]);
+        assert!(r.timings.iter().all(Timing::good));
+        assert!(r.verdict().contains("Only the CPU was timed"));
     }
 
     #[test]

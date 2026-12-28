@@ -12,7 +12,7 @@ const ROUND_F: f32 = 12_582_912.0;
 
 /// Nearest integer, for `|x| < 2⁵⁰`.
 #[inline(always)]
-pub fn nearest(x: f64) -> f64 {
+pub(crate) fn nearest(x: f64) -> f64 {
     (x + ROUND) - ROUND
 }
 
@@ -20,7 +20,7 @@ pub fn nearest(x: f64) -> f64 {
 ///
 /// For `|x| < 2⁴⁸`.
 #[inline(always)]
-pub fn cos_sin_turns(x: f64) -> (f64, f64) {
+pub(crate) fn cos_sin_turns(x: f64) -> (f64, f64) {
     let t = 4.0 * x + ROUND;
     // low bits: the quadrant
     let q = t.to_bits();
@@ -53,7 +53,7 @@ pub fn cos_sin_turns(x: f64) -> (f64, f64) {
 ///
 /// For `|x| < 2¹⁹`; drawing only.
 #[inline(always)]
-pub fn cos_sin_turns_f32(x: f32) -> (f32, f32) {
+pub(crate) fn cos_sin_turns_f32(x: f32) -> (f32, f32) {
     let t = 4.0 * x + ROUND_F;
     let q = t.to_bits();
     let a = (x - 0.25 * (t - ROUND_F)) * std::f32::consts::TAU;

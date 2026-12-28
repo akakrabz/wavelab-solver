@@ -1,5 +1,6 @@
 # End resistor: clean everywhere, but 51 mA
-# See: A driver of 15 Ω with 50 Ω at the end of the line: one edge, no echo, and every gate along the line sees it clean. The price is a level of only 2.54 V, and 50.8 mA for as long as the output is high.
+# See: A driver of 15 Ω sends a 3.3 V step into a 50 Ω line with 50 Ω at its end. One edge of 2.54 V runs along the line and no echo comes back: probe (yellow) and load end (dashed) each see one clean step. The current stays at 50.8 mA.
+# Why: The end reflects ΓL = (R_L − Z₀) / (R_L + Z₀) of the arriving voltage, and that is 0 when R_L = Z₀. Every gate along the line sees a single edge, which suits a bus with many receivers. But driver and resistor share the voltage for as long as the output is high: 3.3 V · 50 / 65 = 2.54 V and 3.3 V / 65 Ω = 50.8 mA. That is 129 mW of heat in the resistor, and less margin for the gates.
 # Try: `set transient_load_r 100` needs only 28.7 mA, but the edge overshoots to 3.38 V before it settles at 2.87 V.
 new
 theme dark

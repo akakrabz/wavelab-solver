@@ -1,6 +1,7 @@
 # When the wrong beam wins
-# See: 10 mm parts are 1.16 λ apart. Steered to 35°, the board sends a grating lobe to −16°, and it is 3.2 dB stronger than the beam, because each part itself is louder near its own axis.
-# Try: `set ultrasound.array.frequency 20kHz`: now the pitch is 0.58 λ, and only the wanted beam is left.
+# See: A board of 8 × 8 parts, 10 mm each, steered to 35°. In the pattern, bottom left, the beam at 35° is not the strongest: one at −16° is 3.2 dB louder.
+# Why: The parts stand d = 10 mm or 1.16 λ apart. Where the path from part to part differs by a whole wavelength, all waves add up again: a grating lobe, at sin θ₂ = sin θ₁ − λ/d = 0.574 − 0.860 = −0.286, just beyond −16°. Every part is loudest straight ahead, and −16° is nearer to that than 35° is. So the copy wins. The cure is a pitch below one wavelength, best λ/2, but parts 10 mm wide cannot stand closer.
+# Try: `set ultrasound.array.frequency 20kHz`: the wave is twice as long, the pitch is 0.58 λ, and only the wanted beam is left.
 # Picture: 1200x800 dark 1.2
 new
 theme dark

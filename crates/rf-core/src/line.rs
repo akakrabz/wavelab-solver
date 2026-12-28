@@ -1,6 +1,6 @@
 //! Moving along a line, lossless unless it says otherwise.
 
-use crate::{gamma_to_z, z_to_gamma, C0, C64, DB_PER_NP};
+use crate::{C0, C64, DB_PER_NP};
 use std::f64::consts::PI;
 
 /// Γ seen `d` wavelengths toward the generator.
@@ -18,12 +18,12 @@ pub fn rotate_lossy(gamma: C64, d_lambda: f64, loss_db: f64) -> C64 {
 }
 
 /// Rim scale, wavelengths toward generator.
-pub fn wtg(gamma: C64) -> f64 {
+pub(crate) fn wtg(gamma: C64) -> f64 {
     wrap_half((PI - gamma.arg()) / (4.0 * PI))
 }
 
 /// Rim scale, wavelengths toward load.
-pub fn wtl(gamma: C64) -> f64 {
+pub(crate) fn wtl(gamma: C64) -> f64 {
     wrap_half((gamma.arg() + PI) / (4.0 * PI))
 }
 
@@ -44,20 +44,16 @@ pub fn distance_toward_generator(from: C64, to: C64) -> f64 {
     wrap_half((from.arg() - to.arg()) / (4.0 * PI))
 }
 
-/// Input impedance by the tangent formula (normalized).
-pub fn input_impedance(z_load: C64, d_lambda: f64) -> C64 {
+/// Input impedance by the tangent formula (normalized): what the rest is tested against.
+#[cfg(test)]
+pub(crate) fn input_impedance(z_load: C64, d_lambda: f64) -> C64 {
     let t = (2.0 * PI * d_lambda).tan();
     let j = C64::new(0.0, 1.0);
     (z_load + j * t) / (C64::new(1.0, 0.0) + j * z_load * t)
 }
 
-/// Input impedance by rotating Γ (normalized).
-pub fn input_impedance_via_gamma(z_load: C64, d_lambda: f64) -> C64 {
-    gamma_to_z(rotate(z_to_gamma(z_load), d_lambda))
-}
-
 /// Map a value into [0, 0.5).
-pub fn wrap_half(x: f64) -> f64 {
+pub(crate) fn wrap_half(x: f64) -> f64 {
     let r = x.rem_euclid(0.5);
     if (0.5 - r) < 1e-12 {
         0.0
@@ -101,13 +97,14 @@ impl Medium {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{gamma_to_z, z_to_gamma};
 
     #[test]
     fn rotation_matches_tangent_formula() {
         let zl = C64::new(2.0, 1.0);
         for &d in &[0.05, 0.125, 0.2, 0.3, 0.45] {
             let a = input_impedance(zl, d);
-            let b = input_impedance_via_gamma(zl, d);
+            let b = gamma_to_z(rotate(z_to_gamma(zl), d));
             assert!((a - b).norm() < 1e-9, "d = {d}");
         }
     }
@@ -137,7 +134,7 @@ mod tests {
     #[test]
     fn quarter_wave_inverts() {
         let zl = C64::new(0.5, -0.8);
-        let zin = input_impedance_via_gamma(zl, 0.25);
+        let zin = gamma_to_z(rotate(z_to_gamma(zl), 0.25));
         assert!((zin * zl - 1.0).norm() < 1e-9);
     }
 

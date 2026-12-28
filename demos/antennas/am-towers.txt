@@ -1,6 +1,7 @@
 # Two AM towers protect another station
-# See: Two short masts at 1 MHz, 75 m apart, the second one 102° behind. At 150° and 210° their waves arrive exactly 180° apart, so two nulls point at the stations that must not be disturbed, and the town in front keeps its signal.
-# Try: `set phase_deg -90` joins both nulls into one at 180°: the cardioid.
+# See: The azimuth cut of two short masts at 1 MHz, 75 m apart, the second one fed 102° behind the first. The signal is strongest toward 0°. At 150° (yellow line) and 210° there are nulls, marked in pink: the stations that must not be disturbed lie there.
+# Why: Two equal waves cancel where they arrive 180° apart. The phase between them is ψ = kd · cos φ + α. The spacing of 75 m, a quarter of a wavelength, gives kd = 360° · d/λ = 90°, and the feed gives α = −102°. At φ = 150° the path adds 90° · cos 150° = −78°, together −180°: a null. The cosine of 210° is the same, so the nulls come as a pair, one on each side of the row.
+# Try: `set phase_deg -90` joins both nulls into one at 180°. This pattern is called a cardioid, after its heart shape.
 new
 theme dark
 tab antenna

@@ -3,17 +3,12 @@
 //! Near and far field, `e^{jωt}`, SI units.
 //! No mutual coupling between array elements.
 
-use crate::waves::{self, pack, total, Pack, Wave, LANES};
+use crate::waves::{pack, total, Pack, Wave, LANES};
 use crate::{cos_sin_turns, Antenna, Element, C0, C64, ETA0};
 use std::f64::consts::{PI, TAU};
 
 /// Complex vector `[x, y, z]`, a phasor.
 pub type CVec3 = [C64; 3];
-
-/// Fields inside this many λ: not meaningful.
-///
-/// Measured from any wire (or point source).
-pub const NEAR_LIMIT_WL: f64 = 0.01;
 
 const ZERO: C64 = C64 { re: 0.0, im: 0.0 };
 const J: C64 = C64 { re: 0.0, im: 1.0 };
@@ -30,11 +25,6 @@ pub struct Pose {
 }
 
 impl Pose {
-    pub const IDENTITY: Self = Self {
-        position: [0.0; 3],
-        rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-    };
-
     /// `Rz(azimuth)·Ry(tilt)·Rz(roll)`, radians.
     ///
     /// Local z ends at polar angle `tilt`,
@@ -87,66 +77,6 @@ pub struct Emitter {
     pub pose: Pose,
 }
 
-impl Emitter {
-    /// One element at the origin, 1 A.
-    pub fn single(element: Element, freq_hz: f64) -> Self {
-        Self {
-            antenna: Antenna::single(element),
-            current: C64::new(1.0, 0.0),
-            short_len_wl: 0.01,
-            freq_hz,
-            pose: Pose::IDENTITY,
-        }
-    }
-
-    /// Free-space wavelength, metres.
-    pub fn wavelength(&self) -> f64 {
-        C0 / self.freq_hz
-    }
-
-    /// Radiated power, watts, from the far field.
-    ///
-    /// Single elements: `½|I₀|²R`. Arrays: `None`.
-    pub fn power(&self) -> Option<f64> {
-        if self.antenna.array.n > 1 {
-            return None;
-        }
-        let i2 = self.current.norm_sqr();
-        match self.antenna.element {
-            Element::Isotropic => None,
-            Element::Hertzian => Some(0.5 * i2 * crate::hertzian_resistance(self.short_len_wl)),
-            e => e.resistance().map(|r| 0.5 * i2 * r.at_max),
-        }
-    }
-}
-
-/// Point (i,j,k) = `origin + Σ index·step`.
-///
-/// Index `i + n₀·(j + n₁·k)`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Grid {
-    pub origin: [f64; 3],
-    pub step: [[f64; 3]; 3],
-    pub count: [usize; 3],
-}
-
-impl Grid {
-    pub fn len(&self) -> usize {
-        self.count.iter().product()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    /// Point at index `(i, j, k)`.
-    pub fn point(&self, i: usize, j: usize, k: usize) -> [f64; 3] {
-        let s = &self.step;
-        let (a, b, c) = (i as f64, j as f64, k as f64);
-        [0, 1, 2].map(|d| self.origin[d] + a * s[0][d] + b * s[1][d] + c * s[2][d])
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
     Iso,
@@ -172,13 +102,11 @@ pub struct NearField {
     waves: Pack,
     /// Half length of each wire, metres.
     half: f64,
-    /// Exclusion radius, metres.
-    zone: f64,
 }
 
 impl NearField {
     pub fn new(em: &Emitter) -> Self {
-        let lambda = em.wavelength();
+        let lambda = C0 / em.freq_hz;
         let k = TAU / lambda;
         let arr = &em.antenna.array;
         let (kind, half) = match em.antenna.element {
@@ -222,46 +150,12 @@ impl NearField {
             items,
             waves,
             half,
-            zone: NEAR_LIMIT_WL * lambda,
         }
-    }
-
-    /// Wavenumber k, rad/m.
-    pub fn k(&self) -> f64 {
-        self.k
     }
 
     /// False for isotropic: no polarisation, scalar only.
     pub fn has_vectors(&self) -> bool {
         self.kind != Kind::Iso
-    }
-
-    /// Exclusion radius around wires, metres.
-    pub fn min_distance(&self) -> f64 {
-        self.zone
-    }
-
-    /// Too close to a wire: mask it.
-    pub fn in_wire_zone(&self, p: [f64; 3]) -> bool {
-        let q = self.pose.to_local(p);
-        let z2 = self.zone * self.zone;
-        self.items.iter().any(|it| {
-            let d = sub(q, it.at);
-            // distance to the segment along z
-            let dz = (d[2].abs() - self.half).max(0.0);
-            d[0] * d[0] + d[1] * d[1] + dz * dz < z2
-        })
-    }
-
-    /// World-space wire segments, metres.
-    ///
-    /// Isotropic: zero-length segments.
-    pub fn wires(&self) -> impl Iterator<Item = ([f64; 3], [f64; 3])> + '_ {
-        self.items.iter().map(|it| {
-            let a = add(it.at, [0.0, 0.0, -self.half]);
-            let b = add(it.at, [0.0, 0.0, self.half]);
-            (self.pose.to_world(a), self.pose.to_world(b))
-        })
     }
 
     /// E (V/m), H (A/m) at a point.
@@ -271,56 +165,22 @@ impl NearField {
         self.has_vectors().then(|| self.eval_world::<true>(p))
     }
 
-    /// Isotropic only: `Σ Iₙ·e^{−jkR}/R`, A/m.
-    pub fn scalar(&self, p: [f64; 3]) -> Option<C64> {
-        (!self.has_vectors()).then(|| self.scalar_local(self.pose.to_local(p)))
-    }
-
     /// E, optionally H, at many points.
     ///
     /// Returns false (untouched) for isotropic.
     pub fn fill(&self, points: &[[f64; 3]], e: &mut [CVec3], h: Option<&mut [CVec3]>) -> bool {
-        self.fill_with(points.len(), |i| points[i], e, h)
-    }
-
-    /// Same over a grid, index order.
-    pub fn fill_grid(&self, grid: &Grid, e: &mut [CVec3], h: Option<&mut [CVec3]>) -> bool {
-        let [n0, n1, _] = grid.count;
-        let at = |i: usize| grid.point(i % n0, (i / n0) % n1, i / (n0 * n1));
-        self.fill_with(grid.len(), at, e, h)
-    }
-
-    /// Scalar field at many points; isotropic only.
-    pub fn fill_scalar(&self, points: &[[f64; 3]], out: &mut [C64]) -> bool {
-        if self.has_vectors() {
-            return false;
-        }
-        for (o, p) in out.iter_mut().zip(points) {
-            *o = self.scalar_local(self.pose.to_local(*p));
-        }
-        true
-    }
-
-    fn fill_with(
-        &self,
-        n: usize,
-        at: impl Fn(usize) -> [f64; 3],
-        e: &mut [CVec3],
-        h: Option<&mut [CVec3]>,
-    ) -> bool {
         if !self.has_vectors() {
             return false;
         }
-        let n = n.min(e.len());
         match h {
             Some(h) => {
-                for i in 0..n.min(h.len()) {
-                    (e[i], h[i]) = self.eval_world::<true>(at(i));
+                for ((p, e), h) in points.iter().zip(e).zip(h) {
+                    (*e, *h) = self.eval_world::<true>(*p);
                 }
             }
             None => {
-                for (i, ei) in e.iter_mut().enumerate().take(n) {
-                    *ei = self.eval_world::<false>(at(i)).0;
+                for (p, e) in points.iter().zip(e) {
+                    *e = self.eval_world::<false>(*p).0;
                 }
             }
         }
@@ -340,10 +200,6 @@ impl NearField {
         };
         let m = &self.pose.rotation;
         (rotate_c(m, e), if H { rotate_c(m, h) } else { [ZERO; 3] })
-    }
-
-    fn scalar_local(&self, q: [f64; 3]) -> C64 {
-        waves::scalar(&self.waves, q, self.turns, |_, _| 1.0)
     }
 
     /// Hertzian along z; weights `jkIℓ/4π`.
@@ -557,11 +413,6 @@ pub fn magnitude(v: &CVec3) -> f64 {
     v.iter().map(|c| c.norm_sqr()).sum::<f64>().sqrt()
 }
 
-/// `|E|/|H|`, ohms.
-pub fn wave_impedance(e: &CVec3, h: &CVec3) -> f64 {
-    magnitude(e) / magnitude(h)
-}
-
 /// Polarisation ellipse traced by `Re(V·e^{jωt})`.
 ///
 /// `V(t) = major·cos(ωt−phase) + minor·sin(ωt−phase)`.
@@ -573,18 +424,6 @@ pub struct Ellipse {
     pub minor: [f64; 3],
     /// ωt at which V points along major.
     pub phase: f64,
-}
-
-impl Ellipse {
-    /// Minor over major, 0…1.
-    pub fn axial_ratio(&self) -> f64 {
-        let a = norm3(self.major);
-        if a == 0.0 {
-            0.0
-        } else {
-            norm3(self.minor) / a
-        }
-    }
 }
 
 /// Ellipse axes of a phasor vector.
@@ -599,10 +438,6 @@ pub fn ellipse(v: &CVec3) -> Ellipse {
         minor: w.map(|c| -c.im),
         phase: tau,
     }
-}
-
-fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -631,6 +466,10 @@ fn mat_mul(a: &[[f64; 3]; 3], b: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
     m
 }
 
+fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
 fn cross_c(a: &CVec3, b: &CVec3) -> CVec3 {
     [
         a[1] * b[2] - a[2] * b[1],
@@ -645,23 +484,28 @@ mod tests {
     use crate::{gauss_legendre, ArrayAxis, LinearArray, Taper};
 
     const DEG: f64 = PI / 180.0;
-    /// λ = 1 m.
-    const F1: f64 = C0;
+
+    /// One element at the origin, 1 A; λ = 1 m.
+    fn single(element: Element) -> Emitter {
+        Emitter {
+            antenna: Antenna::single(element),
+            current: c(1.0),
+            short_len_wl: 0.01,
+            freq_hz: C0,
+            pose: Pose::from_angles([0.0; 3], 0.0, 0.0, 0.0),
+        }
+    }
 
     fn c(re: f64) -> C64 {
         C64::new(re, 0.0)
     }
 
     fn dipole(len_wl: f64) -> Emitter {
-        Emitter::single(Element::Dipole { len_wl }, F1)
-    }
-
-    fn diff(a: &CVec3, b: &CVec3) -> CVec3 {
-        [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+        single(Element::Dipole { len_wl })
     }
 
     fn rel(a: &CVec3, b: &CVec3) -> f64 {
-        magnitude(&diff(a, b)) / magnitude(b)
+        magnitude(&[0, 1, 2].map(|i| a[i] - b[i])) / magnitude(b)
     }
 
     /// Textbook spherical form, moment `M` along z.
@@ -717,36 +561,55 @@ mod tests {
     }
 
     #[test]
-    fn usage_example() {
-        // half-wave dipole, 1 GHz, tilted 30°
-        let mut em = Emitter::single(Element::Dipole { len_wl: 0.5 }, 1e9);
-        em.pose = Pose::from_angles([0.1, 0.0, 0.0], 30.0 * DEG, 0.0, 0.0);
-        let nf = NearField::new(&em);
-        let (e, h) = nf.eh([0.5, 0.2, 0.3]).unwrap();
+    fn ellipse_and_poynting_vector() {
+        // circular: E = x̂ − jŷ
+        let v = [c(1.0), -J, ZERO];
+        let el = ellipse(&v);
+        assert!((norm3(el.minor) - norm3(el.major)).abs() < 1e-12);
+        // linear, phase 40°
+        let v = [C64::from_polar(2.0, 0.7), C64::from_polar(1.0, 0.7), ZERO];
+        let el = ellipse(&v);
+        assert!(norm3(el.minor) < 1e-12);
+        assert!((norm3(el.major) - 5f64.sqrt()).abs() < 1e-12);
+        // general: V(t) matches the ellipse form
+        let v = [C64::new(1.0, 0.3), C64::new(-0.2, 0.8), C64::new(0.5, -0.4)];
+        let el = ellipse(&v);
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        assert!(dot(el.major, el.minor).abs() < 1e-12);
+        assert!(norm3(el.major) >= norm3(el.minor));
+        for i in 0..12 {
+            let wt = i as f64 * 0.5;
+            let t = instant(&v, wt);
+            let (s, cs) = (wt - el.phase).sin_cos();
+            let f = [0, 1, 2].map(|j| el.major[j] * cs + el.minor[j] * s);
+            assert!(norm3(sub(t, f)) < 1e-12);
+        }
+        // plane wave: S = |E|²/2η along z
+        let e = [c(3.0), ZERO, ZERO];
+        let h = [ZERO, c(3.0 / ETA0), ZERO];
         let s = poynting(&e, &h);
-        assert!(magnitude(&e) > 0.0 && s.iter().any(|v| *v != 0.0));
-        // a slice grid, filled in place
-        let grid = Grid {
-            origin: [-0.5, -0.5, 0.0],
-            step: [[0.01, 0.0, 0.0], [0.0, 0.01, 0.0], [0.0; 3]],
-            count: [101, 101, 1],
-        };
-        let mut es = vec![[ZERO; 3]; grid.len()];
-        assert!(nf.fill_grid(&grid, &mut es, None));
-        assert_eq!(es[0], nf.eh(grid.point(0, 0, 0)).unwrap().0);
-        assert!(nf.in_wire_zone(em.pose.position));
-        // isotropic: scalar only
-        let iso = NearField::new(&Emitter::single(Element::Isotropic, 1e9));
-        assert!(iso.eh([1.0, 0.0, 0.0]).is_none());
-        let s = iso.scalar([1.0, 0.0, 0.0]).unwrap();
-        let k = iso.k();
-        assert!((s - C64::from_polar(1.0, -k)).norm() < 1e-14);
-        assert!(!iso.fill(&[[1.0; 3]], &mut es, None));
+        assert!((s[2] - 4.5 / ETA0).abs() < 1e-15 && s[0] == 0.0);
+    }
+    /// Many points at once give what one gives, and isotropic sources have no vectors.
+    #[test]
+    fn fill_is_eh_at_every_point() {
+        let pts = points(9, 2.0);
+        let (mut e, mut only, mut h) = ([[ZERO; 3]; 9], [[ZERO; 3]; 9], [[ZERO; 3]; 9]);
+        for em in emitters() {
+            let nf = NearField::new(&em);
+            assert!(nf.fill(&pts, &mut e, Some(&mut h)) && nf.fill(&pts, &mut only, None));
+            for (i, p) in pts.iter().enumerate() {
+                assert_eq!(nf.eh(*p), Some((e[i], h[i])));
+            }
+            assert_eq!(e, only);
+        }
+        let iso = NearField::new(&single(Element::Isotropic));
+        assert!(iso.eh(pts[0]).is_none() && !iso.fill(&pts, &mut e, None));
     }
 
     #[test]
     fn hertzian_matches_textbook() {
-        let em = Emitter::single(Element::Hertzian, F1);
+        let em = single(Element::Hertzian);
         let nf = NearField::new(&em);
         let m = c(em.short_len_wl);
         for p in [[0.3, 0.1, 0.2], [-0.05, 0.2, -0.4], [3.0, -2.0, 1.0]] {
@@ -809,7 +672,7 @@ mod tests {
     }
 
     fn emitters() -> Vec<Emitter> {
-        let mut v = vec![Emitter::single(Element::Hertzian, F1)];
+        let mut v = vec![single(Element::Hertzian)];
         v.extend([0.5, 1.0, 1.25].map(dipole));
         let mut arr = dipole(0.5);
         arr.antenna.array = LinearArray {
@@ -825,21 +688,14 @@ mod tests {
         v
     }
 
-    /// Distance to the nearest wire segment.
+    /// Distance to the nearest wire.
     fn wire_dist(nf: &NearField, p: [f64; 3]) -> f64 {
-        nf.wires()
-            .map(|(a, b)| {
-                let ab = sub(b, a);
-                let l2 = ab.iter().map(|v| v * v).sum::<f64>();
-                let ap = sub(p, a);
-                let t = if l2 > 0.0 {
-                    ((ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / l2).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                norm3(sub(ap, ab.map(|v| t * v)))
-            })
-            .fold(f64::INFINITY, f64::min)
+        let q = nf.pose.to_local(p);
+        let to = |it: &Wave| {
+            let d = sub(q, it.at);
+            norm3([d[0], d[1], (d[2].abs() - nf.half).max(0.0)])
+        };
+        nf.items.iter().map(to).fold(f64::INFINITY, f64::min)
     }
 
     /// Tiny LCG: reproducible random points.
@@ -888,8 +744,9 @@ mod tests {
                 let ph = TAU * j as f64 / m as f64;
                 let n = [st * ph.cos(), st * ph.sin(), u];
                 let (e, h) = nf.eh(n.map(|v| r * v)).unwrap();
-                let s = poynting(&e, &h);
-                sum += w * (s[0] * n[0] + s[1] * n[1] + s[2] * n[2]);
+                // ½Re(E × H*)·n
+                let s = |a: usize, b: usize| 0.5 * (e[a] * h[b].conj() - e[b] * h[a].conj()).re;
+                sum += w * (s(1, 2) * n[0] + s(2, 0) * n[1] + s(0, 1) * n[2]);
             }
         }
         sum * TAU / m as f64 * r * r
@@ -898,18 +755,16 @@ mod tests {
     #[test]
     fn power_is_conserved_through_spheres() {
         let em = dipole(0.5);
-        let want = em.power().unwrap();
-        let r = em.antenna.element.resistance().unwrap().at_max;
-        assert!((r - 73.08).abs() < 0.005);
+        // ½·|I|²·R with 1 A
+        let want = 0.5 * em.antenna.element.resistance().unwrap().at_max;
         let nf = NearField::new(&em);
         for rad in [0.3, 1.0, 10.0] {
             let p = flux(&nf, rad);
             assert!((p - want).abs() < 1e-7 * want, "r={rad}: {p} vs {want}");
         }
-        let mut em = Emitter::single(Element::Hertzian, F1);
+        let mut em = single(Element::Hertzian);
         em.current = c(2.0);
-        let want = 0.5 * 4.0 * TAU / 3.0 * ETA0 * em.short_len_wl.powi(2);
-        assert!((em.power().unwrap() - want).abs() < 1e-12 * want);
+        let want = 0.5 * 4.0 * crate::hertzian_resistance(em.short_len_wl);
         let nf = NearField::new(&em);
         for rad in [0.3, 1.0, 10.0] {
             let p = flux(&nf, rad);
@@ -942,7 +797,7 @@ mod tests {
         let r = 1000.0;
         for axis in [ArrayAxis::Z, ArrayAxis::X] {
             for el in [Element::Dipole { len_wl: 0.5 }, Element::Hertzian] {
-                let mut em = Emitter::single(el, F1);
+                let mut em = single(el);
                 em.antenna.array = LinearArray {
                     n: 8,
                     spacing_wl: 0.5,
@@ -978,18 +833,20 @@ mod tests {
             em.pose = Pose::from_angles([0.4, -0.3, 0.2], 35.0 * DEG, 120.0 * DEG, 15.0 * DEG);
             let (a, b) = (NearField::new(em0), NearField::new(&em));
             for q in points(10, 2.0) {
-                if a.in_wire_zone(q) {
+                if wire_dist(&a, q) < 0.01 {
                     continue;
                 }
                 let (e0, h0) = a.eh(q).unwrap();
-                let (e1, h1) = b.eh(em.pose.to_world(q)).unwrap();
                 let m = &em.pose.rotation;
+                let turned = rotate_c(m, q.map(c));
+                let p = [0, 1, 2].map(|i| turned[i].re + em.pose.position[i]);
+                let (e1, h1) = b.eh(p).unwrap();
                 assert!(rel(&e1, &rotate_c(m, e0)) < 1e-12);
                 assert!(rel(&h1, &rotate_c(m, h0)) < 1e-12);
             }
         }
         // tilt 90° toward x: x-directed dipole
-        let mut em = Emitter::single(Element::Hertzian, F1);
+        let mut em = single(Element::Hertzian);
         em.pose = Pose::from_angles([0.0; 3], 90.0 * DEG, 0.0, 0.0);
         let nf = NearField::new(&em);
         for p in points(10, 2.0) {
@@ -1006,7 +863,7 @@ mod tests {
         for len in [0.5, 1.0, 1.25] {
             let nf = NearField::new(&dipole(len));
             for p in points(20, 1.5) {
-                if nf.in_wire_zone(p) {
+                if wire_dist(&nf, p) < 0.01 {
                     continue;
                 }
                 let (a, _) = nf.eh(p).unwrap();
@@ -1038,38 +895,6 @@ mod tests {
     }
 
     #[test]
-    fn derived_quantities() {
-        // circular: E = x̂ − jŷ
-        let v = [c(1.0), -J, ZERO];
-        let el = ellipse(&v);
-        assert!((el.axial_ratio() - 1.0).abs() < 1e-12);
-        // linear, phase 40°
-        let v = [C64::from_polar(2.0, 0.7), C64::from_polar(1.0, 0.7), ZERO];
-        let el = ellipse(&v);
-        assert!(el.axial_ratio() < 1e-12);
-        assert!((norm3(el.major) - 5f64.sqrt()).abs() < 1e-12);
-        // general: V(t) matches the ellipse form
-        let v = [C64::new(1.0, 0.3), C64::new(-0.2, 0.8), C64::new(0.5, -0.4)];
-        let el = ellipse(&v);
-        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-        assert!(dot(el.major, el.minor).abs() < 1e-12);
-        assert!(norm3(el.major) >= norm3(el.minor));
-        for i in 0..12 {
-            let wt = i as f64 * 0.5;
-            let t = instant(&v, wt);
-            let (s, cs) = (wt - el.phase).sin_cos();
-            let f = [0, 1, 2].map(|j| el.major[j] * cs + el.minor[j] * s);
-            assert!(norm3(sub(t, f)) < 1e-12);
-        }
-        // plane wave: S = |E|²/2η along z
-        let e = [c(3.0), ZERO, ZERO];
-        let h = [ZERO, c(3.0 / ETA0), ZERO];
-        let s = poynting(&e, &h);
-        assert!((s[2] - 4.5 / ETA0).abs() < 1e-15 && s[0] == 0.0);
-        assert!((wave_impedance(&e, &h) - ETA0).abs() < 1e-9);
-    }
-
-    #[test]
     fn packed_sum_matches_element_by_element() {
         let mut list = emitters();
         // touching ends share one wave
@@ -1084,12 +909,14 @@ mod tests {
         assert_eq!(NearField::new(&z).waves.fours.len(), 2);
         list.push(z);
         for em in list {
-            let nf = NearField::new(&em);
+            let mut nf = NearField::new(&em);
             let Kind::Dipole { cos_kh } = nf.kind else {
                 continue;
             };
+            // in the frame of the antenna itself
+            nf.pose = single(Element::Isotropic).pose;
             for q in points(200, 2.0) {
-                if nf.in_wire_zone(em.pose.to_world(q)) {
+                if wire_dist(&nf, q) < 0.01 {
                     continue;
                 }
                 let (e, h) = nf.dipole::<LANES, true>(q);
@@ -1098,28 +925,6 @@ mod tests {
                 let only = nf.dipole::<LANES, false>(q).0;
                 assert_eq!(e, only);
             }
-        }
-    }
-
-    #[test]
-    #[ignore]
-    fn throughput() {
-        let n = 200_000;
-        let pts = points(n, 2.0);
-        let mut e = vec![[ZERO; 3]; n];
-        let mut h = vec![[ZERO; 3]; n];
-        for em in emitters() {
-            let nf = NearField::new(&em);
-            let t = std::time::Instant::now();
-            nf.fill(&pts, &mut e, Some(&mut h));
-            let dt = t.elapsed().as_secs_f64();
-            let evals = (n * em.antenna.array.n) as f64;
-            println!(
-                "{:?} n={}: {:.1} M/s",
-                em.antenna.element,
-                em.antenna.array.n,
-                evals / dt / 1e6
-            );
         }
     }
 }

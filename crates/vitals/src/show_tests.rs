@@ -164,7 +164,6 @@ fn usage_lines() {
         written: 3 << 20,
         children: 4,
         children_cpu: 380.0,
-        children_cpu_time: 250.0,
         children_memory: 3 * GB / 2,
         machine_cpu: 27.0,
         machine_memory: 21 * GB,

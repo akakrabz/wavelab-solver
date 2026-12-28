@@ -1,8 +1,7 @@
 //! The tab's state: what is set, what runs and what came out.
 
 use egui::Ui;
-use lab_ui::fmt;
-use lab_ui::Palette;
+use lab_ui::{fmt, Palette, Preset};
 use parts::{Part, Port, Scene, Shape};
 use std::path::Path;
 use std::sync::Arc;
@@ -11,8 +10,9 @@ use std::time::Duration;
 use crate::array_view::ArrayView;
 use crate::pattern_view::PatternView;
 use crate::scene_view::{there, News, SceneView};
-use crate::settings::{fits, CHANGES, COUNT, MOST, RUNS};
+use crate::settings::{fits, held, CHANGES, COUNT, MOST, RUNS};
 use crate::setup::{board, ground, Setup, View};
+use crate::solid::reach;
 use crate::study_view::{span, unit, Change, Going, Study, StudyView};
 use crate::work::{self, Cost, Job, Solved};
 use crate::{bodies, panels};
@@ -40,18 +40,18 @@ impl New {
 pub struct Lab {
     pub setup: Setup,
     pub scene: SceneView,
-    pub pattern: PatternView,
-    pub array: ArrayView,
-    pub study: StudyView,
+    pub(crate) pattern: PatternView,
+    pub(crate) array: ArrayView,
+    pub(crate) study: StudyView,
     solving: Option<Arc<Job<Solved>>>,
     solved: Option<Arc<Solved>>,
     /// Why the last solve gave nothing.
     failed: Option<String>,
     /// What the last import found, guessed and left out, and the file.
-    pub notes: Vec<String>,
+    pub(crate) notes: Vec<String>,
     source: String,
     /// The notes are on show.
-    pub reading: bool,
+    pub(crate) reading: bool,
 }
 
 /// Air under a body from a file that is thinner rings; metres.
@@ -92,23 +92,23 @@ impl Lab {
     }
 
     /// Results for exactly what is set now.
-    pub fn current(&self) -> Option<&Arc<Solved>> {
+    pub(crate) fn current(&self) -> Option<&Arc<Solved>> {
         let inputs = self.setup.inputs();
         self.solved.as_ref().filter(|s| s.inputs == inputs)
     }
 
     /// Results, whether they still hold or not.
-    pub fn last(&self) -> Option<(&Arc<Solved>, bool)> {
+    pub(crate) fn last(&self) -> Option<(&Arc<Solved>, bool)> {
         let s = self.solved.as_ref()?;
         Some((s, s.inputs == self.setup.inputs()))
     }
 
-    pub fn running(&self) -> Option<&Arc<Job<Solved>>> {
+    pub(crate) fn running(&self) -> Option<&Arc<Job<Solved>>> {
         self.solving.as_ref()
     }
 
     /// Unknowns, memory and time of the next solve; counted once there is a mesh.
-    pub fn cost(&self) -> Cost {
+    pub(crate) fn cost(&self) -> Cost {
         let known = self.current().map(|s| s.mesh.nodes.len());
         let n = known.unwrap_or_else(|| work::expected(&self.setup.scene, &self.setup.detail()));
         work::cost(n, self.setup.scene.ports.len(), self.setup.method)
@@ -140,7 +140,7 @@ impl Lab {
     }
 
     /// State of the results in one line.
-    pub fn news(&self) -> News {
+    pub(crate) fn news(&self) -> News {
         let quiet = |text: String| News {
             text,
             strong: false,
@@ -196,10 +196,10 @@ impl Lab {
         let p = &solved.patterns;
         p.save(file)?;
         Ok(format!(
-            "Saved {} ({} microphones, {} directions, {})",
+            "Saved {} ({}, {} directions, {})",
             file.display(),
-            p.names.len(),
-            panels::thousands(p.directions.count()),
+            panels::microphones(p.names.len()),
+            fmt::thousands(p.directions.count()),
             fmt::si(p.frequencies[0], "Hz")
         ))
     }
@@ -226,7 +226,7 @@ impl Lab {
             if !whole {
                 return Err("`whole` is for a KiCad board (.kicad_pcb).".into());
             }
-            let (mut scene, mut notes) = parts::import::body(file, parts::import::SIZE)?;
+            let (mut scene, mut notes) = parts::import::body(file)?;
             let text = "KiCad's models of round cans are as high as they are wide, which is too low for most. \
                         In one body their height cannot be changed: import without `whole` for that.";
             notes.insert(0, text.into());
@@ -236,12 +236,12 @@ impl Lab {
                 }
             }
             tidy(&mut scene);
-            let mics = scene.ports.len();
+            let mics = panels::microphones(scene.ports.len());
             self.put(scene);
-            let text = format!("Read {} as one body, {mics} microphones.", file.display());
+            let text = format!("Read {} as one body, {mics}.", file.display());
             return Ok((text, notes));
         }
-        let (mut scene, notes) = parts::import::load(file)?;
+        let (mut scene, mut notes) = parts::import::load(file)?;
         if whole {
             tidy(&mut scene);
             let n = scene.parts.len().saturating_sub(1);
@@ -252,8 +252,12 @@ impl Lab {
             if n + mics >= MOST {
                 return Err(format!("{} has more than {MOST} parts.", file.display()));
             }
-            self.put(scene);
-            let text = format!("Read {}: {n} parts, {mics} microphones.", file.display());
+            let kept = held(&scene)?;
+            notes.splice(0..0, cut_sizes(&scene, &kept));
+            self.put(kept);
+            let parts = if n == 1 { "part" } else { "parts" };
+            let mics = panels::microphones(mics);
+            let text = format!("Read {}: {n} {parts}, {mics}.", file.display());
             return Ok((text, notes));
         }
         let mut part = scene.parts.pop().ok_or("The file holds no body.")?;
@@ -341,12 +345,8 @@ impl Lab {
         going
     }
 
-    pub fn studying(&self) -> bool {
-        self.study.running().is_some()
-    }
-
     /// The command that does what the panel's Run does.
-    pub fn study_line(&self) -> String {
+    pub(crate) fn study_line(&self) -> String {
         let s = &self.setup.study;
         let text = |name: &str, x: f64| {
             let (_, shown, per) = unit(name);
@@ -388,9 +388,8 @@ impl Lab {
                 Shape::Can { diameter, .. } => (*diameter, false),
                 Shape::Block { width, depth, .. } => (width.min(*depth), false),
                 Shape::Body { surface, scale, .. } => {
-                    let far =
-                        |k: usize| surface.nodes.iter().map(|q| q[k].abs()).fold(0.0, f64::max);
-                    (2.0 * scale * far(0).min(far(1)), true)
+                    let [x, y] = reach(surface, *scale);
+                    (2.0 * x.min(y), true)
                 }
             };
             p.on && width > NARROW && p.lift < THIN_GAP && (always || p.lift > STANDS)
@@ -592,7 +591,7 @@ impl Lab {
         rows.iter().map(line).collect::<Vec<_>>().join("\n")
     }
 
-    pub fn no_part(&self, name: &str) -> String {
+    fn no_part(&self, name: &str) -> String {
         let scene = &self.setup.scene;
         let names = scene.parts.iter().map(|p| p.name.as_str());
         let names: Vec<_> = names
@@ -608,8 +607,15 @@ impl Lab {
         self.scene.chosen = Some(name.to_owned());
     }
 
+    /// Load an example. The notes of an earlier import are about another scene, so they go.
+    pub fn open(&mut self, example: &Preset<Setup>) {
+        (example.apply)(&mut self.setup);
+        self.scene.chosen = None;
+        self.notes.clear();
+    }
+
     /// Another scene in place of this one.
-    pub fn put(&mut self, scene: Scene) {
+    fn put(&mut self, scene: Scene) {
         self.setup.show_scene(scene);
         self.scene.chosen = None;
     }
@@ -734,6 +740,29 @@ fn first_things_first(mut notes: Vec<String>) -> Vec<String> {
         notes.insert(n, text.into());
     }
     notes
+}
+
+/// Says which sizes had to change so that the settings can hold them.
+fn cut_sizes(scene: &Scene, kept: &Scene) -> Option<String> {
+    let mut cut = Vec::new();
+    for p in scene.parts.iter().filter(|p| p.on) {
+        let Some(q) = kept.parts.iter().find(|q| q.name == p.name) else {
+            continue;
+        };
+        let (mut old, mut new) = (p.clone(), q.clone());
+        for ((size, was), (_, is)) in old.sizes().into_iter().zip(new.sizes()) {
+            if (*was - *is).abs() > 1e-9 {
+                let [was, is] = [*was, *is].map(|x| fmt::sig(x * 1e3, 3));
+                cut.push(format!("{}.{size} {was} to {is} mm", p.name));
+            }
+        }
+    }
+    (!cut.is_empty()).then(|| {
+        format!(
+            "Beyond the range of its setting, so it was changed: {}.",
+            cut.join(", ")
+        )
+    })
 }
 
 /// Names that settings can have, no two the same.
@@ -960,6 +989,37 @@ mod tests {
             (scene.ports[0].name.as_str(), scene.ports[1].name.as_str()),
             ("m2", "m2_2")
         );
+    }
+
+    /// What a setting cannot hold is told, and not changed later without a word.
+    #[test]
+    fn sizes_beyond_their_range_are_told() {
+        let file = format!("wavelab-acoustics-{}.kicad_pcb", std::process::id());
+        let file = std::env::temp_dir().join(file);
+        let read = |edge: &str| {
+            let text = format!(
+                "(kicad_pcb (version 1) (general (thickness 1.6)) (gr_{edge} (layer \"Edge.Cuts\")))"
+            );
+            std::fs::write(&file, text).unwrap();
+            let mut lab = Lab::default();
+            let (_, notes) = lab.import(&file, false).unwrap();
+            std::fs::remove_file(&file).unwrap();
+            (lab.setup.scene.clone(), notes.join("\n"))
+        };
+        let (scene, notes) = read("circle (center 100 100) (end 160 100)");
+        assert_eq!(scene.get("board.corner"), Some(0.05));
+        assert!(notes.contains("board.corner 60.0 to 50.0 mm"), "{notes}");
+        let (_, notes) = read("circle (center 100 100) (end 140 100)");
+        assert!(!notes.contains("Beyond"), "{notes}");
+    }
+
+    #[test]
+    fn an_example_leaves_no_notes_of_an_import() {
+        let mut lab = Lab::default();
+        lab.notes.push("U1 has no height.".into());
+        lab.open(&crate::PRESETS[2]);
+        assert!(lab.notes.is_empty());
+        assert_eq!(lab.setup.mic, "m1");
     }
 
     /// Results are current for exactly what they were made from.

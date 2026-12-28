@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use rustix::event::{poll, PollFd, PollFlags, Timespec};
+use rustix::event::{PollFd, PollFlags};
 
 use crate::text::fit;
 use crate::wire::{encode, Ask, Lines, Tell, ASK_LIMIT};
@@ -67,8 +67,6 @@ struct State {
     shown: usize,
     waiting: VecDeque<Entry>,
     running: Vec<Entry>,
-    /// Running jobs somebody wants to stop.
-    stops: Vec<u64>,
     lists: HashMap<&'static str, Vec<String>>,
     /// See [`Hub::set_open`].
     open: String,
@@ -83,13 +81,16 @@ struct Entry {
     line: String,
     /// None: a button.
     terminal: Option<u64>,
+    /// Somebody wants it to end.
+    stopped: bool,
 }
 
 impl Hub {
     /// Open a socket only this user can reach, and listen.
     ///
     /// `app` is the greeting, such as `Wavelab Solver 0.1.0`.
-    /// `wake` is called from other threads whenever [`Hub::next`] or [`Hub::take_stop`] has something new.
+    /// `wake` is called from other threads whenever [`Hub::next`], [`Job::stopped`] or
+    /// [`Job::deserted`] has something new.
     pub fn open(
         app: &str,
         table: Table,
@@ -189,12 +190,6 @@ impl Hub {
         }
     }
 
-    /// Has a terminal asked to stop what is running? Clears the wish.
-    pub fn take_stop(&self) -> bool {
-        let mut state = self.owner.shared.state();
-        !std::mem::take(&mut state.stops).is_empty()
-    }
-
     /// Print in every terminal and keep in the log.
     pub fn say(&self, note: Note) {
         let shared = &self.owner.shared;
@@ -247,7 +242,7 @@ impl Hub {
 
     /// From 1, another for each app that runs, to tell them apart; 0 if it has none.
     pub fn number(&self) -> usize {
-        self.owner.shared.number.as_ref().map_or(0, |it| it.0)
+        self.owner.shared.number()
     }
 
     /// Names in the lists that begin with `part` and a dot may be typed without both. Cheap to repeat.
@@ -332,17 +327,16 @@ struct Ticket {
 }
 
 impl Job {
-    /// Has its terminal asked to stop it?
+    /// Has a terminal asked to stop it?
     pub fn stopped(&self) -> bool {
         let state = self.ticket.shared.state();
-        state.stops.contains(&self.ticket.id)
+        state.job(self.ticket.id).is_some_and(|job| job.stopped)
     }
 
     /// Is the terminal that typed it gone? The app is woken for it, and may end what nobody reads.
     pub fn deserted(&self) -> bool {
         let state = self.ticket.shared.state();
-        let own = |job: &&Entry| job.id == self.ticket.id;
-        let job = state.running.iter().find(own);
+        let job = state.job(self.ticket.id);
         job.is_some_and(|job| state.deserted(job))
     }
 
@@ -355,16 +349,16 @@ impl Job {
 impl Drop for Ticket {
     fn drop(&mut self) {
         let mut state = self.shared.state();
-        state.stops.retain(|&id| id != self.id);
         if let Some(at) = state.running.iter().position(|job| job.id == self.id) {
             let job = state.running.remove(at);
             if let Some(terminal) = state.terminal(job.terminal) {
-                if self.ok.is_none() {
-                    let text = format!("This was not finished: {}", fit(&job.line, SHOWN));
-                    terminal.push(Item::note(&Note::new(Kind::Error, text)));
+                match self.ok {
+                    Some(ok) => terminal.push(Item::keep(&Tell::Done { ok })),
+                    None => {
+                        let text = format!("This was not finished: {}", fit(&job.line, SHOWN));
+                        terminal.fail(Kind::Error, text);
+                    }
                 }
-                let ok = self.ok == Some(true);
-                terminal.push(Item::keep(&Tell::Done { ok }));
             }
         }
         drop(state);
@@ -379,6 +373,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Shared {
     fn state(&self) -> MutexGuard<'_, State> {
         lock(&self.state)
+    }
+
+    fn number(&self) -> usize {
+        self.number.as_ref().map_or(0, |it| it.0)
     }
 
     fn ring(&self) {
@@ -397,7 +395,17 @@ impl State {
 
     fn wait(&mut self, line: String, terminal: Option<u64>) {
         let id = self.number();
-        self.waiting.push_back(Entry { id, line, terminal });
+        self.waiting.push_back(Entry {
+            id,
+            line,
+            terminal,
+            stopped: false,
+        });
+    }
+
+    /// One that runs.
+    fn job(&self, id: u64) -> Option<&Entry> {
+        self.running.iter().find(|job| job.id == id)
     }
 
     /// A list, with short names for what is open.
@@ -475,33 +483,37 @@ impl State {
             if let Some(terminal) = self.terminal(job.terminal) {
                 let line = fit(&job.line, SHOWN);
                 let text = format!("The app closed before this was {what}: {line}");
-                terminal.push(Item::note(&Note::new(Kind::Error, text)));
-                terminal.push(Item::keep(&Tell::Done { ok: false }));
+                terminal.fail(Kind::Error, text);
             }
         }
     }
 
-    /// A line still waiting is taken back; a running one hears of the wish.
-    fn stop(&mut self, terminal: u64) {
-        let own = |job: &Entry| job.terminal == Some(terminal);
+    /// A line still waiting is taken back; a running one is marked. True if there was one.
+    fn stop(&mut self, id: u64) -> bool {
+        let own = |job: &Entry| job.terminal == Some(id);
         if let Some(at) = self.waiting.iter().position(own) {
             self.waiting.remove(at);
-            if let Some(terminal) = self.terminal(Some(terminal)) {
-                let note = Note::new(Kind::Warn, "Cancelled before it started.");
-                terminal.push(Item::note(&note));
-                terminal.push(Item::keep(&Tell::Done { ok: false }));
+            if let Some(terminal) = self.terminal(Some(id)) {
+                terminal.fail(Kind::Warn, "Cancelled before it started.");
             }
-        } else if let Some(job) = self.running.iter().find(|job| own(job)) {
-            self.stops.push(job.id);
-        } else if self.running.iter().any(|job| job.terminal.is_none()) {
-            // a button's job has no terminal of its own
-            let buttons = self.running.iter().filter(|job| job.terminal.is_none());
-            self.stops.extend(buttons.map(|job| job.id));
-        } else if let Some(text) = self.at_work() {
-            if let Some(terminal) = self.terminal(Some(terminal)) {
+            return false;
+        }
+        if let Some(job) = self.running.iter_mut().find(|job| own(job)) {
+            job.stopped = true;
+            return true;
+        }
+        // a button's job has no terminal of its own
+        let mut any = false;
+        for job in self.running.iter_mut().filter(|it| it.terminal.is_none()) {
+            job.stopped = true;
+            any = true;
+        }
+        if let Some(text) = self.at_work().filter(|_| !any) {
+            if let Some(terminal) = self.terminal(Some(id)) {
                 terminal.push(Item::note(&Note::new(Kind::Out, text)));
             }
         }
+        any
     }
 
     /// What runs, for a terminal that has nothing of its own to stop.
@@ -589,6 +601,12 @@ impl Terminal {
         if self.notes > BEHIND || self.bytes > BEHIND_BYTES {
             self.catch_up();
         }
+    }
+
+    /// The line it typed has failed, and nothing else says why.
+    fn fail(&mut self, kind: Kind, why: impl Into<String>) {
+        self.push(Item::note(&Note::new(kind, why)));
+        self.push(Item::keep(&Tell::Done { ok: false }));
     }
 
     fn forget(&mut self, item: &Item) {
@@ -704,35 +722,21 @@ impl Server {
     }
 
     /// Bell, new terminal, and which peers have something to read.
-    fn poll(&self, wait: Option<Duration>) -> io::Result<(bool, bool, Vec<bool>)> {
+    ///
+    /// A peer that only takes output again counts too: there is no harm in trying to read it.
+    fn poll(&self, timeout: Option<Duration>) -> io::Result<(bool, bool, Vec<bool>)> {
         let mut fds = vec![
             PollFd::new(&self.ring, PollFlags::IN),
             PollFd::new(&self.listener, PollFlags::IN),
         ];
         fds.extend(self.peers.iter().map(|peer| {
-            let out = !peer.out.is_empty();
-            PollFd::new(
-                &peer.stream,
-                PollFlags::IN
-                    | if out {
-                        PollFlags::OUT
-                    } else {
-                        PollFlags::empty()
-                    },
-            )
+            let mut events = PollFlags::IN;
+            events.set(PollFlags::OUT, !peer.out.is_empty());
+            PollFd::new(&peer.stream, events)
         }));
-        let wait = wait.map(|wait| Timespec {
-            tv_sec: wait.as_secs() as i64,
-            tv_nsec: i64::from(wait.subsec_nanos()),
-        });
-        match poll(&mut fds, wait.as_ref()) {
-            Ok(_) | Err(rustix::io::Errno::INTR) => {}
-            Err(error) => return Err(error.into()),
-        }
-        let input = PollFlags::IN | PollFlags::HUP | PollFlags::ERR;
-        let ready = |fd: &PollFd| fd.revents().intersects(input);
-        let peers = fds[2..].iter().map(ready).collect();
-        Ok((ready(&fds[0]), ready(&fds[1]), peers))
+        let mut ready = sockets::wait(&mut fds, timeout)?;
+        let peers = ready.split_off(2);
+        Ok((ready[0], ready[1], peers))
     }
 
     fn accept(&mut self) {
@@ -753,7 +757,7 @@ impl Server {
         let mut terminal = Terminal::new(id);
         terminal.push(Item::keep(&Tell::Hello {
             app: self.app.clone(),
-            number: self.shared.number.as_ref().map_or(0, |it| it.0),
+            number: self.shared.number(),
             title: state.title.clone(),
             log: state.recent(),
         }));
@@ -801,24 +805,13 @@ impl Server {
                 return;
             }
         }
-        let id = peer.id;
         let mut wake = false;
         while let Some(line) = peer.lines.next() {
-            match serde_json::from_slice(line) {
-                Ok(Ask::Complete { line: typed, at }) if line.len() <= ASK_LIMIT => {
-                    let tab = Tab {
-                        terminal: id,
-                        line: typed,
-                        at,
-                    };
-                    self.shared.complete_later(&mut self.tabs, tab);
-                }
-                Ok(ask) if line.len() <= ASK_LIMIT => wake |= self.shared.answer(id, ask),
-                _ => {
-                    peer.reject();
-                    break;
-                }
-            }
+            let Ok(ask) = serde_json::from_slice(line) else {
+                peer.reject();
+                break;
+            };
+            wake |= self.shared.answer(peer.id, ask, &mut self.tabs);
         }
         if peer.lines.rest().len() > ASK_LIMIT {
             peer.reject();
@@ -921,19 +914,17 @@ impl Shared {
     }
 
     /// True if the app has something new to look at.
-    fn answer(&self, id: u64, ask: Ask) -> bool {
+    fn answer(self: &Arc<Self>, terminal: u64, ask: Ask, tabs: &mut Option<Sender<Tab>>) -> bool {
         match ask {
             Ask::Run { line } => {
-                self.state().wait(line, Some(id));
+                self.state().wait(line, Some(terminal));
                 true
             }
-            Ask::Stop => {
-                let mut state = self.state();
-                state.stop(id);
-                !state.stops.is_empty()
+            Ask::Stop => self.state().stop(terminal),
+            Ask::Complete { line, at } => {
+                self.complete_later(tabs, Tab { terminal, line, at });
+                false
             }
-            // see `complete_later`
-            Ask::Complete { .. } => false,
         }
     }
 }

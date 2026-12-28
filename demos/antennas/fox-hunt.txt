@@ -1,6 +1,7 @@
 # Fox hunt: aim with the null
-# See: Two dipoles 0.1 λ apart in antiphase have a beam 91° wide, useless for a bearing. The null at 90° is sharp: 2° beside it (yellow) the signal is still 29 dB down.
-# Try: `set phase_deg 170` is one cable 10° too short: the null swings from 90° to 74°, and your bearing is 16° wrong.
+# See: Two dipoles 0.1 λ apart in opposite phase, at 146 MHz, in dB. In the azimuth cut the beam toward 0° is 91° wide. The null at 90° is narrow: at 88° (yellow), 2° beside it, the signal is 29 dB down.
+# Why: A fox hunt is a search for a hidden transmitter by its direction. The two signals cancel where their paths are equal, at right angles to the line between the dipoles. The voltage follows |sin(18° · cos φ)|. Around the maximum this hardly changes: turning the antenna by 10° costs 0.1 dB. Near the null it is proportional to the angle, so in dB it falls steeply. The hunter turns the antenna until the signal is gone and then knows the line on which the transmitter lies.
+# Try: `set phase_deg 170` is one cable that is 10° too short: the null moves from 90° to 74°, and the bearing is 16° wrong.
 new
 theme dark
 tab antenna

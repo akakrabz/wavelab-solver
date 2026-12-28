@@ -1,6 +1,6 @@
 //! Outlines in the plane: straight lines, arcs and fine polylines, by arc length.
 
-use crate::plane::{away, P2};
+use crate::plane::{away, left, P2};
 use std::f64::consts::PI;
 
 /// No more than this turn from one node to the next: 12 nodes on a full circle at least.
@@ -100,7 +100,7 @@ impl Piece {
     }
 
     /// Arc length of the nearest place to p, and the distance to it.
-    pub fn locate(&self, p: P2) -> (f64, f64) {
+    fn locate(&self, p: P2) -> (f64, f64) {
         let on = |a: P2, b: P2| {
             let l = away(a, b);
             let s = ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / l;
@@ -297,6 +297,7 @@ pub fn turned(p: P2, by: f64) -> P2 {
     [c * p[0] - s * p[1], s * p[0] + c * p[1]]
 }
 
+/// Positive if they run counter-clockwise.
 pub fn area(points: &[P2]) -> f64 {
     let n = points.len();
     let one = |i: usize| {
@@ -304,6 +305,21 @@ pub fn area(points: &[P2]) -> f64 {
         a[0] * b[1] - a[1] * b[0]
     };
     0.5 * (0..n).map(one).sum::<f64>()
+}
+
+/// Even-odd rule.
+pub fn inside(polygon: &[P2], p: P2) -> bool {
+    let n = polygon.len();
+    let mut odd = false;
+    for i in 0..n {
+        let (a, b) = (polygon[i], polygon[(i + 1) % n]);
+        if (a[1] > p[1]) != (b[1] > p[1])
+            && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
+        {
+            odd = !odd;
+        }
+    }
+    odd
 }
 
 impl Loop {
@@ -443,17 +459,7 @@ impl Loop {
     }
 
     pub fn holds(&self, p: P2) -> bool {
-        let n = self.polygon.len();
-        let mut inside = false;
-        for i in 0..n {
-            let (a, b) = (self.polygon[i], self.polygon[(i + 1) % n]);
-            if (a[1] > p[1]) != (b[1] > p[1])
-                && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
-            {
-                inside = !inside;
-            }
-        }
-        inside
+        inside(&self.polygon, p)
     }
 
     /// Distance to the outline, negative inside.
@@ -570,7 +576,6 @@ impl Loop {
 
     /// Does the outline cross itself?
     pub fn tangled(&self) -> bool {
-        use crate::plane::left;
         let p = &self.polygon;
         let n = p.len();
         (0..n).any(|i| {
@@ -587,8 +592,7 @@ impl Loop {
         })
     }
 
-    pub fn crosses(&self, other: &Self) -> bool {
-        use crate::plane::left;
+    fn crosses(&self, other: &Self) -> bool {
         let (n, m) = (self.polygon.len(), other.polygon.len());
         for i in 0..n {
             let (a, b) = (self.polygon[i], self.polygon[(i + 1) % n]);

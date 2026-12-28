@@ -1,5 +1,6 @@
 # A short turns steps into pulses
-# See: A step of 10 V from 50 Ω into 1 m of shorted cable: for 2T the input has 5 V, as if the line were endless, then the echo of −5 V cancels it. What is left is a clean pulse of 10.1 ns, made by nothing but cable, as in radar and particle physics.
+# See: A 10 V step through 50 Ω into 1 m of shorted cable. The generator end (blue) has 5 V for 2T = 10.1 ns and then 0 V. T is the time one way.
+# Why: For the first 2T the generator cannot know that the cable has an end: it sees Z₀ = 50 Ω and gives half its voltage. The short reflects Γ = −1, and the echo of −5 V cancels the 5 V when it arrives, after 2 · 1 m / (0.66 · c) = 10.1 ns. It then ends in the 50 Ω of the source, so there is one pulse only. Its length is set by the cable, not by electronics: a source of short, exact pulses.
 # Try: `set transient_length 0.5` halves the cable, so T = 2.53 ns and the pulse lasts 5.05 ns.
 new
 theme dark

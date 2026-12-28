@@ -36,7 +36,7 @@ pub enum View {
 
 /// How pattern values become lengths.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Scale {
+pub(crate) enum Scale {
     Field,
     Power,
     Db,
@@ -72,7 +72,7 @@ impl Scale {
 }
 
 /// `20·log₁₀ v` with a unit.
-pub fn db_text(v: f64) -> String {
+pub(crate) fn db_text(v: f64) -> String {
     // below −180 dB is numerical dust
     if v < 1e-9 {
         "−∞ dB".into()
@@ -83,7 +83,7 @@ pub fn db_text(v: f64) -> String {
 
 /// Plane of the wave map.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Plane {
+pub(crate) enum Plane {
     Xz,
     Xy,
 }
@@ -97,7 +97,7 @@ pub enum Which {
 
 /// Which layers are visible.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Show {
+pub(crate) struct Show {
     /// Array factor (or pattern) plot.
     pub factor: bool,
     pub sketch: bool,
@@ -122,16 +122,18 @@ impl Default for Show {
 }
 
 /// Pattern numbers for one set of inputs.
-pub struct Solved {
+pub(crate) struct Solved {
     pub ant: Antenna,
     pub rad: Radiation,
     pub elev_cut: Cut,
+    /// cos γ₀ of the steered beam.
+    aim: Option<f64>,
     pub elev: CutReport,
     pub azim: CutReport,
 }
 
 impl Solved {
-    fn new(ant: Antenna, elev_cut: Cut) -> Self {
+    fn new(ant: Antenna, elev_cut: Cut, aim: Option<f64>) -> Self {
         let rad = ant.radiation();
         // deeper than this is a null
         let floor = 1e-7 * rad.peak;
@@ -139,8 +141,9 @@ impl Solved {
             ant,
             rad,
             elev_cut,
-            elev: ant.cut(&elev_cut, floor),
-            azim: ant.cut(&Cut::AZIMUTH, floor),
+            aim,
+            elev: ant.cut(&elev_cut, floor, aim),
+            azim: ant.cut(&Cut::AZIMUTH, floor, aim),
         }
     }
 
@@ -165,38 +168,38 @@ impl Solved {
 pub struct AntennaState {
     pub kind: ElementKind,
     /// Dipole length in wavelengths.
-    pub len_wl: f64,
+    pub(crate) len_wl: f64,
     /// Hertzian length; only sets R.
-    pub short_wl: f64,
+    pub(crate) short_wl: f64,
     /// Sizes of the J-pole.
-    pub j: JSize,
+    pub(crate) j: JSize,
     /// Only sizes in metres and the match of the J-pole use it.
     pub freq_hz: f64,
     pub n: usize,
-    pub spacing_wl: f64,
+    pub(crate) spacing_wl: f64,
     /// Progressive phase α, degrees.
-    pub phase_deg: f64,
+    pub(crate) phase_deg: f64,
     /// Beam angle from the axis, degrees.
-    pub steer_deg: f64,
-    pub axis: ArrayAxis,
-    pub taper: Taper,
+    pub(crate) steer_deg: f64,
+    pub(crate) axis: ArrayAxis,
+    pub(crate) taper: Taper,
     pub view: View,
-    pub scale: Scale,
-    pub floor_db: f64,
+    pub(crate) scale: Scale,
+    pub(crate) floor_db: f64,
     /// φ of the elevation cut, degrees.
     pub cut_phi_deg: f64,
     /// Cursor angle in each cut, degrees.
-    pub cursor_el: f64,
-    pub cursor_az: f64,
+    pub(crate) cursor_el: f64,
+    pub(crate) cursor_az: f64,
     /// The cursor moved last.
-    pub active: Which,
-    pub plane: Plane,
+    pub(crate) active: Which,
+    pub(crate) plane: Plane,
     /// Camera of the 3-D view, radians.
-    pub yaw: f32,
-    pub pitch: f32,
+    pub(crate) yaw: f32,
+    pub(crate) pitch: f32,
     /// Time in periods.
     pub clock: Clock,
-    pub show: Show,
+    pub(crate) show: Show,
     pub(crate) solved: Option<Rc<Solved>>,
     pub(crate) surface: Option<(Antenna, Rc<Surface>)>,
     pub(crate) wave: Option<Wave>,
@@ -239,7 +242,7 @@ impl Default for AntennaState {
 }
 
 impl AntennaState {
-    pub fn element(&self) -> Element {
+    pub(crate) fn element(&self) -> Element {
         match self.kind {
             ElementKind::Isotropic => Element::Isotropic,
             ElementKind::Hertzian => Element::Hertzian,
@@ -254,9 +257,9 @@ impl AntennaState {
         }
     }
 
-    pub fn array(&self) -> LinearArray {
+    pub(crate) fn array(&self) -> LinearArray {
         LinearArray {
-            n: self.n.clamp(1, 32),
+            n: self.n,
             spacing_wl: self.spacing_wl,
             phase: self.phase_deg.to_radians(),
             axis: self.axis,
@@ -272,14 +275,14 @@ impl AntennaState {
     }
 
     /// Free-space wavelength, metres.
-    pub fn wavelength(&self) -> f64 {
+    pub(crate) fn wavelength(&self) -> f64 {
         C0 / self.freq_hz
     }
 
     /// Plane the wave map really uses.
-    pub fn wave_plane(&self) -> Plane {
+    pub(crate) fn wave_plane(&self) -> Plane {
         // a z array lies only in x–z
-        if self.axis == ArrayAxis::Z || self.n <= 1 {
+        if self.axis == ArrayAxis::Z || self.n == 1 {
             Plane::Xz
         } else {
             self.plane
@@ -287,15 +290,16 @@ impl AntennaState {
     }
 
     /// Pattern numbers, redone on change.
-    pub fn solved(&mut self) -> Rc<Solved> {
+    pub(crate) fn solved(&mut self) -> Rc<Solved> {
         let ant = self.antenna();
         let cut = Cut::Elevation {
             phi: self.cut_phi_deg.to_radians(),
         };
+        let aim = self.steered_lobe().map(|l| l.1).filter(|_| self.n > 1);
         match &self.solved {
-            Some(s) if s.ant == ant && s.elev_cut == cut => s.clone(),
+            Some(s) if s.ant == ant && s.elev_cut == cut && s.aim == aim => s.clone(),
             _ => {
-                let s = Rc::new(Solved::new(ant, cut));
+                let s = Rc::new(Solved::new(ant, cut, aim));
                 self.solved = Some(s.clone());
                 s
             }
@@ -303,7 +307,7 @@ impl AntennaState {
     }
 
     /// Set α to aim at `steer_deg`.
-    pub fn apply_steer(&mut self) {
+    pub(crate) fn apply_steer(&mut self) {
         let alpha = self.array().phase_for(self.steer_deg.to_radians());
         self.phase_deg = alpha.to_degrees();
     }
@@ -312,14 +316,14 @@ impl AntennaState {
     ///
     /// `m` and `cosγ₀`. Wide spacing gives
     /// several; the steer slider picks.
-    pub fn steered_lobe(&self) -> Option<(i32, f64)> {
+    pub(crate) fn steered_lobe(&self) -> Option<(i32, f64)> {
         self.array().lobe_near(self.steer_deg.to_radians())
     }
 
     /// Make `steer_deg` follow α and d.
     ///
     /// Stays with the lobe being steered.
-    pub fn sync_steer(&mut self) {
+    pub(crate) fn sync_steer(&mut self) {
         // none visible: clamp to end-fire
         let clamped = -self.phase_deg.to_radians() / self.array().kd();
         let c = self.steered_lobe().map_or(clamped, |l| l.1);
@@ -327,7 +331,7 @@ impl AntennaState {
     }
 
     /// Direction under a cut's cursor.
-    pub fn cursor(&self, which: Which) -> Direction {
+    pub(crate) fn cursor(&self, which: Which) -> Direction {
         match which {
             Which::Elevation => Cut::Elevation {
                 phi: self.cut_phi_deg.to_radians(),
@@ -430,5 +434,23 @@ mod tests {
         assert!(!Rc::ptr_eq(&a, &c));
         assert!((c.rad.peak - 2.0).abs() < 1e-9);
         assert!((a.level(Direction::new(std::f64::consts::FRAC_PI_2, 0.0)) - 1.0).abs() < 1e-9);
+    }
+
+    /// 1 λ apart α = 0 sends to 0°, 90° and 180°: the slider says which beam is meant.
+    #[test]
+    fn the_steered_beam_is_measured() {
+        let mut st = AntennaState {
+            n: 8,
+            spacing_wl: 1.0,
+            ..Default::default()
+        };
+        for (steer, width) in [(90.0, 6.4), (0.0, 38.4), (180.0, 38.4), (90.0, 6.4)] {
+            st.steer_deg = steer;
+            let azim = &st.solved().azim;
+            let at = azim.peak_angle.to_degrees();
+            assert!((at - steer).abs() < 1e-4, "{steer}: {at}");
+            let got = azim.hpbw().unwrap().to_degrees();
+            assert!((got - width).abs() < 0.05, "{steer}: {got}");
+        }
     }
 }

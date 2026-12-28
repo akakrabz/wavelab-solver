@@ -3,19 +3,30 @@
 use super::apart;
 use super::heights::{self, Source};
 use super::model::{self, Move};
-use super::outline::{self, area, bounds, far, inside, Curve, P2};
+use super::outline::{self, bounds, Curve};
 use super::sexpr::{Node, Reader};
-use super::Options;
+use crate::curve::{area, inside, Loop};
+use crate::plane::{away, P2};
 use crate::{Part, Port, Scene, Shape, V3};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 const MM: f64 = 1e-3;
 /// Boards have nothing further out than 10 m.
 const WORLD: f64 = 1e4;
-/// The outline follows the drawn one within this.
+/// The outline follows the drawn one within this, if that takes no more than `CORNERS`.
 const COARSE: f64 = 0.05;
+const CORNERS: usize = 3000;
+/// Most points of all lines on Edge.Cuts. Joining lines takes longer than drawing them, so each
+/// counts for `PIECE` at least.
+const POINTS: usize = 1_000_000;
+const PIECE: usize = 10;
+/// Parts lower than this are in the scene but off, metres.
+const LOW: f64 = 1e-3;
+/// Points of 3-D models that are kept.
+const MODELS: usize = 20_000_000;
 
 /// Turns counter-clockwise by degrees; exact for quarter turns.
 fn turned(p: P2, degrees: f64) -> P2 {
@@ -63,7 +74,7 @@ fn drawing(n: &Node) -> Option<Curve> {
         },
         "circle" => {
             let c = point(n, "center")?;
-            Curve::circle(c, far(c, end()?))
+            Curve::circle(c, away(c, end()?))
         }
         "rect" => rectangle(start()?, end()?, scalar(n, "radius").unwrap_or(0.0)),
         "poly" => Curve::loops(points(n.find("pts")?)),
@@ -131,6 +142,9 @@ fn rectangle(a: P2, b: P2, r: f64) -> Curve {
 fn points(pts: &Node) -> Vec<P2> {
     let mut out = Vec::new();
     for n in pts.list() {
+        if out.len() > POINTS {
+            break;
+        }
         match n.head() {
             "xy" => {
                 if let [x, y, ..] = n.numbers()[..] {
@@ -169,6 +183,34 @@ struct Model<'a> {
     inner: Option<&'a Node<'a>>,
 }
 
+/// What a layer shows of a part: how far its lines reach, and the largest circle.
+#[derive(Default)]
+struct Layer {
+    span: Option<(P2, P2)>,
+    circle: Option<(P2, f64)>,
+}
+
+impl Layer {
+    fn add(&mut self, c: &Curve) {
+        let ends = self.span.iter().flat_map(|(lo, hi)| [lo, hi]);
+        self.span = bounds(ends.chain(&c.points));
+        let larger = |c: &(P2, f64)| self.circle.is_none_or(|old| c.1 >= old.1);
+        self.circle = c.circle.filter(larger).or(self.circle);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.span.is_none()
+    }
+
+    /// Middle, width and depth.
+    fn extent(&self) -> Option<(P2, f64, f64)> {
+        let (a, b) = self.span?;
+        let (w, d) = (b[0] - a[0], b[1] - a[1]);
+        let mid = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
+        (w > 0.2 && d > 0.2).then_some((mid, w, d))
+    }
+}
+
 struct Foot<'a> {
     reference: String,
     value: String,
@@ -181,10 +223,11 @@ struct Foot<'a> {
     fitted: bool,
     /// Not in the list of parts to place, or on the board only.
     no_part: bool,
-    fab: Vec<Curve>,
-    yard: Vec<Curve>,
-    silk: Vec<Curve>,
-    cuts: Vec<Curve>,
+    fab: Layer,
+    yard: Layer,
+    silk: Layer,
+    /// Its lines on Edge.Cuts.
+    cuts: Vec<&'a Node<'a>>,
     pads: Vec<Pad>,
     models: Vec<Model<'a>>,
     said: Option<f64>,
@@ -226,9 +269,9 @@ impl<'a> Foot<'a> {
             bottom: n.value("layer") == Some("B.Cu"),
             fitted: !attr("dnp") && !flag(n, "dnp"),
             no_part: attr("exclude_from_pos_files") || attr("board_only"),
-            fab: Vec::new(),
-            yard: Vec::new(),
-            silk: Vec::new(),
+            fab: Layer::default(),
+            yard: Layer::default(),
+            silk: Layer::default(),
             cuts: Vec::new(),
             pads: Vec::new(),
             models: Vec::new(),
@@ -245,13 +288,18 @@ impl<'a> Foot<'a> {
                 let layers = c.find("layer").or(c.find("layers"));
                 let layer = layers.and_then(Node::word).unwrap_or("");
                 let place = match layer {
-                    "Edge.Cuts" => &mut out.cuts,
+                    "Edge.Cuts" => {
+                        out.cuts.push(c);
+                        continue;
+                    }
                     l if l.ends_with(".Fab") => &mut out.fab,
                     l if l.ends_with(".CrtYd") || l.ends_with(".Courtyard") => &mut out.yard,
                     l if l.ends_with(".SilkS") || l.ends_with(".Silkscreen") => &mut out.silk,
                     _ => continue,
                 };
-                place.extend(drawing(c).filter(|d| !d.points.is_empty()));
+                if let Some(curve) = drawing(c) {
+                    place.add(&curve);
+                }
             } else if head == "pad" {
                 out.pads.extend(pad(c, out.angle, version));
             } else if head == "model" {
@@ -363,7 +411,7 @@ impl<'a> Foot<'a> {
 fn pad(n: &Node, turn: f64, version: f64) -> Option<Pad> {
     let at = n.find("at")?.numbers();
     let (x, y) = (*at.first()?, *at.get(1)?);
-    let size = n.point("size")?;
+    let size = n.point("size").and_then(sane)?;
     // from KiCad 11 on the angle is the pad's own, before it includes the footprint's
     let own = at.get(2).copied().unwrap_or(0.0);
     let angle = if version >= 20_260_616.0 {
@@ -403,12 +451,6 @@ enum Body {
 
 /// The body's plan and the layer it was read from.
 fn body(f: &Foot) -> Option<(Body, &'static str)> {
-    let extent = |c: &[Curve]| {
-        let b = bounds(c.iter().flat_map(|c| &c.points))?;
-        let (w, d) = (b.1[0] - b.0[0], b.1[1] - b.0[1]);
-        let mid = [0.5 * (b.0[0] + b.1[0]), 0.5 * (b.0[1] + b.1[1])];
-        (w > 0.2 && d > 0.2).then_some((mid, w, d))
-    };
     let pads = || {
         let corners = f.pads.iter().flat_map(|p| {
             [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)].map(|(i, j)| {
@@ -416,15 +458,19 @@ fn body(f: &Foot) -> Option<(Body, &'static str)> {
                 [p.at[0] + q[0], p.at[1] + q[1]]
             })
         });
-        let all: Vec<P2> = corners.collect();
-        extent(&[Curve::open(all)])
+        let mut all = Layer::default();
+        all.add(&Curve::open(corners.collect()));
+        all.extent()
     };
     // the yard keeps 0.25 mm clear of the body on every side as a rule
-    let yard = || extent(&f.yard).map(|(c, w, d)| (c, (w - 0.5).max(0.3), (d - 0.5).max(0.3)));
-    let (at, w, d, from) = (extent(&f.fab).map(|(c, w, d)| (c, w, d, "drawing")))
-        .or_else(|| yard().map(|(c, w, d)| (c, w, d, "courtyard")))
-        .or_else(|| pads().map(|(c, w, d)| (c, w, d, "pads")))
-        .or_else(|| extent(&f.silk).map(|(c, w, d)| (c, w, d, "silk screen")))?;
+    let yard = || {
+        let (c, w, d) = f.yard.extent()?;
+        Some((c, (w - 0.5).max(0.3), (d - 0.5).max(0.3)))
+    };
+    let ((at, w, d), from) = (f.fab.extent().map(|e| (e, "drawing")))
+        .or_else(|| yard().map(|e| (e, "courtyard")))
+        .or_else(|| pads().map(|e| (e, "pads")))
+        .or_else(|| f.silk.extent().map(|e| (e, "silk screen")))?;
 
     // the drawing of a lying round part has its wires on it
     let lying = f.name().contains("Axial") && f.name().contains("Horizontal");
@@ -434,11 +480,7 @@ fn body(f: &Foot) -> Option<(Body, &'static str)> {
         _ => (w, d),
     };
 
-    let round = |c: &[Curve]| {
-        let all = c.iter().filter_map(|c| c.circle);
-        all.max_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(c, r)| (c, 2.0 * r))
-    };
+    let round = |l: &Layer| l.circle.map(|(c, r)| (c, 2.0 * r));
     let name = f.name();
     let named = heights::named_can(name);
     let wide = w.max(d);
@@ -465,14 +507,15 @@ struct Models<'a> {
     libraries: Vec<PathBuf>,
     named: HashMap<String, String>,
     board: Option<&'a Node<'a>>,
-    read: HashMap<String, Option<std::rc::Rc<Vec<V3>>>>,
+    read: HashMap<String, Option<Rc<Vec<V3>>>>,
+    /// Points in `read`.
+    kept: usize,
     found: usize,
     missing: usize,
 }
 
 impl<'a> Models<'a> {
-    fn new(path: &Path, options: &Options, board: Option<&'a Node<'a>>) -> Self {
-        let mut libraries = options.models.clone();
+    fn new(path: &Path, board: Option<&'a Node<'a>>) -> Self {
         let fixed = [
             "/usr/share/kicad/3dmodels",
             "/usr/local/share/kicad/3dmodels",
@@ -485,14 +528,14 @@ impl<'a> Models<'a> {
         let env = std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v)));
         let told = named.iter().map(|(k, v)| (k.clone(), v.into()));
         let ours = env.chain(told).filter(|(k, _)| k.ends_with("_3DMODEL_DIR"));
-        libraries.extend(ours.map(|(_, v)| PathBuf::from(v)));
-        libraries.extend(fixed.map(PathBuf::from));
+        let ours: Vec<PathBuf> = ours.map(|(_, v)| PathBuf::from(v)).collect();
         Self {
             folder: path.parent().map(Path::to_path_buf).unwrap_or_default(),
-            libraries,
+            libraries: ours.into_iter().chain(fixed.map(PathBuf::from)).collect(),
             named,
             board,
             read: HashMap::new(),
+            kept: 0,
             found: 0,
             missing: 0,
         }
@@ -528,42 +571,44 @@ impl<'a> Models<'a> {
         out.iter().flat_map(with).collect()
     }
 
-    fn points(&mut self, m: &Model) -> Option<std::rc::Rc<Vec<V3>>> {
-        if let Some(inner) = m.path.strip_prefix("kicad-embed://") {
-            let files = [m.inner, self.board];
-            let file = files
-                .into_iter()
-                .flatten()
-                .flat_map(|f| f.all("file"))
-                // the footprint often names the file only, the board holds it
-                .find(|f| f.value("name") == Some(inner) && f.find("data").is_some())?;
-            let sum = file.value("checksum").unwrap_or("");
-            let key = format!("{inner} {sum}");
-            if let Some(known) = self.read.get(&key) {
-                return known.clone();
-            }
-            // the data may be one word or one per line
-            let data: String = file.find("data").map_or(String::new(), |d| {
-                d.list().iter().skip(1).filter_map(Node::text).collect()
-            });
-            let bytes = model::embedded(&data).ok();
-            let p = bytes.and_then(|b| model::points(inner, &b).ok());
-            let p = p.map(std::rc::Rc::new);
-            self.read.insert(key, p.clone());
-            return p;
-        }
-        if let Some(known) = self.read.get(&m.path) {
+    /// A file kept in the footprint or in the board, by its name.
+    fn embedded(&self, m: &Model<'a>, name: &str) -> Option<&'a Node<'a>> {
+        let files = [m.inner, self.board].into_iter().flatten();
+        // the footprint often names the file only, the board holds it
+        files
+            .flat_map(|f| f.all("file"))
+            .find(|f| f.value("name") == Some(name) && f.find("data").is_some())
+    }
+
+    fn points(&mut self, m: &Model<'a>) -> Option<Rc<Vec<V3>>> {
+        let inner = m.path.strip_prefix("kicad-embed://");
+        let file = inner.map(|name| self.embedded(m, name));
+        let sum = file.flatten().and_then(|f| f.value("checksum"));
+        let key = format!("{} {}", m.path, sum.unwrap_or(""));
+        if let Some(known) = self.read.get(&key) {
             return known.clone();
         }
-        let file = self.places(&m.path).into_iter().find(|p| p.is_file());
-        let p = file.and_then(|f| model::read(&f).ok());
-        let p = p.map(std::rc::Rc::new);
-        self.read.insert(m.path.clone(), p.clone());
-        p
+        let found = match (inner, file) {
+            _ if self.kept > MODELS => None,
+            (Some(name), Some(file)) => file.and_then(|f| {
+                // the data may be one word or one per line
+                let data = f.find("data")?.list().iter().skip(1);
+                let data: String = data.filter_map(Node::text).collect();
+                model::points(name, &model::embedded(&data).ok()?).ok()
+            }),
+            _ => {
+                let file = self.places(&m.path).into_iter().find(|p| p.is_file());
+                file.and_then(|f| model::read(&f).ok())
+            }
+        };
+        self.kept += found.as_ref().map_or(0, Vec::len);
+        let found = found.map(Rc::new);
+        self.read.insert(key, found.clone());
+        found
     }
 
     /// The highest point of a footprint's models above its face of the board, millimetres.
-    fn top(&mut self, f: &Foot) -> Option<f64> {
+    fn top(&mut self, f: &Foot<'a>) -> Option<f64> {
         let mut top: Option<f64> = None;
         for m in &f.models {
             let Some(p) = self.points(m) else {
@@ -675,13 +720,13 @@ pub struct Found {
     pub centre: P2,
 }
 
-pub fn read_board(path: &Path, options: &Options) -> Result<Found, String> {
+pub fn read_board(path: &Path) -> Result<Found, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let text = String::from_utf8_lossy(&bytes);
-    from_text(&text, path, options).map_err(|e| format!("{}: {e}", path.display()))
+    from_text(&text, path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-pub fn from_text(text: &str, path: &Path, options: &Options) -> Result<Found, String> {
+fn from_text(text: &str, path: &Path) -> Result<Found, String> {
     let file = read(text)?;
     let mut notes = Vec::new();
     let feet: Vec<Foot> = file
@@ -690,99 +735,37 @@ pub fn from_text(text: &str, path: &Path, options: &Options) -> Result<Found, St
         .filter(|n| matches!(n.head(), "footprint" | "module"))
         .filter_map(|n| Foot::new(n, file.version))
         .collect();
-
-    // the edge
-    let mut cuts: Vec<Curve> = Vec::new();
-    for n in &file.items {
-        if n.head().starts_with("gr_") && n.value("layer") == Some("Edge.Cuts") {
-            cuts.extend(drawing(n));
-        }
-    }
-    for f in &feet {
-        cuts.extend(f.cuts.iter().map(|c| Curve {
-            points: c.points.iter().map(|&p| f.place(p)).collect(),
-            closed: c.closed,
-            circle: c.circle.map(|(c, r)| (f.place(c), r)),
-        }));
-    }
-    let thickness = file
-        .items
-        .iter()
-        .find(|n| n.head() == "general")
-        .and_then(|g| scalar(g, "thickness"))
-        .filter(|t| (0.05..=20.0).contains(t));
-    if thickness.is_none() {
-        notes.push("The file does not say how thick the board is: 1.6 mm taken.".into());
-    }
-    let (edge, holes) = edge(cuts, &feet, &mut notes)?;
-    let (lo, hi) = bounds(&edge).ok_or("the board has no size")?;
-    let mid = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])];
-    let (width, depth) = (hi[0] - lo[0], hi[1] - lo[1]);
-    if width < 1.0 || depth < 1.0 {
-        return Err(format!(
-            "the board edge is only {} x {} mm",
-            short(width),
-            short(depth)
-        ));
-    }
-    let corner = outline::rounded_rectangle(&edge);
-    let outline = match corner {
-        Some(_) => Vec::new(),
-        None => {
-            let few = outline::simplify(&edge, COARSE);
-            let one = |p: &P2| [(p[0] - mid[0]) / width, (p[1] - mid[1]) / depth];
-            few.iter().map(one).collect()
-        }
-    };
-    let thick = thickness.unwrap_or(1.6);
-    let corner = corner.unwrap_or(0.0);
-    let shape = match (outline.len(), corner > 0.0) {
-        (0, false) => "a rectangle".to_string(),
-        (0, true) => format!("corners rounded by {} mm", short(corner)),
-        (n, _) => format!("an outline of {n} points"),
-    };
-    let size = [width, depth, thick].map(short).join(" x ");
-    notes.insert(0, format!("Board {size} mm, {shape}."));
-    let board = Shape::Board {
-        width: width * MM,
-        depth: depth * MM,
-        thickness: thick * MM,
-        corner: corner * MM,
-        outline,
-    };
+    let (edge, holes) = edge(&file, &feet, &mut notes)?;
+    let (board, mid) = board(&file, &edge, &mut notes)?;
     let mut scene = Scene {
-        parts: vec![Part::new("board", board, 0.0, 0.0)],
+        parts: vec![board],
         ports: Vec::new(),
     };
 
     let inner = file.items.iter().find(|n| n.head() == "embedded_files");
-    let mut models = Models::new(path, options, inner);
+    let mut models = Models::new(path, inner);
     let mut all = Parts {
-        taken: HashSet::from(["board".to_string()]),
+        taken: HashMap::from([("board".to_string(), 2)]),
         ..Parts::default()
     };
     let mut ears: Vec<Ear> = Vec::new();
     for f in &feet {
-        if f.is_nothing() {
-            all.nothing += 1;
-            continue;
-        }
-        let Some((plan, from)) = body(f) else {
+        let Some((plan, from)) = body(f).filter(|_| !f.is_nothing()) else {
             all.nothing += 1;
             continue;
         };
-        let part = all.add(f, plan, from, mid, &mut models, options);
+        let part = all.add(f, plan, from, mid, &mut models);
         if f.is_microphone() {
-            ears.push(Ear::new(f, &part, &holes, mid));
+            ears.push(Ear::new(f, scene.parts.len(), &part, &holes, mid));
         }
         scene.parts.push(part);
-    }
-    if scene.parts.len() > usize::from(u16::MAX) {
-        return Err("the board has more than 65,535 parts".into());
+        if scene.parts.len() > usize::from(u16::MAX) {
+            return Err("the board has more than 65,535 parts".into());
+        }
     }
     listen(&mut scene, ears, &mut notes);
     let changes = apart::make_room(&mut scene);
-    all.tell(&scene, &models, options, &mut notes);
+    all.tell(&scene, &models, &mut notes);
     room(&changes, &mut notes);
     over_the_edge(&scene, &edge, mid, &mut notes);
     cut_outs(&holes, &scene, mid, &mut notes);
@@ -793,12 +776,101 @@ pub fn from_text(text: &str, path: &Path, options: &Options) -> Result<Found, St
     })
 }
 
+/// The board as a part, and its middle in the file.
+fn board(file: &File, edge: &[P2], notes: &mut Vec<String>) -> Result<(Part, P2), String> {
+    let general = file.items.iter().find(|n| n.head() == "general");
+    let thickness = general
+        .and_then(|g| scalar(g, "thickness"))
+        .filter(|t| (0.05..=20.0).contains(t));
+    if thickness.is_none() {
+        notes.insert(
+            0,
+            "The file does not say how thick the board is: 1.6 mm taken.".into(),
+        );
+    }
+    let thick = thickness.unwrap_or(1.6);
+    let (lo, hi) = bounds(edge).ok_or("the board has no size")?;
+    let mid = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])];
+    let (width, depth) = (hi[0] - lo[0], hi[1] - lo[1]);
+    if width < 1.0 || depth < 1.0 {
+        return Err(format!(
+            "the board edge is only {} x {} mm",
+            short(width),
+            short(depth)
+        ));
+    }
+    let round = outline::rounded_rectangle(edge);
+    let corner = round.unwrap_or(0.0);
+    let mut outline = Vec::new();
+    if round.is_none() {
+        let one = |p: &P2| [(p[0] - mid[0]) / width, (p[1] - mid[1]) / depth];
+        outline.extend(corners(edge).iter().map(one));
+    }
+    let shape = match (outline.len(), corner > 0.0) {
+        (0, false) => "a rectangle".to_string(),
+        (0, true) => format!("corners rounded by {} mm", short(corner)),
+        (n, _) => format!("an outline of {n} points"),
+    };
+    let size = [width, depth, thick].map(short).join(" x ");
+    notes.insert(0, format!("Board {size} mm, {shape}."));
+    let shape = Shape::Board {
+        width: width * MM,
+        depth: depth * MM,
+        thickness: thick * MM,
+        corner: corner * MM,
+        outline,
+    };
+    Ok((Part::new("board", shape, 0.0, 0.0), mid))
+}
+
+/// The corners of an outline that matter.
+fn corners(edge: &[P2]) -> Vec<P2> {
+    let mut off = COARSE;
+    loop {
+        let few = outline::simplify(edge, off);
+        if few.len() <= CORNERS {
+            return few;
+        }
+        off *= 2.0;
+    }
+}
+
+/// All that is drawn on Edge.Cuts, on the board and in footprints.
+fn cuts(file: &File, feet: &[Foot]) -> Result<Vec<Curve>, String> {
+    let own = file.items.iter().map(|n| (n, None));
+    let own =
+        own.filter(|(n, _)| n.head().starts_with("gr_") && n.value("layer") == Some("Edge.Cuts"));
+    let theirs = feet
+        .iter()
+        .flat_map(|f| f.cuts.iter().map(move |n| (*n, Some(f))));
+    let mut out = Vec::new();
+    let mut count = 0;
+    for (n, foot) in own.chain(theirs) {
+        let Some(mut c) = drawing(n) else { continue };
+        if let Some(f) = foot {
+            c.points.iter_mut().for_each(|p| *p = f.place(*p));
+            c.circle = c.circle.map(|(c, r)| (f.place(c), r));
+        }
+        count += c.points.len().max(PIECE);
+        if count > POINTS {
+            return Err(
+                "the board edge has too many lines to follow: more than 100,000, or \
+                        1,000,000 points"
+                    .into(),
+            );
+        }
+        out.push(c);
+    }
+    Ok(out)
+}
+
 /// The board's edge, and the closed cuts inside it.
 fn edge(
-    cuts: Vec<Curve>,
+    file: &File,
     feet: &[Foot],
     notes: &mut Vec<String>,
 ) -> Result<(Vec<P2>, Vec<Curve>), String> {
+    let cuts = cuts(file, feet)?;
     let drawn = bounds(cuts.iter().flat_map(|c| &c.points));
     let joined = outline::join(cuts);
     let mut loops = joined.loops.into_iter();
@@ -850,7 +922,9 @@ fn edge(
             count(others.len(), "board outline", "board outlines")
         ));
     }
-    if edge.len() < 3000 && outline::crosses_itself(&outline::simplify(&edge, COARSE)) {
+    // as the mesher will see it
+    let sound = || Loop::free(&corners(&edge)).is_ok_and(|l| !l.tangled());
+    if outline::rounded_rectangle(&edge).is_none() && !sound() {
         notes.push("The board edge crosses itself: the rectangle round it is taken.".into());
         let (a, b) = bounds(&edge).ok_or("the board has no size")?;
         return Ok((rectangle(a, b, 0.0).points, holes));
@@ -861,7 +935,8 @@ fn edge(
 /// What is counted and guessed while parts are read.
 #[derive(Default)]
 struct Parts {
-    taken: HashSet<String>,
+    /// Names in use, and the number that the next part of that name gets.
+    taken: HashMap<String, u32>,
     nothing: usize,
     /// By package and height in µm: the parts whose height is a guess, and why.
     guessed: BTreeMap<(String, i64), Vec<String>>,
@@ -873,7 +948,6 @@ struct Parts {
     low: Vec<String>,
     unfitted: Vec<String>,
     rough: Vec<String>,
-    cans: Vec<String>,
     /// Electrolytic cans with a guessed height.
     tall: HashSet<String>,
 }
@@ -902,22 +976,23 @@ impl Parts {
             name += if ear { "_body" } else { "_part" };
         }
         let mut free = name.clone();
-        let mut k = 2;
-        while !self.taken.insert(free.clone()) {
+        let mut k = self.taken.get(&name).copied().unwrap_or(2);
+        while self.taken.contains_key(&free) {
             free = format!("{name}_{k}");
             k += 1;
         }
+        self.taken.insert(name, k);
+        self.taken.entry(free.clone()).or_insert(2);
         free
     }
 
-    fn add(
+    fn add<'a>(
         &mut self,
-        f: &Foot,
+        f: &Foot<'a>,
         plan: Body,
         from: &str,
         mid: P2,
-        models: &mut Models,
-        options: &Options,
+        models: &mut Models<'a>,
     ) -> Part {
         let ear = f.is_microphone();
         let name = self.name(f, ear);
@@ -935,7 +1010,6 @@ impl Parts {
             a => (w, d, a.to_radians()),
         };
         let shape = if is_can {
-            self.cans.push(name.clone());
             Shape::Can {
                 diameter: w * MM,
                 height: high * MM,
@@ -950,7 +1024,7 @@ impl Parts {
         let mut part = Part::new(&name, shape, (q[0] - mid[0]) * MM, (q[1] - mid[1]) * MM);
         part.turn = if is_can { 0.0 } else { turn };
         part.bottom = f.bottom;
-        part.on = f.fitted && high * MM >= options.low;
+        part.on = f.fitted && high * MM >= LOW;
         if !f.fitted {
             self.unfitted.push(name.clone());
         } else if !part.on {
@@ -963,7 +1037,7 @@ impl Parts {
                     self.guessed.entry(key).or_default().push(name.clone());
                 }
                 Source::Table => self.table.push(name.clone()),
-                _ => {}
+                Source::Known => {}
             }
             if from == "pads" || from == "silk screen" {
                 self.rough.push(name);
@@ -972,16 +1046,16 @@ impl Parts {
         part
     }
 
-    fn height(
+    fn height<'a>(
         &mut self,
-        f: &Foot,
+        f: &Foot<'a>,
         name: &str,
         can: bool,
         (w, d): (f64, f64),
-        models: &mut Models,
+        models: &mut Models<'a>,
     ) -> (f64, Source) {
         if let Some(h) = f.said {
-            return (h, Source::Said);
+            return (h, Source::Known);
         }
         let package = f.name();
         // KiCad 10 writes "diameter=12.5mm, height=20mm" into a footprint's text
@@ -997,7 +1071,7 @@ impl Parts {
                     self.differ
                         .push(format!("{name} (model {}, name {})", short(h), short(n)));
                 }
-                return (h, Source::Model);
+                return (h, Source::Known);
             }
             self.stand_in.push(name.to_string());
         }
@@ -1005,7 +1079,7 @@ impl Parts {
             if in_name.is_none() && can {
                 self.told.push(format!("{name} {}", short(h)));
             }
-            return (h, Source::Name);
+            return (h, Source::Known);
         }
         let electrolytic = package.contains("CP_") || heights::named_can(package);
         let tantalum = package.contains("Tantal");
@@ -1023,7 +1097,7 @@ impl Parts {
         }
     }
 
-    fn tell(&self, scene: &Scene, models: &Models, options: &Options, notes: &mut Vec<String>) {
+    fn tell(&self, scene: &Scene, models: &Models, notes: &mut Vec<String>) {
         let parts = scene.parts.len() - 1;
         let on = scene.parts.iter().skip(1).filter(|p| p.on).count();
         let below = scene.parts.iter().filter(|p| p.on && p.bottom).count();
@@ -1036,19 +1110,18 @@ impl Parts {
             line += &format!("; {n} without a body left out (holes, marks, texts)");
         }
         notes.push(line + ".");
-        if !self.cans.is_empty() {
-            let size = |n: &String| {
-                let p = scene.parts.iter().find(|p| p.name == *n)?;
-                let Shape::Can { diameter, height } = p.shape else {
-                    return None;
-                };
-                let s = [diameter, height].map(|v| short(v / MM)).join(" x ");
-                Some(format!("{n} ({s})"))
+        let can = |p: &Part| {
+            let Shape::Can { diameter, height } = p.shape else {
+                return None;
             };
-            let all: Vec<String> = self.cans.iter().filter_map(size).collect();
+            let s = [diameter, height].map(|v| short(v / MM)).join(" x ");
+            Some(format!("{} ({s})", p.name))
+        };
+        let cans: Vec<String> = scene.parts.iter().filter_map(can).collect();
+        if !cans.is_empty() {
             notes.push(format!(
                 "Round parts, diameter x height in mm: {}.",
-                some(&all)
+                some(&cans)
             ));
         }
         let tall = |names: &[String]| self.tall.contains(&names[0]);
@@ -1115,7 +1188,7 @@ impl Parts {
             notes.push(format!(
                 "{} lower than {} mm switched off, sound at 40 kHz hardly sees them: {}.",
                 count(self.low.len(), "part", "parts"),
-                short(options.low / MM),
+                short(LOW / MM),
                 some(&self.low)
             ));
         }
@@ -1130,7 +1203,8 @@ impl Parts {
 
 /// A microphone before it has its number.
 struct Ear {
-    body: String,
+    /// Its part, by number.
+    body: usize,
     reference: String,
     at: P2,
     radius: f64,
@@ -1149,7 +1223,7 @@ enum Hole {
 }
 
 impl Ear {
-    fn new(f: &Foot, part: &Part, holes: &[Curve], mid: P2) -> Self {
+    fn new(f: &Foot, body: usize, part: &Part, holes: &[Curve], mid: P2) -> Self {
         let centre = [part.x / MM + mid[0], part.y / MM + mid[1]];
         let (w, d) = match part.shape {
             Shape::Block { width, depth, .. } => (width / MM, depth / MM),
@@ -1158,7 +1232,7 @@ impl Ear {
         };
         let reach = 0.5 * w.hypot(d) + 0.3;
         // a ring with a pad in its middle is a contact, not a sound hole
-        let solder = |c: P2, r: f64| f.pads.iter().any(|p| p.ring.is_none() && far(p.at, c) < r);
+        let solder = |c: P2, r: f64| f.pads.iter().any(|p| p.ring.is_none() && away(p.at, c) < r);
         let mut rings = f.pads.iter().filter_map(|p| p.ring);
         let ring = rings.find(|&(c, r)| !solder(c, r) || f.pads.iter().any(|p| p.drill > 0.0));
         let ring = ring.map(|(c, r)| (f.place(c), r));
@@ -1173,21 +1247,21 @@ impl Ear {
         let cut = holes.iter().filter_map(|c| c.circle);
         let cut = cut.map(|(c, r)| (c, r, false));
         let near = |h: &(P2, f64, bool)| {
-            far(h.0, centre) <= reach
+            away(h.0, centre) <= reach
                 && h.1 <= 1.6
-                && (!h.2 || ring.is_some_and(|r| far(r.0, h.0) < 0.3))
+                && (!h.2 || ring.is_some_and(|r| away(r.0, h.0) < 0.3))
         };
         let best = own
             .chain(cut)
             .filter(near)
-            .min_by(|a, b| far(a.0, aim).total_cmp(&far(b.0, aim)));
+            .min_by(|a, b| away(a.0, aim).total_cmp(&away(b.0, aim)));
         let (at, radius, how) = match (best, ring) {
             (Some((c, r, _)), _) => (c, r, Hole::Drilled),
             (None, Some((c, r))) => (c, r.min(0.5), Hole::Ring),
             (None, None) => (centre, 0.25, Hole::Lid),
         };
         Ear {
-            body: part.name.clone(),
+            body,
             reference: f.reference.to_lowercase(),
             at: [at[0] - mid[0], at[1] - mid[1]],
             radius,
@@ -1246,9 +1320,7 @@ fn listen(scene: &mut Scene, mut ears: Vec<Ear>, notes: &mut Vec<String>) {
         });
         // a body on top of its own port would stop it
         if e.how == Hole::Lid {
-            if let Some(p) = scene.parts.iter_mut().find(|p| p.name == e.body) {
-                p.on = false;
-            }
+            scene.parts[e.body].on = false;
         }
     }
     let refs: Vec<String> = ears.iter().map(|e| e.reference.clone()).collect();
@@ -1258,7 +1330,7 @@ fn listen(scene: &mut Scene, mut ears: Vec<Ear>, notes: &mut Vec<String>) {
         format!("{n} microphones, {order}: m1 to m{n} are {}", row(&refs))
     };
     if line && n > 1 {
-        let step: Vec<f64> = ears.windows(2).map(|w| far(w[0].at, w[1].at)).collect();
+        let step: Vec<f64> = ears.windows(2).map(|w| away(w[0].at, w[1].at)).collect();
         let (lo, hi) = (
             step.iter().copied().fold(f64::MAX, f64::min),
             step.iter().copied().fold(0.0, f64::max),
@@ -1266,7 +1338,7 @@ fn listen(scene: &mut Scene, mut ears: Vec<Ear>, notes: &mut Vec<String>) {
         text += &if hi - lo < 0.02 {
             format!(
                 "; {} mm apart",
-                short(far(ears[0].at, ears[n - 1].at) / (n - 1) as f64)
+                short(away(ears[0].at, ears[n - 1].at) / (n - 1) as f64)
             )
         } else {
             format!("; {} to {} mm apart", short(lo), short(hi))
@@ -1397,12 +1469,7 @@ mod tests {
     }
 
     fn open(text: &str) -> Result<(Scene, Vec<String>), String> {
-        let options = Options {
-            // nothing of this computer's own library
-            models: vec![PathBuf::from("/nonexistent")],
-            ..Options::default()
-        };
-        from_text(text, Path::new("a.kicad_pcb"), &options).map(|f| (f.scene, f.notes))
+        from_text(text, Path::new("a.kicad_pcb")).map(|f| (f.scene, f.notes))
     }
 
     fn near(a: f64, mm: f64) -> bool {
@@ -1488,6 +1555,44 @@ mod tests {
         let said = eleven.replace("(height 7.5)", "(property \"Height\" \"3.3mm\")");
         let (s, _) = open(&board(&said)).unwrap();
         assert!(near(s.get("u1.height").unwrap(), 3.3));
+    }
+
+    /// What is read can be meshed: a circle, whose corners are as round as they can be, and an edge
+    /// that touches itself.
+    #[test]
+    fn strange_edges_make_boards() {
+        let with = |edge: &str| {
+            let edge = format!("(gr_{edge} (layer \"Edge.Cuts\"))");
+            let text = format!("(kicad_pcb (version 1) (general (thickness 1.2)) {edge})");
+            let (s, notes) = open(&text).unwrap();
+            let volume = crate::mesh(&s, &crate::Detail::even(2e-3))
+                .unwrap()
+                .volume();
+            (volume / MM.powi(3) / 1.2, notes.join("\n"))
+        };
+        for r in [15.0, 15.003, 15.0049] {
+            let (area, notes) = with(&format!("circle (center 100 100) (end {} 100)", 100.0 + r));
+            assert!((area / (PI * r * r) - 1.0).abs() < 5e-3, "{area}");
+            assert!(notes.contains("corners rounded by 15"), "{notes}");
+        }
+        let (area, notes) = with("poly (pts (xy 0 0) (xy 20 0) (xy 20 20) (xy 10 0) (xy 0 5))");
+        assert!((area - 400.0).abs() < 1e-6, "{area}");
+        assert!(notes.contains("crosses itself"), "{notes}");
+    }
+
+    #[test]
+    fn parts_of_one_name_are_told_apart() {
+        let part = "(footprint \"a:b\" (layer \"F.Cu\") (at 120 60) (property \"Reference\" \"R\")
+            (fp_rect (start -2 -2) (end 2 2) (layer \"F.Fab\")))";
+        let (s, _) = open(&board(
+            &[part; 3].join("\n").replacen("\"R\"", "\"R_3\"", 1),
+        ))
+        .unwrap();
+        let names: Vec<&str> = s.parts.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["board", "r_3", "r", "r_2"]);
+        let (s, _) = open(&board(&[part; 3].join("\n"))).unwrap();
+        let names: Vec<&str> = s.parts.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["board", "r", "r_2", "r_3"]);
     }
 
     #[test]

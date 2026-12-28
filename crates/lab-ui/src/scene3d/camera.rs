@@ -63,6 +63,9 @@ impl CameraPreset {
     }
 }
 
+/// Field of view across the shorter side of the view, radians.
+const OPENING: f32 = 0.7;
+
 /// Orbits `target`; yaw about z, pitch above.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
@@ -73,8 +76,6 @@ pub struct Camera {
     pub pitch: f32,
     /// Eye to target, world units.
     pub distance: f32,
-    /// Vertical field of view, radians.
-    pub fov_y: f32,
     pub projection: Projection,
     pub min_distance: f32,
     pub max_distance: f32,
@@ -127,7 +128,7 @@ impl Lens {
 
     /// Vector from a point toward the eye.
     #[inline]
-    pub fn to_eye(&self, p: V3) -> V3 {
+    pub(super) fn toward_eye(&self, p: V3) -> V3 {
         if self.flat.is_some() {
             -self.forward
         } else {
@@ -156,7 +157,6 @@ impl Camera {
             yaw,
             pitch,
             distance,
-            fov_y: 0.7,
             projection: Projection::Perspective,
             min_distance: 0.05 * distance,
             max_distance: 20.0 * distance,
@@ -216,19 +216,14 @@ impl Camera {
     }
 
     /// Focal length in pixels.
-    ///
-    /// `fov_y` spans the shorter side.
     fn focal(&self) -> f32 {
         let side = self.viewport.height().min(self.viewport.width());
-        0.5 * side.max(1.0) / (0.5 * self.fov_y).tan()
+        0.5 * side.max(1.0) / (0.5 * OPENING).tan()
     }
 
     /// Everything projection needs, computed once.
     pub fn lens(&self) -> Lens {
-        let (sy, cy) = self.yaw.sin_cos();
-        let (sp, cp) = self.pitch.sin_cos();
-        let back = v3(cp * cy, cp * sy, sp);
-        let right = v3(-sy, cy, 0.0);
+        let (back, right, near) = (self.back(), self.right(), self.near());
         Lens {
             eye: self.target + back * self.distance,
             right,
@@ -236,8 +231,8 @@ impl Camera {
             forward: -back,
             centre: self.viewport.center(),
             focal: self.focal(),
-            flat: self.near().is_none().then(|| self.scale_at_target()),
-            near: self.near().unwrap_or(f32::NEG_INFINITY),
+            flat: near.is_none().then(|| self.scale_at_target()),
+            near: near.unwrap_or(f32::NEG_INFINITY),
         }
     }
 
@@ -276,8 +271,8 @@ impl Camera {
         (v.z >= lens.near).then(|| (lens.screen(v), v.z))
     }
 
-    /// Rotate a world direction into view axes.
-    pub fn rotate(&self, d: V3) -> V3 {
+    /// A world direction in view axes.
+    pub(super) fn rotate(&self, d: V3) -> V3 {
         v3(d.dot(self.right()), d.dot(self.up()), d.dot(self.forward()))
     }
 
@@ -313,7 +308,7 @@ impl Camera {
     }
 
     /// Move the target with a screen drag.
-    pub fn pan(&mut self, d: egui::Vec2) {
+    fn pan(&mut self, d: egui::Vec2) {
         let s = 1.0 / self.scale_at_target();
         self.target += self.right() * (-d.x * s) + self.up() * (d.y * s);
     }
@@ -380,16 +375,14 @@ mod tests {
     }
 
     #[test]
-    fn pan_keeps_target_on_pointer() {
+    fn a_drag_takes_the_picture_along() {
         let mut c = cam();
-        let p = v3(1.0, -2.0, 0.5);
+        let p = c.right() * 1.5 - c.up() * 0.7;
         let before = c.project(p).unwrap().0;
         c.pan(vec2(30.0, -12.0));
-        // target-depth points follow the drag
-        let t = c.target;
-        let at = c.project(t).unwrap().0;
-        assert!((at - pos2(400.0, 300.0)).length() < 1e-3);
-        assert_ne!(c.project(p).unwrap().0, before);
+        // what lay under the pointer stays there
+        let moved = c.project(p).unwrap().0 - before;
+        assert!((moved - vec2(30.0, -12.0)).length() < 1e-2, "{moved:?}");
     }
 
     #[test]
@@ -397,7 +390,7 @@ mod tests {
         // a unit sideways fits either way
         let mut c = cam();
         c.set_viewport(Rect::from_min_size(Pos2::ZERO, vec2(300.0, 900.0)));
-        let half = c.distance * (0.5 * c.fov_y).tan();
+        let half = c.distance * (0.5 * OPENING).tan();
         let edge = c.project(c.right() * half).unwrap().0.x;
         assert!((edge - 300.0).abs() < 0.5, "{edge}");
     }

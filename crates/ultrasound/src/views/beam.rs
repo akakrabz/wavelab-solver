@@ -1,22 +1,24 @@
 //! Steady pressure maps and beam cuts.
-//!
-//! Element-to-pixel transfers are cached.
 
-use std::f64::consts::TAU;
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use std::fmt::Write as _;
-use std::ops::RangeInclusive;
+use std::ops::{Add, Mul, RangeInclusive, Sub};
 
 use egui::{
-    pos2, vec2, Align2, Color32, ColorImage, CursorIcon, FontId, Mesh, Pos2, Rect, Response, Sense,
-    Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, UiBuilder,
+    pos2, vec2, Align2, Color32, ColorImage, CursorIcon, FontId, Mesh, Painter, Pos2, Rect,
+    Response, Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, UiBuilder,
 };
 use lab_ui::drag::Scale;
-use lab_ui::knobs::under;
+use lab_ui::knobs::{under, Slider};
 use lab_ui::plot::tick_label;
 use lab_ui::settings::{Fields, Flag, Num, OneOf, Or};
+use lab_ui::theme::mix;
 use lab_ui::{fit, fmt, solid, NumberBox, Palette, Plot, Reads};
-use sonic_core::metrics::{loudest_side_lobe, top_of_lobe};
-use sonic_core::{norm, piston, spl_db, Beam, Drive, Law, Layout, Medium, Scan, V3};
+use sonic_core::metrics::{loudest_side_lobe, top_between, top_of_lobe};
+use sonic_core::raster::{self, Crowd, Grid, Job};
+use sonic_core::{
+    db, norm, piston, spl_db, Beam, Drive, Law, Layout, Medium, Propagator, Scan, C32, V3,
+};
 
 use super::{num, on, View, ViewCtx, SILENT};
 use crate::panels::{self, level_db, level_unit, mm};
@@ -38,178 +40,62 @@ const FAR_M: f64 = 100.0;
 /// Uniform row's first side lobe.
 const ROW_LOBE_DB: f64 = -13.3;
 
-// ---- fast element model ----
-
-/// Table lookup with linear interpolation.
-fn lerp(t: &[f32], x: f32) -> f32 {
-    let i = (x as usize).min(t.len() - 2);
-    let f = (x - i as f32).min(1.0);
-    t[i] + f * (t[i + 1] - t[i])
+/// An amplitude ratio in dB, not below −120.
+fn ratio_db(ratio: f64) -> f64 {
+    db(ratio.max(1e-6))
 }
 
-/// `Beam::transfer` in f32 with tables.
+/// The unit vector with these cosines along x and y.
+fn lift([u, v]: [f64; 2]) -> V3 {
+    [u, v, (1.0 - u * u - v * v).max(0.0).sqrt()]
+}
+
+/// Where a condition that holds at `yes` and not at `no` ends.
+fn end_of(holds: impl Fn(f64) -> bool, mut yes: f64, mut no: f64) -> f64 {
+    for _ in 0..16 {
+        let mid = 0.5 * (yes + no);
+        if holds(mid) {
+            yes = mid;
+        } else {
+            no = mid;
+        }
+    }
+    0.5 * (yes + no)
+}
+
+// ---- fast element model ----
+
+/// `Beam` for single points, in single precision.
 struct Kernel {
-    xy: Vec<[f32; 2]>,
-    /// Waves per metre.
-    waves: f32,
-    /// Absorption, Np/m.
-    alpha: f32,
-    /// Piston directivity against sin²θ.
-    shape: Vec<f32>,
-    /// e^(−x), 64 steps per neper.
-    fade: Vec<f32>,
-    /// Cosine and sine over one turn.
-    turn: Vec<[f32; 2]>,
+    crowd: Crowd,
+    weights: Vec<[f32; 2]>,
 }
 
 impl Kernel {
     fn new(beam: &Beam) -> Self {
-        let n = 1024 * (1 + (beam.ka / 8.0) as usize).min(16);
+        let weights = beam.weights.iter();
         Self {
-            xy: beam
-                .elements
-                .iter()
-                .map(|p| [p[0] as f32, p[1] as f32])
-                .collect(),
-            waves: (beam.k / TAU) as f32,
-            alpha: beam.alpha as f32,
-            shape: (0..=n)
-                .map(|i| piston(beam.ka * (i as f64 / n as f64).sqrt()) as f32)
-                .collect(),
-            fade: (0..=1024).map(|i| (-i as f32 / 64.0).exp()).collect(),
-            turn: (0..=1024)
-                .map(|i| {
-                    let a = i as f32 / 1024.0 * std::f32::consts::TAU;
-                    [a.cos(), a.sin()]
-                })
-                .collect(),
+            crowd: Crowd::new(beam),
+            weights: weights.map(|w| [w.re as f32, w.im as f32]).collect(),
         }
     }
 
-    /// Unit phasor at `t` turns.
-    #[inline]
-    fn phasor(&self, t: f32) -> [f32; 2] {
-        let f = t - (t as i32) as f32;
-        let x = if f < 0.0 { f + 1.0 } else { f } * 1024.0;
-        let i = (x as usize).min(1023);
-        let f = x - i as f32;
-        let (a, b) = (self.turn[i], self.turn[i + 1]);
-        [a[0] + f * (b[0] - a[0]), a[1] + f * (b[1] - a[1])]
-    }
-
-    /// Transfer times e^(j2π·`turns`).
-    #[inline]
-    fn transfer(&self, n: usize, p: [f32; 3], turns: f32) -> [f32; 2] {
-        let [x, y] = self.xy[n];
-        let (dx, dy) = (p[0] - x, p[1] - y);
-        let s2 = dx * dx + dy * dy;
-        let r = (s2 + p[2] * p[2]).sqrt().max(1e-6);
-        let inv = 1.0 / r;
-        let last = (self.shape.len() - 1) as f32;
-        let g = lerp(&self.shape, s2 * inv * inv * last)
-            * lerp(&self.fade, self.alpha * r * 64.0)
-            * inv;
-        let [c, s] = self.phasor(turns - r * self.waves);
-        [g * c, g * s]
-    }
-
-    /// Pressure amplitude under these weights.
-    fn level(&self, w: &[[f32; 2]], p: V3) -> f64 {
-        let p = p.map(|v| v as f32);
-        let (mut re, mut im) = (0.0, 0.0);
-        for (n, w) in w.iter().enumerate() {
-            let t = self.transfer(n, p, 0.0);
-            re += w[0] * t[0] - w[1] * t[1];
-            im += w[0] * t[1] + w[1] * t[0];
-        }
+    /// Pressure amplitude.
+    fn level(&self, p: V3) -> f64 {
+        let [re, im] = self.crowd.at(&self.weights, p);
         re.hypot(im) as f64
     }
 
     /// Pressure if all arrived in phase.
-    fn limit(&self, w: &[[f32; 2]], p: V3) -> f64 {
-        let p = p.map(|v| v as f32);
-        w.iter()
-            .enumerate()
-            .map(|(n, w)| {
-                let t = self.transfer(n, p, 0.0);
-                (w[0].hypot(w[1]) * t[0].hypot(t[1])) as f64
-            })
-            .sum()
-    }
-}
-
-/// Cached transfers, four elements per entry.
-#[derive(Default)]
-struct Bank {
-    cells: usize,
-    /// re × 4 then im × 4.
-    t: Vec<[f32; 8]>,
-}
-
-impl Bank {
-    fn build(&mut self, elements: usize, cells: usize, f: impl Fn(usize, usize) -> [f32; 2]) {
-        self.cells = cells;
-        self.t.clear();
-        self.t.reserve(elements.div_ceil(4) * cells);
-        for g in 0..elements.div_ceil(4) {
-            for c in 0..cells {
-                let mut e = [0.0; 8];
-                for k in 0..4 {
-                    let n = 4 * g + k;
-                    if n < elements {
-                        let t = f(n, c);
-                        e[k] = t[0];
-                        e[k + 4] = t[1];
-                    }
-                }
-                self.t.push(e);
-            }
-        }
+    fn limit(&self, p: V3) -> f64 {
+        self.crowd.in_phase(&self.weights, p) as f64
     }
 
-    /// Weighted sum over elements, every cell.
-    fn sum(&self, w: &[[f32; 2]], re: &mut Vec<f32>, im: &mut Vec<f32>) {
-        re.clear();
-        im.clear();
-        re.resize(self.cells, 0.0);
-        im.resize(self.cells, 0.0);
-        if self.cells == 0 {
-            return;
-        }
-        for (w, t) in w.chunks(4).zip(self.t.chunks_exact(self.cells)) {
-            let mut a = [0.0f32; 4];
-            let mut b = [0.0f32; 4];
-            for (k, w) in w.iter().enumerate() {
-                (a[k], b[k]) = (w[0], w[1]);
-            }
-            if a == [0.0; 4] && b == [0.0; 4] {
-                continue;
-            }
-            for ((re, im), t) in re.iter_mut().zip(im.iter_mut()).zip(t) {
-                let [r0, r1, r2, r3, i0, i1, i2, i3] = *t;
-                *re += (a[0] * r0 - b[0] * i0 + a[1] * r1 - b[1] * i1)
-                    + (a[2] * r2 - b[2] * i2 + a[3] * r3 - b[3] * i3);
-                *im += (a[0] * i0 + b[0] * r0 + a[1] * i1 + b[1] * r1)
-                    + (a[2] * i2 + b[2] * r2 + a[3] * i3 + b[3] * r3);
-            }
-        }
-    }
-
-    /// Sum of magnitudes: all in phase.
-    fn limit(&self, w: &[[f32; 2]]) -> Vec<f32> {
-        let mut out = vec![0.0; self.cells];
-        if self.cells == 0 {
-            return out;
-        }
-        for (w, t) in w.chunks(4).zip(self.t.chunks_exact(self.cells)) {
-            for (k, w) in w.iter().enumerate() {
-                let a = w[0].hypot(w[1]);
-                for (o, t) in out.iter_mut().zip(t) {
-                    *o += a * (t[k] * t[k] + t[k + 4] * t[k + 4]).sqrt();
-                }
-            }
-        }
-        out
+    /// The first element's level, unit source strength.
+    fn first(&self, p: V3) -> f64 {
+        let (mut re, mut im) = ([0.0], [0.0]);
+        self.crowd.one(0, &[p], &mut re, &mut im);
+        re[0].hypot(im[0]) as f64
     }
 }
 
@@ -224,9 +110,10 @@ struct Spline {
 }
 
 impl Spline {
-    fn set(&mut self, from: usize, to: usize) {
+    /// True if the sizes are new.
+    fn set(&mut self, from: usize, to: usize) -> bool {
         if self.from == from && self.at.len() == to {
-            return;
+            return false;
         }
         self.from = from;
         self.at = (0..to)
@@ -245,28 +132,33 @@ impl Spline {
                 (b as usize, w)
             })
             .collect();
+        true
     }
 }
 
 /// Enlarge `src` (rows of `sx.from`).
-fn enlarge(src: &[f32], sx: &Spline, sy: &Spline, tmp: &mut Vec<f32>, out: &mut Vec<f32>) {
+fn enlarge<T>(src: &[T], sx: &Spline, sy: &Spline, tmp: &mut Vec<T>, out: &mut Vec<T>)
+where
+    T: Copy + Default + Add<Output = T> + Sub<Output = T> + Mul<f32, Output = T>,
+{
     let (n, m, w) = (sx.from, sy.from, sx.at.len());
+    // straight-line continuation at the edges
+    let beyond = |edge: T, next: T| edge * 2.0 - next;
     tmp.clear();
-    tmp.resize((m + 2) * w, 0.0);
-    let mut pad = vec![0.0; n + 2];
+    tmp.resize((m + 2) * w, T::default());
+    let mut pad = vec![T::default(); n + 2];
     for (row, dst) in src.chunks_exact(n).zip(tmp[w..].chunks_exact_mut(w)) {
         pad[1..=n].copy_from_slice(row);
-        // straight-line continuation at the edges
-        pad[0] = 2.0 * row[0] - row[1];
-        pad[n + 1] = 2.0 * row[n - 1] - row[n - 2];
+        pad[0] = beyond(row[0], row[1]);
+        pad[n + 1] = beyond(row[n - 1], row[n - 2]);
         for (d, (b, k)) in dst.iter_mut().zip(&sx.at) {
             let p = &pad[*b..*b + 4];
             *d = p[0] * k[0] + p[1] * k[1] + p[2] * k[2] + p[3] * k[3];
         }
     }
     for i in 0..w {
-        tmp[i] = 2.0 * tmp[w + i] - tmp[2 * w + i];
-        tmp[(m + 1) * w + i] = 2.0 * tmp[m * w + i] - tmp[(m - 1) * w + i];
+        tmp[i] = beyond(tmp[w + i], tmp[2 * w + i]);
+        tmp[(m + 1) * w + i] = beyond(tmp[m * w + i], tmp[(m - 1) * w + i]);
     }
     out.clear();
     out.reserve(w * sy.at.len());
@@ -277,7 +169,7 @@ fn enlarge(src: &[f32], sx: &Spline, sy: &Spline, tmp: &mut Vec<f32>, out: &mut 
             r0.iter()
                 .zip(r1)
                 .zip(r2.iter().zip(r3))
-                .map(|((a, b), (c, d))| a * k[0] + b * k[1] + c * k[2] + d * k[3]),
+                .map(|((a, b), (c, d))| *a * k[0] + *b * k[1] + *c * k[2] + *d * k[3]),
         );
     }
 }
@@ -299,6 +191,38 @@ impl Plane {
     fn size(&self) -> [f64; 2] {
         [self.a.1 - self.a.0, self.b.1 - self.b.0]
     }
+
+    /// The point in space at these two coordinates.
+    fn at(&self, a: f64, b: f64) -> V3 {
+        match self.side {
+            true => [a, self.level, b],
+            false => [a, b, self.level],
+        }
+    }
+
+    /// A point's two coordinates in the plane.
+    fn flat(&self, p: V3) -> [f64; 2] {
+        [p[0], if self.side { p[2] } else { p[1] }]
+    }
+
+    /// A point's distance from the plane.
+    fn off(&self, p: V3) -> f64 {
+        (if self.side { p[1] } else { p[2] } - self.level).abs()
+    }
+}
+
+/// Middle of part `i` of `n` equal ones.
+fn middle(i: usize, n: usize, r: (f64, f64)) -> f64 {
+    r.0 + (i as f64 + 0.5) / n as f64 * (r.1 - r.0)
+}
+
+/// e^(j2π·rate·x) in the middles of `n` equal parts.
+fn turns(n: usize, r: (f64, f64), rate: f64) -> Vec<C32> {
+    let turn = |i| {
+        let (s, c) = (TAU * rate * middle(i, n, r)).sin_cos();
+        C32::new(c as f32, s as f32)
+    };
+    (0..n).map(turn).collect()
 }
 
 /// One picture alone in the view.
@@ -343,245 +267,299 @@ enum Paint {
 
 /// Pressure on a plane, with texture.
 ///
-/// Side views cache p·e^(jkz): smooth, few cells.
-/// Beam tilt comes off before enlarging.
+/// Summed on few cells, then enlarged: without the wave of the beam itself the pressure is
+/// smooth. With more waves than the cells can carry, every dot is worked out instead.
 #[derive(Default)]
 struct Sheet {
     built: Option<(u64, Plane)>,
+    dots: Option<Dots>,
+    /// Counts the changes of `power`.
+    version: u64,
+    /// Level that only a few dots exceed, Pa; dots only.
+    high: f64,
     /// Element × cell products allowed.
     budget: usize,
     /// Cells per wavelength, fewest axis.
     density: f64,
-    bank: Bank,
-    drawn_gen: Option<u64>,
-    /// Removed before enlarging, cycles per metre.
+    transfers: Propagator,
+    /// Drive that the cells were summed for.
+    summed: Option<u64>,
+    /// The wave taken out before enlarging, cycles per metre.
     tilt: [f64; 2],
     sx: Spline,
     sy: Spline,
-    re: Vec<f32>,
-    im: Vec<f32>,
-    tmp: Vec<f32>,
-    fine_re: Vec<f32>,
-    fine_im: Vec<f32>,
+    cells: Vec<C32>,
+    tmp: Vec<C32>,
+    /// Pressure without that wave, fine grid.
+    fine: Vec<C32>,
     /// |p|², fine grid.
     power: Vec<f32>,
     painted: Option<(Paint, u64, u64)>,
     texture: Option<TextureHandle>,
 }
 
+/// Dots worked out one by one: first a few samples, then all in the background.
+struct Dots {
+    /// Geometry, drive, plane and size they are for.
+    key: (u64, u64, Plane, [usize; 2]),
+    job: Option<Job>,
+    /// Every sample is in.
+    complete: bool,
+    /// The dots are finer than the waves, and the field is known.
+    waves: bool,
+    /// |p|² by the first samples.
+    rough: Vec<f32>,
+}
+
+/// Cells per wavelength that can still follow the phase.
+const FEWEST: f64 = 1.6;
+
+/// Dots of the first picture per dot of the last one, each way.
+const ROUGH: usize = 4;
+
+/// Dots on the plane; at least two each way, for `enlarge`.
+fn grid(plane: &Plane, [nu, nv]: [usize; 2]) -> Grid {
+    let [w, h] = plane.size();
+    Grid {
+        origin: plane.at(plane.a.0, plane.b.0),
+        u: [w, 0.0, 0.0],
+        v: match plane.side {
+            true => [0.0, 0.0, h],
+            false => [0.0, h, 0.0],
+        },
+        nu: nu.max(2),
+        nv: nv.max(2),
+    }
+}
+
 impl Sheet {
-    /// Refresh whatever is out of date.
-    fn update(
-        &mut self,
-        k: &Kernel,
-        w: &[[f32; 2]],
-        ctx: &ViewCtx,
-        plane: Plane,
-        texels: [usize; 2],
-    ) {
-        let key = (ctx.geometry_gen, plane);
-        let detail = ctx.pal.look.detail.clamp(1.0, 2.0);
-        let full = (BUDGET as f32 * detail * detail) as usize;
-        let refine = self.budget != full && !ctx.interacting;
-        if self.built != Some(key) || refine {
-            self.budget = if ctx.interacting { BUDGET_DRAG } else { full };
-            self.build(k, plane, detail as f64);
-            self.built = Some(key);
-            self.drawn_gen = None;
+    /// Work the dots out, or take over what the threads have done.
+    fn sample(&mut self, ctx: &ViewCtx, plane: Plane, texels: [usize; 2]) {
+        let key = (ctx.geometry_gen, ctx.drive_gen, plane, texels);
+        if self.dots.as_ref().is_none_or(|d| d.key != key) {
+            // the old threads stop first
+            self.dots = None;
+            self.built = Some((ctx.geometry_gen, plane));
+            self.tilt = [0.0; 2];
+            let rough = self.rough(&ctx.solved.beam, &plane, texels);
+            self.power.clone_from(&rough);
+            self.dots = Some(Dots {
+                key,
+                job: None,
+                complete: false,
+                waves: false,
+                rough,
+            });
+            self.finish_dots(ctx, &plane, texels);
         }
-        if self.sx.at.len() != texels[0] || self.sy.at.len() != texels[1] {
-            self.sx.set(self.sx.from, texels[0]);
-            self.sy.set(self.sy.from, texels[1]);
-            self.drawn_gen = None;
-        }
-        if self.drawn_gen != Some(ctx.drive_gen) {
-            self.bank.sum(w, &mut self.re, &mut self.im);
-            self.level_out(&plane, &ctx.solved.law, k.waves as f64);
-            enlarge(
-                &self.re,
-                &self.sx,
-                &self.sy,
-                &mut self.tmp,
-                &mut self.fine_re,
-            );
-            enlarge(
-                &self.im,
-                &self.sx,
-                &self.sy,
-                &mut self.tmp,
-                &mut self.fine_im,
-            );
-            let square = |(a, b): (&f32, &f32)| a * a + b * b;
-            self.power.clear();
-            if self.coarse() {
-                // too few cells to follow the phase: between them only the level holds
-                let cells: Vec<f32> = self.re.iter().zip(&self.im).map(square).collect();
-                enlarge(&cells, &self.sx, &self.sy, &mut self.tmp, &mut self.power);
-                self.power.iter_mut().for_each(|p| *p = p.max(0.0));
-            } else {
-                let fine = self.fine_re.iter().zip(&self.fine_im);
-                self.power.extend(fine.map(square));
-            }
-            self.drawn_gen = Some(ctx.drive_gen);
-            self.painted = None;
+        if !moving(ctx) && self.refine(&ctx.solved.beam, grid(&plane, texels)) {
+            self.finish_dots(ctx, &plane, texels);
         }
     }
 
-    /// More waves than the cells can carry.
-    fn coarse(&self) -> bool {
-        self.density < 1.6
+    /// |p|² by a few samples, enlarged.
+    fn rough(&mut self, beam: &Beam, plane: &Plane, texels: [usize; 2]) -> Vec<f32> {
+        let g = grid(plane, texels.map(|n| n.div_ceil(ROUGH)));
+        self.sx.set(g.nu, texels[0]);
+        self.sy.set(g.nv, texels[1]);
+        self.enlarged(&raster::power(beam, &g, 2))
     }
 
-    /// Take beam tilt out of the cells.
-    fn level_out(&mut self, plane: &Plane, law: &Law, waves: f64) {
-        let u = panels::heading(law);
-        let up = (1.0 - u[0] * u[0] - u[1] * u[1]).max(0.0).sqrt();
-        // side cells already lost e^(−jkz)
-        self.tilt = if plane.side {
-            [u[0] * waves, (up - 1.0) * waves]
-        } else {
-            [u[0] * waves, u[1] * waves]
+    /// Cells of |p|² enlarged.
+    fn enlarged(&self, cells: &[f32]) -> Vec<f32> {
+        let mut out = Vec::new();
+        enlarge(cells, &self.sx, &self.sy, &mut Vec::new(), &mut out);
+        // the curve between them can dip below zero
+        out.iter_mut().for_each(|p| *p = p.max(0.0));
+        out
+    }
+
+    /// Start the threads, or take what they have done since; true if there is news.
+    fn refine(&mut self, beam: &Beam, g: Grid) -> bool {
+        let Some(d) = self.dots.as_mut().filter(|d| !d.complete) else {
+            return false;
         };
-        if self.tilt == [0.0; 2] {
-            return;
-        }
-        let (nx, ny) = (self.sx.from, self.sy.from);
-        let turn = |n: usize, r: (f64, f64), rate: f64| -> Vec<[f32; 2]> {
-            (0..n)
-                .map(|i| {
-                    let x = r.0 + (i as f64 + 0.5) / n as f64 * (r.1 - r.0);
-                    let (s, c) = (TAU * rate * x).sin_cos();
-                    [c as f32, s as f32]
-                })
-                .collect()
+        let samples = g.samples(beam.wavelength());
+        let job = d.job.get_or_insert_with(|| Job::start(beam, g, samples));
+        let Some(news) = job.take() else {
+            return false;
         };
-        let col = turn(nx, plane.a, self.tilt[0]);
-        let row = turn(ny, plane.b, self.tilt[1]);
-        let rows = self
-            .re
-            .chunks_exact_mut(nx)
-            .zip(self.im.chunks_exact_mut(nx));
-        for ((re, im), b) in rows.zip(&row) {
-            for ((re, im), a) in re.iter_mut().zip(im).zip(&col) {
-                let c = a[0] * b[0] - a[1] * b[1];
-                let s = a[0] * b[1] + a[1] * b[0];
-                (*re, *im) = (*re * c - *im * s, *re * s + *im * c);
+        let over = job.over();
+        let rows = self.power.chunks_exact_mut(g.nu);
+        let sums = news.power.chunks_exact(g.nu);
+        let from = d.rough.chunks_exact(g.nu).zip(sums).zip(&news.taken);
+        for (out, ((rough, sum), n)) in rows.zip(from) {
+            // the rough picture counts as one sample until there are enough
+            let first = f32::from(usize::from(*n) < samples);
+            let share = 1.0 / (f32::from(*n) + first);
+            for ((o, a), b) in out.iter_mut().zip(rough).zip(sum) {
+                *o = share * (first * a + b);
             }
         }
+        if over {
+            d.job = None;
+            d.complete = true;
+            d.waves = !news.field.is_empty();
+            self.fine = news.field;
+        }
+        true
     }
 
-    /// `detail`: cells per usual cell.
-    fn build(&mut self, k: &Kernel, plane: Plane, detail: f64) {
-        let n = k.xy.len();
-        let [w, h] = plane.size();
-        let waves = k.waves as f64;
+    /// The dots have changed.
+    fn finish_dots(&mut self, ctx: &ViewCtx, plane: &Plane, texels: [usize; 2]) {
+        self.find_high();
+        self.lift_foci(ctx, plane, texels);
+        self.version += 1;
+    }
+
+    /// Find the level that only one dot in 500 exceeds.
+    fn find_high(&mut self) {
+        let mut all = self.power.clone();
+        let at = all.len() - 1 - all.len() / 500;
+        let (_, high, _) = all.select_nth_unstable_by(at, f32::total_cmp);
+        self.high = f64::from(*high).sqrt();
+    }
+
+    /// Show a focus that is smaller than a dot at its own level.
+    fn lift_foci(&mut self, ctx: &ViewCtx, plane: &Plane, [nx, ny]: [usize; 2]) {
+        let index = |v: f64, r: (f64, f64), n: usize| {
+            let t = (v - r.0) / (r.1 - r.0) * n as f64;
+            (t >= 0.0 && t < n as f64).then_some(t as usize)
+        };
+        for f in foci(&ctx.solved.law) {
+            if plane.off(f) >= ctx.solved.wavelength {
+                continue;
+            }
+            let [a, b] = plane.flat(f);
+            if let Some((i, j)) = index(a, plane.a, nx).zip(index(b, plane.b, ny)) {
+                let own = ctx.solved.beam.pressure(f).norm_sqr() as f32;
+                let dot = &mut self.power[j * nx + i];
+                *dot = dot.max(own);
+            }
+        }
+    }
+
+    /// Threads are at work on it.
+    fn busy(&self) -> bool {
+        self.dots.as_ref().is_some_and(|d| d.job.is_some())
+    }
+
+    /// The pressure itself can be drawn, not only its level.
+    fn shows_waves(&self) -> bool {
+        self.dots.as_ref().is_none_or(|d| d.waves)
+    }
+
+    /// Cells along each axis for so many products, and cells per wavelength along the worse one.
+    fn cells(beam: &Beam, plane: &Plane, detail: f64, budget: usize) -> ([usize; 2], f64) {
+        let [w, h] = plane.size().map(|x| x / beam.wavelength());
         // cells per wavelength when affordable
         let want = if plane.side { [5.6, 4.2] } else { [3.8, 3.8] };
-        let want = want.map(|x| x * detail);
-        let mut nx = (want[0] * w * waves).max(72.0);
-        let mut ny = (want[1] * h * waves).max(72.0);
+        let nx = (want[0] * detail * w).max(72.0);
+        let ny = (want[1] * detail * h).max(72.0);
         let share = if plane.side { 0.8 } else { 0.2 };
-        let now = share * self.budget as f64 / n.max(1) as f64;
-        let cut = (now / (nx * ny)).sqrt().min(1.0);
-        nx = (nx * cut).max(8.0);
-        ny = (ny * cut).max(8.0);
-        self.density = (nx / (w * waves)).min(ny / (h * waves));
-        let (nx, ny) = (nx as usize, ny as usize);
-        let at = |i: usize, n: usize, r: (f64, f64)| {
-            (r.0 + (i as f64 + 0.5) / n as f64 * (r.1 - r.0)) as f32
-        };
-        let xs: Vec<f32> = (0..nx).map(|i| at(i, nx, plane.a)).collect();
-        let ys: Vec<f32> = (0..ny).map(|i| at(i, ny, plane.b)).collect();
-        let level = plane.level as f32;
-        self.bank.build(n, nx * ny, |e, c| {
-            let (a, b) = (xs[c % nx], ys[c / nx]);
-            if plane.side {
-                k.transfer(e, [a, level, b], b * k.waves)
-            } else {
-                k.transfer(e, [a, b, level], 0.0)
-            }
-        });
-        let (fx, fy) = (self.sx.at.len(), self.sy.at.len());
-        self.sx.set(nx, fx);
-        self.sy.set(ny, fy);
+        let most = share * budget as f64 / beam.elements.len() as f64;
+        let cut = (most / (nx * ny)).sqrt().min(1.0);
+        let [nx, ny] = [nx, ny].map(|n| (n * cut).max(8.0));
+        ([nx as usize, ny as usize], (nx / w).min(ny / h))
     }
 
+    /// Refresh whatever is out of date.
+    fn update(&mut self, ctx: &ViewCtx, plane: Plane, texels: [usize; 2]) {
+        let beam = &ctx.solved.beam;
+        // cells per usual cell
+        let detail = ctx.pal.look.detail.clamp(1.0, 2.0);
+        let full = (BUDGET as f32 * detail * detail) as usize;
+        let detail = f64::from(detail);
+        if Self::cells(beam, &plane, detail, full).1 < FEWEST {
+            self.sample(ctx, plane, texels);
+            return;
+        }
+        if self.dots.take().is_some() {
+            self.built = None;
+        }
+        let key = (ctx.geometry_gen, plane);
+        let hurried = self.budget != full && !ctx.interacting;
+        if self.built != Some(key) || hurried {
+            self.budget = if ctx.interacting { BUDGET_DRAG } else { full };
+            self.build(beam, &plane, detail, texels);
+            self.built = Some(key);
+        } else if self.sx.set(self.sx.from, texels[0]) | self.sy.set(self.sy.from, texels[1]) {
+            self.summed = None;
+        }
+        if self.summed != Some(ctx.drive_gen) {
+            self.sum(ctx, &plane);
+            self.summed = Some(ctx.drive_gen);
+            self.version += 1;
+        }
+    }
+
+    /// Every element's part in every cell.
+    fn build(&mut self, beam: &Beam, plane: &Plane, detail: f64, texels: [usize; 2]) {
+        let ([nx, ny], density) = Self::cells(beam, plane, detail, self.budget);
+        let at = |c: usize| {
+            let x = middle(c % nx, nx, plane.a);
+            plane.at(x, middle(c / nx, ny, plane.b))
+        };
+        let points: Vec<V3> = (0..nx * ny).map(at).collect();
+        self.transfers.set_points(beam, &points);
+        self.density = density;
+        self.sx.set(nx, texels[0]);
+        self.sy.set(ny, texels[1]);
+        self.summed = None;
+    }
+
+    /// The pressure under this drive, enlarged.
+    fn sum(&mut self, ctx: &ViewCtx, plane: &Plane) {
+        let beam = &ctx.solved.beam;
+        self.transfers.sum(&beam.weights, &mut self.cells);
+        if self.density < FEWEST {
+            // too few cells to follow the phase: between them only the level holds
+            let cells: Vec<f32> = self.cells.iter().map(C32::norm_sqr).collect();
+            self.power = self.enlarged(&cells);
+        }
+        self.level_out(plane, ctx.solved.law.direction(), beam.wavelength());
+        let (tmp, fine) = (&mut self.tmp, &mut self.fine);
+        enlarge(&self.cells, &self.sx, &self.sy, tmp, fine);
+        if self.density >= FEWEST {
+            self.power.clear();
+            self.power.extend(self.fine.iter().map(C32::norm_sqr));
+        }
+    }
+
+    /// Take the beam's own wave out of the cells.
+    fn level_out(&mut self, plane: &Plane, beam: V3, wavelength: f64) {
+        self.tilt = plane.flat(beam).map(|c| c / wavelength);
+        let nx = self.sx.from;
+        let columns = turns(nx, plane.a, self.tilt[0]);
+        let rows = turns(self.sy.from, plane.b, self.tilt[1]);
+        for (cells, row) in self.cells.chunks_exact_mut(nx).zip(rows) {
+            for (p, column) in cells.iter_mut().zip(&columns) {
+                *p *= row * column;
+            }
+        }
+    }
+
+    /// Texels along x and up.
+    fn texels(&self) -> [usize; 2] {
+        [self.sx.at.len(), self.sy.at.len()]
+    }
+
+    /// Where a texel's middle lies on the plane.
     fn cell(&self, plane: &Plane, i: usize, j: usize) -> (f64, f64) {
-        let f = |i: usize, n: usize, r: (f64, f64)| r.0 + (i as f64 + 0.5) / n as f64 * (r.1 - r.0);
-        (
-            f(i, self.sx.at.len(), plane.a),
-            f(j, self.sy.at.len(), plane.b),
-        )
+        let [nx, ny] = self.texels();
+        (middle(i, nx, plane.a), middle(j, ny, plane.b))
     }
 
-    fn paint(&mut self, ui: &Ui, name: &str, pal: &Palette, waves: f64, how: Paint) {
-        let key = (how, pal.key(), self.drawn_gen.unwrap_or(0));
-        if self.painted == Some(key) && self.texture.is_some() {
-            return;
-        }
-        let Some((_, plane)) = self.built else {
+    fn paint(&mut self, ui: &Ui, name: &str, pal: &Palette, how: Paint) {
+        let key = (how, pal.key(), self.version);
+        let Some((_, plane)) = self.built.filter(|_| self.painted != Some(key)) else {
             return;
         };
-        let (nx, ny) = (self.sx.at.len(), self.sy.at.len());
-        let mut px: Vec<Color32> = Vec::with_capacity(nx * ny);
-        match how {
-            Paint::Wave { top, cycles } => {
-                let lut: Vec<Color32> = (0..256)
-                    .map(|i| pal.diverging((i as f32 - 128.0) / 127.0))
-                    .collect();
-                let gain = 127.0 / top.max(1e-30);
-                let rate = self.tilt[1] + if plane.side { waves } else { 0.0 };
-                let col: Vec<[f32; 2]> = (0..nx)
-                    .map(|i| {
-                        let x = self.cell(&plane, i, 0).0;
-                        let (s, c) = (-TAU * self.tilt[0] * x).sin_cos();
-                        [c as f32, s as f32]
-                    })
-                    .collect();
-                for (j, (re, im)) in self
-                    .fine_re
-                    .chunks_exact(nx)
-                    .zip(self.fine_im.chunks_exact(nx))
-                    .enumerate()
-                {
-                    // the carriers return here
-                    let z = self.cell(&plane, 0, j).1;
-                    let (s, c) = (TAU * (cycles - rate * z)).sin_cos();
-                    let (s, c) = (s as f32 * gain, c as f32 * gain);
-                    px.extend(re.iter().zip(im).zip(&col).map(|((re, im), a)| {
-                        let v = re * (c * a[0] - s * a[1]) - im * (s * a[0] + c * a[1]);
-                        lut[((v + 128.5) as i32).clamp(0, 255) as usize]
-                    }));
-                }
-            }
-            Paint::Level { top, range } => {
-                // float bits index the logarithm
-                let step = 1u32 << 17;
-                let zero = 1.0f32.to_bits();
-                let n = (range / 3.0103 * 64.0) as u32 + 64;
-                let base = zero - n * step;
-                let lut: Vec<Color32> = (0..=n)
-                    .map(|i| {
-                        let v = f32::from_bits(base + i * step + step / 2);
-                        let db = 10.0 * v.log10();
-                        if db < -range {
-                            pal.bg
-                        } else {
-                            pal.level(1.0 + db / range)
-                        }
-                    })
-                    .collect();
-                let gain = 1.0 / (top * top).max(1e-30);
-                px.extend(self.power.iter().map(|p| {
-                    let bits = (p * gain).min(1.0).to_bits();
-                    lut[(bits.saturating_sub(base) >> 17) as usize]
-                }));
-            }
-        }
-        if px.len() != nx * ny {
-            return;
-        }
-        let img = ColorImage::new([nx, ny], px);
+        let px = match how {
+            Paint::Wave { top, cycles } => self.wave_colours(&plane, pal, top, cycles),
+            Paint::Level { top, range } => self.level_colours(pal, top, range),
+        };
+        let img = ColorImage::new(self.texels(), px);
         match &mut self.texture {
             Some(t) => t.set(img, TextureOptions::LINEAR),
             None => {
@@ -589,6 +567,53 @@ impl Sheet {
             }
         }
         self.painted = Some(key);
+    }
+
+    /// The pressure at one instant.
+    fn wave_colours(&self, plane: &Plane, pal: &Palette, top: f32, cycles: f64) -> Vec<Color32> {
+        let lut: Vec<Color32> = (0..256)
+            .map(|i| pal.diverging((i as f32 - 128.0) / 127.0))
+            .collect();
+        let [nx, ny] = self.texels();
+        let (s, c) = (TAU * cycles).sin_cos();
+        let now = C32::new(c as f32, s as f32) * (127.0 / top.max(1e-30));
+        // the wave taken out returns here
+        let columns = turns(nx, plane.a, -self.tilt[0]);
+        let rows = turns(ny, plane.b, -self.tilt[1]);
+        let mut px = Vec::with_capacity(nx * ny);
+        for (fine, row) in self.fine.chunks_exact(nx).zip(rows) {
+            let turn = now * row;
+            px.extend(fine.iter().zip(&columns).map(|(p, column)| {
+                let v = (p * (turn * column)).re;
+                lut[((v + 128.5) as i32).clamp(0, 255) as usize]
+            }));
+        }
+        px
+    }
+
+    /// The level, `range` dB down from `top`.
+    fn level_colours(&self, pal: &Palette, top: f32, range: f32) -> Vec<Color32> {
+        // float bits index the logarithm
+        let step = 1u32 << 17;
+        let n = (range / 3.0103 * 64.0) as u32 + 64;
+        let base = 1.0f32.to_bits() - n * step;
+        let lut: Vec<Color32> = (0..=n)
+            .map(|i| {
+                let v = f32::from_bits(base + i * step + step / 2);
+                let db = 10.0 * v.log10();
+                if db < -range {
+                    pal.bg
+                } else {
+                    pal.level(1.0 + db / range)
+                }
+            })
+            .collect();
+        let gain = 1.0 / (top * top).max(1e-30);
+        let colour = |p: &f32| {
+            let bits = (p * gain).min(1.0).to_bits();
+            lut[(bits.saturating_sub(base) >> 17) as usize]
+        };
+        self.power.iter().map(colour).collect()
     }
 
     /// Texture onto the plot's data area.
@@ -605,9 +630,9 @@ impl Sheet {
         plot.clipped().image(t.id(), rect, uv, Color32::WHITE);
     }
 
-    /// Fine cells within `reach` of a point.
-    fn window(&self, plane: &Plane, at: [f64; 2], reach: f64) -> Vec<(usize, usize)> {
-        let (nx, ny) = (self.sx.at.len(), self.sy.at.len());
+    /// Texels within `reach` of a point.
+    fn window(&self, plane: &Plane, at: [f64; 2], reach: f64) -> Vec<usize> {
+        let [nx, ny] = self.texels();
         let span = |n: usize, r: (f64, f64), c: f64| {
             let to = |v: f64| ((v - r.0) / (r.1 - r.0) * n as f64).clamp(0.0, n as f64) as usize;
             to(c - reach)..(to(c + reach) + 1).min(n)
@@ -617,55 +642,55 @@ impl Sheet {
             for i in span(nx, plane.a, at[0]) {
                 let (a, b) = self.cell(plane, i, j);
                 if (a - at[0]).hypot(b - at[1]) <= reach {
-                    out.push((j, i));
+                    out.push(j * nx + i);
                 }
             }
         }
         out
     }
 
+    /// Whether a focus this wide has some texels, and all its samples.
+    fn can_outline(&self, plane: &Plane, spot: f64) -> bool {
+        let Some(d) = &self.dots else {
+            return true;
+        };
+        let ([w, h], [nx, ny]) = (plane.size(), self.texels());
+        d.complete && spot > 2.0 * (w / nx as f64).max(h / ny as f64)
+    }
+
     /// Outline of |p| > `level` around points.
     ///
     /// Only regions reached from the points.
-    fn outline(&self, seeds: &[[f64; 2]], reach: f64, level: f64) -> Vec<[(f64, f64); 2]> {
-        let Some((_, plane)) = self.built else {
-            return Vec::new();
-        };
-        let (nx, ny) = (self.sx.at.len(), self.sy.at.len());
+    fn outline(&self, plane: &Plane, seeds: &[[f64; 2]], reach: f64, level: f64) -> Vec<Segment> {
+        let [nx, ny] = self.texels();
         let cut = (level * level) as f32;
         let mut seen = vec![false; nx * ny];
-        let mut todo = Vec::new();
-        for s in seeds {
-            for (j, i) in self.window(&plane, *s, reach) {
-                let c = j * nx + i;
-                if self.power[c] > cut && !seen[c] {
-                    seen[c] = true;
-                    todo.push(c);
-                }
-            }
-        }
         let mut inside = Vec::new();
+        let near = seeds.iter().flat_map(|s| self.window(plane, *s, reach));
+        let mut todo: Vec<usize> = near.collect();
         while let Some(c) = todo.pop() {
+            if seen[c] || self.power[c] <= cut {
+                continue;
+            }
+            seen[c] = true;
             inside.push(c);
             let (i, j) = (c % nx, c / nx);
-            let mut visit = |c: usize| {
-                if self.power[c] > cut && !seen[c] {
-                    seen[c] = true;
-                    todo.push(c);
-                }
-            };
             if i > 0 {
-                visit(c - 1);
+                todo.push(c - 1);
             }
             if i + 1 < nx {
-                visit(c + 1);
+                todo.push(c + 1);
             }
             if j > 0 {
-                visit(c - nx);
+                todo.push(c - nx);
             }
             if j + 1 < ny {
-                visit(c + nx);
+                todo.push(c + nx);
             }
+        }
+        if self.dots.is_some() && inside.len() > nx * ny / 5 {
+            // no focus: the elements send their own beams past it
+            return Vec::new();
         }
         // squares touching the region, each once
         let mut done = vec![false; nx * ny];
@@ -681,21 +706,14 @@ impl Sheet {
                 if i >= nx - 1 || j >= ny - 1 || std::mem::replace(&mut done[j * nx + i], true) {
                     continue;
                 }
-                self.square(&plane, i, j, level, &mut out);
+                self.square(plane, i, j, level, &mut out);
             }
         }
         out
     }
 
     /// Marching square between four cells.
-    fn square(
-        &self,
-        plane: &Plane,
-        i: usize,
-        j: usize,
-        level: f64,
-        out: &mut Vec<[(f64, f64); 2]>,
-    ) {
+    fn square(&self, plane: &Plane, i: usize, j: usize, level: f64, out: &mut Vec<Segment>) {
         let nx = self.sx.at.len();
         let at = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
         let v = at.map(|(i, j)| (self.power[j * nx + i] as f64).sqrt() - level);
@@ -714,6 +732,9 @@ impl Sheet {
         out.extend_from_slice(hits.as_chunks().0);
     }
 }
+
+/// A piece of an outline, metres on its plane.
+type Segment = [(f64, f64); 2];
 
 // ---- level against angle ----
 
@@ -736,22 +757,67 @@ impl Aim {
             far: far.then(|| at[1] / norm(at).max(1e-9)),
         }
     }
+
+    /// Place of an angle on the arc, or its unit vector.
+    fn place(&self, angle: f64) -> V3 {
+        let (s, c) = (angle.sin(), angle.cos().max(0.0));
+        match self.far {
+            Some(v) => {
+                let flat = (1.0 - v * v).max(0.0).sqrt();
+                [flat * s, v, flat * c]
+            }
+            None => [self.r * s, self.y, self.r * c],
+        }
+    }
+
+    /// Level at one angle, in full precision.
+    fn level(&self, beam: &Beam, angle: f64) -> f64 {
+        let p = self.place(angle);
+        match self.far {
+            Some(_) => beam.far(p).norm(),
+            None => beam.pressure(p).norm(),
+        }
+    }
+
+    /// Levels at many angles.
+    fn levels(&self, beam: &Beam, angles: &[f64]) -> Vec<f64> {
+        let places: Vec<V3> = angles.iter().map(|a| self.place(*a)).collect();
+        let all = match self.far {
+            Some(_) => raster::strengths(beam, &places),
+            None => raster::pressures(beam, &places),
+        };
+        all.iter().map(|p| p.norm() as f64).collect()
+    }
+
+    /// The same if all elements arrived in phase.
+    fn limits(&self, beam: &Beam, angles: &[f64]) -> Vec<f64> {
+        let all: f64 = beam.weights.iter().map(|w| w.norm()).sum();
+        let k = Kernel::new(beam);
+        let limit = |angle: &f64| match (self.far, self.place(*angle)) {
+            (Some(_), u) => all * piston(beam.ka * u[0].hypot(u[1])).abs(),
+            (None, p) => k.limit(p),
+        };
+        let mut out = vec![0.0; angles.len()];
+        raster::share(&mut out, 64, |start, out| {
+            for (o, a) in out.iter_mut().zip(&angles[start..]) {
+                *o = limit(a);
+            }
+        });
+        out
+    }
 }
 
 /// Cut through the beam in x–z.
 #[derive(Default)]
 struct Cut {
-    key: Option<(u64, Aim)>,
+    /// Drive, place and number of points it was worked out for.
+    key: Option<(u64, Aim, usize)>,
     /// Radians from the array axis.
     angles: Vec<f64>,
-    bank: Bank,
-    summed: Option<u64>,
     /// Pressure relative to the wanted beam.
     db: Vec<f64>,
-    /// All elements in phase, same scale.
+    /// All elements in phase, same scale, at `CUT_POINTS` angles.
     limit_db: Vec<f64>,
-    peak: usize,
-    beam: Option<f64>,
     fine: Fine,
 }
 
@@ -766,45 +832,21 @@ struct Fine {
     side: Option<(f64, f64)>,
 }
 
-/// Highest point of `f` between `a` and `b`, and its value.
-fn top_between(f: &impl Fn(f64) -> f64, mut a: f64, mut b: f64) -> (f64, f64) {
-    const G: f64 = 0.618_033_988_749_895;
-    let (mut p, mut q) = (b - G * (b - a), a + G * (b - a));
-    let (mut fp, mut fq) = (f(p), f(q));
-    for _ in 0..14 {
-        if fp > fq {
-            (b, q, fq) = (q, p, fp);
-            p = b - G * (b - a);
-            fp = f(p);
-        } else {
-            (a, p, fp) = (p, q, fq);
-            q = a + G * (b - a);
-            fq = f(q);
-        }
-    }
-    if fp > fq {
-        (p, fp)
-    } else {
-        (q, fq)
-    }
-}
-
-/// Level at one angle of a cut, in full precision.
-fn on_arc(beam: &Beam, aim: Aim, a: f64) -> f64 {
-    let (s, c) = (a.sin(), a.cos().max(0.0));
-    match aim.far {
-        Some(v) => {
-            let flat = (1.0 - v * v).max(0.0).sqrt();
-            beam.far([flat * s, v, flat * c]).norm()
-        }
-        None => beam.pressure([aim.r * s, aim.y, aim.r * c]).norm(),
+impl Fine {
+    fn rows(&self) -> Vec<Row> {
+        let peak = fmt::fixed(self.peak.to_degrees(), 2);
+        let width = self.width.map(|w| fmt::fixed(w.to_degrees(), 1));
+        let width = width.map_or("not reached".into(), |w| format!("{w}°"));
+        vec![
+            ("Pattern peak at", format!("{peak}°")),
+            ("−6 dB beam width", width),
+        ]
     }
 }
 
 /// Refine what the coarse values `v` at `angles` show. `f` is the level at an angle.
-fn fine_cut(f: impl Fn(f64) -> f64, angles: &[f64], v: &[f64], start: Option<usize>) -> Fine {
-    let (peak, side) = main_and_side(v, start);
-    if v.is_empty() || v[peak] <= 0.0 {
+fn fine_cut(f: impl Fn(f64) -> f64, angles: &[f64], v: &[f64], peak: usize) -> Fine {
+    if v[peak] <= 0.0 {
         return Fine::default();
     }
     let last = v.len() - 1;
@@ -823,40 +865,28 @@ fn fine_cut(f: impl Fn(f64) -> f64, angles: &[f64], v: &[f64], start: Option<usi
         loop {
             let j = i.checked_add_signed(step).filter(|j| *j <= last)?;
             if v[j] < 0.5 * top {
-                let (mut a, mut b) = (angles[i], angles[j]);
-                if i == peak {
-                    a = at;
-                }
-                for _ in 0..14 {
-                    let mid = 0.5 * (a + b);
-                    if f(mid) < 0.5 * top {
-                        b = mid;
-                    } else {
-                        a = mid;
-                    }
-                }
-                return Some(0.5 * (a + b));
+                let from = if i == peak { at } else { angles[i] };
+                return Some(end_of(|a| f(a) >= 0.5 * top, from, angles[j]));
             }
             i = j;
         }
     };
     let width = edge(1).zip(edge(-1)).map(|(hi, lo)| hi - lo);
     // the coarse points may rank close lobes wrongly
-    let side = side.map(|s| {
-        let (lo, hi) = main_lobe(v, peak);
-        let mut tops: Vec<usize> = (0..lo)
-            .chain(hi + 1..v.len())
-            .filter(|&i| (i == 0 || v[i] >= v[i - 1]) && (i == last || v[i] >= v[i + 1]))
-            .collect();
-        tops.sort_by(|a, b| v[*b].total_cmp(&v[*a]));
-        tops.truncate(6);
-        tops.push(s);
-        let best = tops.into_iter().map(around);
-        let best = best
-            .max_by(|a, b| a.1.total_cmp(&b.1))
-            .unwrap_or((angles[s], v[s]));
-        (best.0, 20.0 * (best.1 / top).max(1e-6).log10())
-    });
+    let (lo, hi) = main_lobe(v, peak);
+    let mut lobes: Vec<usize> = (0..lo)
+        .chain(hi + 1..v.len())
+        .filter(|&i| (i == 0 || v[i] >= v[i - 1]) && (i == last || v[i] >= v[i + 1]))
+        .collect();
+    lobes.sort_by(|a, b| v[*b].total_cmp(&v[*a]));
+    lobes.truncate(6);
+    let lobes: Vec<(f64, f64)> = lobes.into_iter().map(around).collect();
+    let loudest = lobes.iter().map(|l| l.1).fold(0.0, f64::max);
+    // of equal ones the one on the right, as `loudest_side_lobe` does
+    let equal = lobes.into_iter().filter(|l| l.1 >= 0.995 * loudest);
+    let side = equal
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(angle, level)| (angle, ratio_db(level / top)));
     Fine {
         peak: at,
         width,
@@ -866,92 +896,78 @@ fn fine_cut(f: impl Fn(f64) -> f64, angles: &[f64], v: &[f64], start: Option<usi
 
 const CUT_POINTS: usize = 721;
 
+/// Element × angle products for a pattern with more lobes than that can show.
+const CUT_BUDGET: usize = 10_000_000;
+/// Same, while the beam moves.
+const CUT_BUDGET_DRAG: usize = 2_000_000;
+
+/// Angles from −90° to 90°.
+fn angles(n: usize) -> Vec<f64> {
+    (0..n)
+        .map(|i| FRAC_PI_2 * (2.0 * i as f64 / (n - 1) as f64 - 1.0))
+        .collect()
+}
+
 impl Cut {
-    /// `beam`: wanted angle; none: strongest.
-    fn update(&mut self, k: &Kernel, w: &[[f32; 2]], ctx: &ViewCtx, aim: Aim, beam: Option<f64>) {
-        let key = (ctx.geometry_gen, aim);
-        if self.key != Some(key) {
-            let half = std::f64::consts::FRAC_PI_2;
-            self.angles = (0..CUT_POINTS)
-                .map(|i| half * (2.0 * i as f64 / (CUT_POINTS - 1) as f64 - 1.0))
-                .collect();
-            let dir: Vec<[f32; 2]> = self
-                .angles
-                .iter()
-                .map(|a| [a.sin() as f32, a.cos().max(0.0) as f32])
-                .collect();
-            let (r, y) = (aim.r as f32, aim.y as f32);
-            let last = (k.shape.len() - 1) as f32;
-            self.bank.build(k.xy.len(), CUT_POINTS, |e, c| {
-                let [s, z] = dir[c];
-                if let Some(v) = aim.far {
-                    let (v, flat) = (v as f32, (1.0 - v * v).max(0.0).sqrt() as f32);
-                    let u = flat * s;
-                    let g = lerp(&k.shape, (u * u + v * v) * last);
-                    let [x, y] = k.xy[e];
-                    let [c, s] = k.phasor((x * u + y * v) * k.waves);
-                    [g * c, g * s]
-                } else {
-                    k.transfer(e, [r * s, y, r * z], 0.0)
-                }
-            });
-            self.key = Some(key);
-            self.summed = None;
-        }
-        if self.summed != Some(ctx.drive_gen) {
-            let (mut re, mut im) = (Vec::new(), Vec::new());
-            self.bank.sum(w, &mut re, &mut im);
-            let p: Vec<f64> = re
-                .iter()
-                .zip(&im)
-                .map(|(a, b)| a.hypot(*b) as f64)
-                .collect();
-            self.beam = beam;
-            self.peak = main_and_side(&p, self.start()).0;
-            let top = p[self.peak].max(1e-30);
-            let db = |v: f64| 20.0 * (v / top).max(1e-6).log10();
-            self.db = p.iter().map(|v| db(*v)).collect();
-            self.limit_db = self.bank.limit(w).iter().map(|v| db(*v as f64)).collect();
-            let beam = &ctx.solved.beam;
-            self.fine = fine_cut(|a| on_arc(beam, aim, a), &self.angles, &p, self.start());
-            self.summed = Some(ctx.drive_gen);
-        }
+    /// Angles that show every lobe, if there is time for so many.
+    fn points(ctx: &ViewCtx) -> usize {
+        let beam = &ctx.solved.beam;
+        // lobes are λ/D wide
+        let lobes = 2.0 * beam.aperture() / beam.wavelength();
+        let budget = if moving(ctx) {
+            CUT_BUDGET_DRAG
+        } else {
+            CUT_BUDGET
+        };
+        let most = budget / beam.elements.len();
+        ((8.0 * lobes) as usize).min(most).max(CUT_POINTS) | 1
     }
 
-    /// Index of the wanted angle.
-    fn start(&self) -> Option<usize> {
-        let u = self.beam? / std::f64::consts::PI + 0.5;
-        Some((u * (CUT_POINTS - 1) as f64).round().max(0.0) as usize)
+    /// `wanted`: the beam's angle; none: strongest.
+    fn update(&mut self, ctx: &ViewCtx, aim: Aim, wanted: Option<f64>) {
+        let n = Self::points(ctx);
+        let key = (ctx.drive_gen, aim, n);
+        if self.key == Some(key) {
+            return;
+        }
+        self.key = Some(key);
+        self.angles = angles(n);
+        let beam = &ctx.solved.beam;
+        let p = aim.levels(beam, &self.angles);
+        let start = wanted.map(|a| ((a / PI + 0.5) * (n - 1) as f64).round().max(0.0) as usize);
+        let peak = main_peak(&p, start);
+        // where nothing arrives there is no pattern
+        let top = match p[peak] {
+            pa if pa < SILENT => f64::MAX,
+            pa => pa,
+        };
+        let scaled = |v: &[f64]| v.iter().map(|v| ratio_db(v / top)).collect();
+        self.db = scaled(&p);
+        self.limit_db = scaled(&aim.limits(beam, &angles(CUT_POINTS)));
+        self.fine = fine_cut(|a| aim.level(beam, a), &self.angles, &p, peak);
     }
 
     /// Degrees and level nearest to `deg`.
     fn at(&self, deg: f64) -> Option<(f64, f64)> {
-        let u = (deg / 180.0 + 0.5) * (CUT_POINTS - 1) as f64;
-        let i = (u.round().max(0.0) as usize).min(CUT_POINTS - 1);
-        Some((self.angles.get(i)?.to_degrees(), *self.db.get(i)?))
+        let last = self.angles.len().checked_sub(1)?;
+        let u = (deg / 180.0 + 0.5) * last as f64;
+        let i = (u.round().max(0.0) as usize).min(last);
+        Some((self.angles[i].to_degrees(), self.db[i]))
     }
 }
 
-/// Beam index and best one outside.
-///
-/// Climbs from `start`; without one: strongest.
-fn main_and_side(v: &[f64], start: Option<usize>) -> (usize, Option<usize>) {
-    let best = |r: std::ops::Range<usize>| r.max_by(|a, b| v[*a].total_cmp(&v[*b]));
-    let Some(mut peak) = start.filter(|s| *s < v.len()).or_else(|| best(0..v.len())) else {
-        return (0, None);
-    };
+/// The peak uphill of `start`; without one the strongest.
+fn main_peak(v: &[f64], start: Option<usize>) -> usize {
+    let strongest = || (0..v.len()).max_by(|a, b| v[*a].total_cmp(&v[*b]));
+    let start = start.filter(|s| *s < v.len()).or_else(strongest);
+    let mut peak = start.unwrap_or(0);
     while peak + 1 < v.len() && v[peak + 1] > v[peak] {
         peak += 1;
     }
     while peak > 0 && v[peak - 1] > v[peak] {
         peak -= 1;
     }
-    let (lo, hi) = main_lobe(v, peak);
-    let side = match (best(0..lo), best(hi + 1..v.len())) {
-        (Some(a), Some(b)) => Some(if v[a] > v[b] { a } else { b }),
-        (a, b) => a.or(b),
-    };
-    (peak, side)
+    peak
 }
 
 /// First minima on both sides of the peak.
@@ -976,6 +992,12 @@ struct Span {
     hi: Option<f64>,
 }
 
+impl Span {
+    fn width(&self) -> Option<f64> {
+        Some(self.hi? - self.lo?)
+    }
+}
+
 /// Climb to the peak, then walk down to half of it.
 ///
 /// `step`: how far to go from a place without missing a dip.
@@ -991,23 +1013,16 @@ fn half_span(f: impl Fn(f64) -> f64, step: impl Fn(f64) -> f64, lo: f64, hi: f64
             (s, v) = (t, u);
         }
     }
+    let loud = |s: f64| f(s) >= 0.5 * v;
     let side = |dir: f64| {
         let mut a = s;
         loop {
-            let mut b = a + dir * step(a);
+            let b = a + dir * step(a);
             if b < lo || b > hi {
                 return None;
             }
-            if f(b) < 0.5 * v {
-                for _ in 0..16 {
-                    let mid = 0.5 * (a + b);
-                    if f(mid) < 0.5 * v {
-                        b = mid;
-                    } else {
-                        a = mid;
-                    }
-                }
-                return Some(0.5 * (a + b));
+            if !loud(b) {
+                return Some(end_of(loud, a, b));
             }
             a = b;
         }
@@ -1049,12 +1064,12 @@ impl Lobe {
     }
 }
 
-/// Worst lobe of `beam` beside the one it is meant to have, dB and direction.
+/// Worst lobe of `beam` beside the one it is meant to have, direction and dB.
 ///
 /// `far`: far away, else at the target's range.
 fn worst_lobe(beam: &Beam, at: V3, far: bool) -> Option<(V3, f64)> {
     let r = norm(at).max(1e-6);
-    loudest_side_lobe(beam, (!far).then_some(r), Some(at.map(|v| v / r)))
+    loudest_side_lobe(beam, (!far).then_some(r), at.map(|v| v / r))
 }
 
 /// The same while the beam moves: the pattern shown and the repeats of the beam, no search.
@@ -1063,53 +1078,24 @@ fn worst_known(ctx: &ViewCtx, cut: &Cut, at: V3, far: bool) -> Option<(V3, f64)>
     let r = norm(at).max(1e-6);
     let range = (!far).then_some(r);
     let cell = 0.6 * beam.wavelength() / beam.aperture();
-    let lift = |[u, v]: [f64; 2]| [u, v, (1.0 - u * u - v * v).max(0.0).sqrt()];
-    let top = top_of_lobe(beam, range, [at[0] / r, at[1] / r], cell).1;
-    let y = at[1] / r;
+    let [x, y, _] = at.map(|v| v / r);
+    let top = top_of_lobe(beam, range, [x, y], cell).1;
     let shown = cut.fine.side.map(|(a, db)| {
         let flat = (1.0 - y * y).max(0.0).sqrt();
         ([flat * a.sin(), y, flat * a.cos()], db)
     });
-    let repeats = repeats(ctx).into_iter().map(|l| {
-        let (c, level) = top_of_lobe(beam, range, l, cell);
-        (lift(c), 20.0 * (level / top).max(1e-6).log10())
+    let mut near: Vec<_> = repeats(ctx).iter().map(|l| l.u).collect();
+    // wide elements send little to the sides: the first ones are the loudest
+    near.sort_by(|a, b| a[0].hypot(a[1]).total_cmp(&b[0].hypot(b[1])));
+    let known = near.into_iter().take(24).map(|u| {
+        let (u, level) = top_of_lobe(beam, range, u, cell);
+        (lift(u), ratio_db(level / top))
     });
-    let best = repeats.max_by(|a, b| a.1.total_cmp(&b.1));
-    match (shown, best) {
+    match (shown, known.max_by(|a, b| a.1.total_cmp(&b.1))) {
         // of equal ones, the one that is shown
         (Some(a), Some(b)) if b.1 > a.1 + 0.05 => Some(b),
         (a, b) => a.or(b),
     }
-}
-
-/// Numbers for the readout.
-#[derive(Clone, Debug)]
-struct Facts {
-    /// Where the beam is judged.
-    at: V3,
-    /// True if the law has a target.
-    focal: bool,
-    /// Law puts a null on target.
-    dark: bool,
-    pa: f64,
-    /// Strongest level near the target.
-    near_pa: f64,
-    /// Where that is, x from the target.
-    beside: f64,
-    /// Against one element, same distance.
-    gain: f64,
-    width: [Option<f64>; 2],
-    angular_width: Option<f64>,
-    /// −6 dB limits along the beam.
-    depth: [Option<f64>; 2],
-    /// Worst other lobe, in any direction.
-    side: Option<Lobe>,
-    steer_db: f64,
-    tilt: f64,
-    /// Level change, worst lobe without steps; NaN while it is not known.
-    steps: Option<(f64, Option<f64>)>,
-    /// Air: 100 dB SPL reaches this far.
-    loud_to: Option<f64>,
 }
 
 /// y of the side view.
@@ -1132,29 +1118,8 @@ fn aim(cfg: &Config, law: &Law, lambda: f64) -> V3 {
             .max(0.8 * cfg.spec.aperture())
             .min(60.0 * lambda)
             .max(3.0 * lambda);
-        let u = panels::heading(law);
-        [
-            u[0] * r,
-            u[1] * r,
-            r * (1.0 - u[0] * u[0] - u[1] * u[1]).max(0.0).sqrt(),
-        ]
+        law.direction().map(|c| c * r)
     })
-}
-
-fn f32_weights(beam: &Beam) -> Vec<[f32; 2]> {
-    beam.weights
-        .iter()
-        .map(|w| [w.re as f32, w.im as f32])
-        .collect()
-}
-
-/// Laws that put a null on target.
-fn is_dark(law: &Law) -> bool {
-    match *law {
-        Law::Twin { .. } | Law::Bottle { .. } => true,
-        Law::Vortex { charge, .. } => charge != 0,
-        _ => false,
-    }
 }
 
 /// Points the law serves.
@@ -1171,6 +1136,316 @@ fn spot(cfg: &Config, at: V3, lambda: f64) -> f64 {
     1.2 * lambda * (norm(at) / x.max(y)).max(0.4)
 }
 
+/// Numbers for the readout.
+#[derive(Clone, Debug)]
+struct Facts {
+    /// Where the beam is judged.
+    at: V3,
+    /// True if the law has a target.
+    focal: bool,
+    /// Law puts a null on target.
+    dark: bool,
+    pa: f64,
+    /// Strongest level near the target.
+    near_pa: f64,
+    /// Where that is, x from the target.
+    beside: f64,
+    /// Against one element, same distance.
+    gain: f64,
+    width: [Option<f64>; 2],
+    /// −6 dB limits along the beam.
+    depth: [Option<f64>; 2],
+    /// Worst other lobe, in any direction.
+    side: Option<Lobe>,
+    steer_db: f64,
+    /// Level change, worst lobe without steps; NaN while it is not known.
+    steps: Option<(f64, Option<f64>)>,
+    /// Air: 100 dB SPL reaches this far.
+    loud_to: Option<f64>,
+}
+
+impl Facts {
+    /// `far`: lobes are looked for far away, else at the target's range.
+    fn new(ctx: &ViewCtx, cut: &Cut, far: bool) -> Self {
+        let (cfg, sol) = (ctx.cfg, ctx.solved);
+        let (beam, lambda) = (&sol.beam, sol.wavelength);
+        let k = Kernel::new(beam);
+        let at = aim(cfg, &sol.law, lambda);
+        let dark = sol.law.is_trap();
+        let r = norm(at).max(1e-6);
+        let u = at.map(|v| v / r);
+        let ahead = |s: f64| k.level(u.map(|v| v * s));
+        let pa = k.level(at);
+
+        let size = spot(cfg, at, lambda);
+        let across = |axis: usize| {
+            let level = |s: f64| {
+                let mut p = at;
+                p[axis] += s;
+                k.level(p)
+            };
+            half_span(level, |_| size / 14.0, -40.0 * size, 40.0 * size)
+        };
+        let (sx, sy) = (across(0), across(1));
+        // ripples along the beam get shorter towards the array, as (z/D)²
+        let step = |s: f64| {
+            let z = r + s;
+            let slope = (z / cfg.spec.aperture()).max(0.4);
+            // with ripples past counting, the first dip of some depth has to do
+            (7.0 * lambda * slope * slope / 40.0)
+                .min(z / 30.0)
+                .max(r / 1000.0)
+        };
+        let least = -r + 0.5 * lambda.min(r);
+        let sz = half_span(|s| ahead(r + s), step, least, 6.0 * r);
+        let beside = if dark { sx.peak_at } else { 0.0 };
+
+        // several wanted lobes: none is worst
+        let single = !dark && foci(&sol.law).len() < 2;
+        // so many lobes that a search on a grid would only meet some of them
+        let countless = 6.0 * cfg.spec.aperture() > 241.0 * lambda;
+        // a search takes longer than a frame
+        let quick = moving(ctx) || countless;
+        let worst = match (single, quick) {
+            (false, _) => None,
+            (true, true) => worst_known(ctx, cut, at, far),
+            (true, false) => worst_lobe(beam, at, far),
+        };
+        // close focusing shifts grating lobes
+        let blur = 0.07 + 0.15 * (cfg.spec.aperture() / r).min(1.0);
+        let steps = (cfg.phase_steps > 1).then(|| {
+            let exact = Drive {
+                amp: sol.drive.amp.clone(),
+                ..sol.law.drive(&beam.elements, beam.k)
+            };
+            let exact = Beam::new(&cfg.spec, &cfg.medium, &exact);
+            // null laws: compare at the bright side
+            let place = [at[0] + beside, at[1], at[2]];
+            let lobe = match (single, quick) {
+                (false, _) => None,
+                (true, true) => Some(f64::NAN),
+                (true, false) => worst_lobe(&exact, at, far).map(|w| w.1),
+            };
+            (db(k.level(place) / exact.pressure(place).norm()), lobe)
+        });
+        let air = matches!(cfg.medium, Medium::Air { .. });
+        let [x, y, _] = beam.elements[0];
+        let one = cfg.spec.source_pa_m * k.first([x, y, r]);
+        Self {
+            at,
+            focal: sol.law.target().is_some(),
+            dark,
+            pa,
+            near_pa: if dark { sx.peak.max(sy.peak) } else { pa },
+            beside,
+            gain: pa / one.max(1e-30),
+            width: if dark {
+                [None; 2]
+            } else {
+                [sx.width(), sy.width()]
+            },
+            depth: [sz.lo, sz.hi].map(|s| Some(s? + r)),
+            side: worst.map(|(to, db)| Lobe {
+                db,
+                to,
+                grating: is_repeat(ctx, to, blur),
+            }),
+            steer_db: db(k.limit(at) / k.limit([0.0, 0.0, r])),
+            steps,
+            loud_to: air.then(|| last_loud(|s| spl_db(ahead(s)))).flatten(),
+        }
+    }
+
+    /// Distance and pressure along the ray through the target.
+    fn profile(&self, ctx: &ViewCtx) -> Vec<(f64, f64)> {
+        let (beam, lambda) = (&ctx.solved.beam, ctx.solved.wavelength);
+        let r = norm(self.at).max(1e-6);
+        let u = self.at.map(|v| v / r);
+        let end = 2.2 * r;
+        let start = (0.5 * lambda).min(0.05 * r);
+        // ripples are about 7λ(z/D)² long: enough points from a fifth of the way on
+        let ripples = beam.aperture().powi(2) / (7.0 * lambda * 0.2 * r);
+        let most = if moving(ctx) { 600.0 } else { 6000.0 };
+        let n = fit((8.0 * ripples) as f32, 240.0, most) as usize;
+        let away: Vec<f64> = (0..=n)
+            .map(|i| start + (end - start) * i as f64 / n as f64)
+            .collect();
+        let points: Vec<V3> = away
+            .iter()
+            .map(|s| [u[0] * s + self.beside, u[1] * s, u[2] * s])
+            .collect();
+        let level = raster::pressures(beam, &points);
+        let level = level.iter().map(|p| p.norm() as f64);
+        away.into_iter().zip(level).collect()
+    }
+
+    /// Level where the beam is judged.
+    fn level_rows(&self, m: &Medium) -> Vec<Row> {
+        let level = |pa: f64| format!("{} {}", fmt::fixed(level_db(m, pa), 1), level_unit(m));
+        let peak = |pa: f64| format!("{} peak", fmt::si(pa, "Pa"));
+        if self.dark {
+            let quiet = self.pa < 1e-4 * self.near_pa;
+            let at = if quiet {
+                "silent".into()
+            } else {
+                level(self.pa)
+            };
+            return vec![
+                ("Beside the null", level(self.near_pa)),
+                ("", peak(self.near_pa)),
+                ("At the target", at),
+            ];
+        }
+        let times = fmt::automatic(|| fmt::sig(self.gain, 3));
+        let gain = format!("×{times} ({})", decibels(db(self.gain)));
+        vec![
+            ("Level there", level(self.pa)),
+            ("", peak(self.pa)),
+            ("Over one element", gain),
+        ]
+    }
+
+    /// Size of the focus.
+    fn focus_rows(&self) -> Vec<Row> {
+        let width = |v: Option<f64>| v.map_or("not reached".into(), mm);
+        let depth = match self.depth.map(|d| d.map(mm)) {
+            [Some(a), Some(b)] => {
+                // one unit is enough if it is the same
+                let a = match b.ends_with(" mm") {
+                    true => a.trim_end_matches(" mm"),
+                    false => &a,
+                };
+                format!("{a} to {b}")
+            }
+            [Some(a), None] => format!("from {a}"),
+            [None, Some(b)] => format!("up to {b}"),
+            [None, None] => "no limit".into(),
+        };
+        vec![
+            ("−6 dB width in x", width(self.width[0])),
+            ("−6 dB width in y", width(self.width[1])),
+            ("Depth of field", depth),
+        ]
+    }
+
+    /// The worst lobe, and what steering costs.
+    fn lobe_rows(&self) -> Vec<Row> {
+        let degrees = |a: f64| fmt::fixed(a.to_degrees(), 0);
+        let mut out = Vec::new();
+        if let Some(l) = &self.side {
+            let kind = match l.grating {
+                true => "Worst grating lobe",
+                false => "Worst side lobe",
+            };
+            let (a, plane) = l.place();
+            out.push((kind, format!("{} at {}°", decibels(l.db), degrees(a))));
+            out.push(("", plane));
+        }
+        let tilt = self.at[0].hypot(self.at[1]).atan2(self.at[2]);
+        let loss = decibels(-self.steer_db);
+        out.push(("Steering loss", format!("{loss} at {}°", degrees(tilt))));
+        out
+    }
+}
+
+/// Name and value in the readout.
+type Row = (&'static str, String);
+
+/// A level difference for the readout.
+fn decibels(v: f64) -> String {
+    format!("{} dB", fmt::fixed(v, 1))
+}
+
+/// Farthest distance above the public limit, searched inwards from `FAR_M`.
+fn last_loud(level: impl Fn(f64) -> f64) -> Option<f64> {
+    let loud = |s: f64| level(s) > PUBLIC_DB;
+    let mut away = (0..100).map(|i| FAR_M / 1.08f64.powi(i));
+    let near = away.find(|s| loud(*s))?;
+    if near == FAR_M {
+        return Some(near);
+    }
+    Some(end_of(loud, near, 1.08 * near))
+}
+
+/// The beam goes on every frame: no time for a search of all directions.
+fn moving(ctx: &ViewCtx) -> bool {
+    ctx.interacting || ctx.playing && ctx.cfg.scan != Scan::Off
+}
+
+/// Where the lattice of the elements repeats the beam.
+fn repeats(ctx: &ViewCtx) -> Vec<panels::Lobe> {
+    let u0 = panels::heading(&ctx.solved.law);
+    let pitch = panels::live_pitch(ctx.cfg);
+    panels::lobes(&ctx.cfg.spec.layout, pitch, ctx.solved.wavelength, u0)
+}
+
+/// Whether a lobe lies within `blur` radians of a repeat of the beam.
+fn is_repeat(ctx: &ViewCtx, to: V3, blur: f64) -> bool {
+    // a row repeats its cone, whatever the direction across
+    let row = matches!(ctx.cfg.spec.layout, Layout::Line { .. });
+    repeats(ctx).iter().any(|l| {
+        if row {
+            return (l.u[0].asin() - to[0].asin()).abs() < blur;
+        }
+        let u = lift(l.u);
+        let cos = u[0] * to[0] + u[1] * to[1] + u[2] * to[2];
+        cos.min(1.0).acos() < blur
+    })
+}
+
+/// Grating lobes in the x–z cut.
+///
+/// Number and angle; main beam is 0.
+fn grating(ctx: &ViewCtx) -> Vec<(i32, f64)> {
+    let u0 = panels::heading(&ctx.solved.law);
+    let mut list: Vec<f64> = repeats(ctx)
+        .iter()
+        .filter(|l| (l.u[1] - u0[1]).abs() < 1e-9)
+        .map(|l| l.u[0])
+        .collect();
+    list.sort_by(f64::total_cmp);
+    let below = list.iter().filter(|u| **u < u0[0]).count() as i32;
+    // tilt inside the plane y = const
+    let flat = (1.0 - u0[1] * u0[1]).max(1e-9).sqrt();
+    list.iter()
+        .zip(-below..)
+        .map(|(u, i)| {
+            let order = if i < 0 { i } else { i + 1 };
+            (order, (u / flat).clamp(-1.0, 1.0).asin())
+        })
+        .collect()
+}
+
+/// The same as lines in a picture: none if they would hide it.
+fn grating_lines(ctx: &ViewCtx) -> Vec<(i32, f64)> {
+    let mut all = grating(ctx);
+    if all.len() > 10 {
+        all.clear();
+    }
+    all
+}
+
+/// Next round number up.
+fn nice_up(x: f64) -> f64 {
+    let mag = 10f64.powf(x.max(1e-12).log10().floor());
+    let round = [1.0, 1.2, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0];
+    let fits = round.into_iter().find(|m| m * mag >= x * 0.999);
+    fits.unwrap_or(10.0) * mag
+}
+
+/// Axis factor and unit for a span.
+fn unit(span: f64) -> (f64, &'static str) {
+    if span < 1e-3 {
+        (1e6, "µm")
+    } else if span < 0.6 {
+        (1e3, "mm")
+    } else if span < 5.0 {
+        (1e2, "cm")
+    } else {
+        (1.0, "m")
+    }
+}
+
 // ---- the view ----
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1182,14 +1457,11 @@ enum Pane {
     Second,
 }
 
-/// What the figures were worked out for: drive, map, far away, moving.
-type Solved = (u64, Plane, bool, bool);
-
 pub struct BeamView {
     /// Point the user aimed at.
-    pub request: Option<V3>,
+    request: Option<V3>,
     /// Element the user clicked.
-    pub toggle: Option<usize>,
+    toggle: Option<usize>,
     mode: Mode,
     range_db: f32,
     contrast: f32,
@@ -1211,17 +1483,18 @@ pub struct BeamView {
     full: Option<f64>,
     /// Wave scale as ±1, not pascal.
     unitless: bool,
-    kernel: Option<(u64, Kernel)>,
-    weights: Vec<[f32; 2]>,
     main: Sheet,
     flat: Sheet,
     cut: Cut,
     /// Distance and pressure along the beam.
     profile: Vec<(f64, f64)>,
-    contour: Vec<[(f64, f64); 2]>,
-    spot_contour: Vec<[(f64, f64); 2]>,
+    contour: Vec<Segment>,
+    spot_contour: Vec<Segment>,
     facts: Option<Facts>,
-    solved: Option<Solved>,
+    /// What the figures were worked out for: drive, far away, moving.
+    solved: Option<(u64, bool, bool)>,
+    /// Pictures that the outlines were drawn round.
+    traced: Option<(u64, u64)>,
     dragging: bool,
     /// Main frame aspect, height over width.
     aspect: f64,
@@ -1247,8 +1520,6 @@ impl Default for BeamView {
             reach: None,
             full: None,
             unitless: false,
-            kernel: None,
-            weights: Vec::new(),
             main: Sheet::default(),
             flat: Sheet::default(),
             cut: Cut::default(),
@@ -1257,11 +1528,15 @@ impl Default for BeamView {
             spot_contour: Vec::new(),
             facts: None,
             solved: None,
+            traced: None,
             dragging: false,
             aspect: 1.0,
         }
     }
 }
+
+/// Element strip under the map, relative height.
+const STRIP: f64 = 0.055;
 
 impl BeamView {
     /// Carry out clicks made in the view.
@@ -1277,7 +1552,7 @@ impl BeamView {
         if let Some(i) = self.toggle.take() {
             match cfg.dead.iter().position(|d| *d == i) {
                 Some(k) => {
-                    cfg.dead.swap_remove(k);
+                    cfg.dead.remove(k);
                 }
                 None => cfg.dead.push(i),
             }
@@ -1289,53 +1564,33 @@ impl BeamView {
     fn planes(&self, ctx: &ViewCtx) -> (Plane, Plane) {
         let (cfg, lambda) = (ctx.cfg, ctx.solved.wavelength);
         let still = aim(cfg, &cfg.law, lambda);
-        let y = side_y(ctx);
-        let [bx, by] = panels::board(cfg);
-        // farthest places the target visits
-        let mut far = [0.5 * bx, 0.5 * by, still[2]];
+        // everywhere the target goes
         let mut points = foci(&cfg.law);
         points.push(still);
-        if cfg.scan != Scan::Off {
-            for i in 0..48 {
-                let p = cfg.law.aimed_at(cfg.scan.at(still, i as f64 / 48.0));
-                points.extend(foci(&p));
-            }
-        }
-        for p in &points {
-            far = [
-                far[0].max(1.05 * p[0].abs()),
-                far[1].max(1.05 * p[1].abs()),
-                far[2].max(p[2]),
-            ];
-        }
-        let main = if self.close_up && cfg.law.target().is_some() {
+        points.extend(panels::laws_met(cfg).flat_map(|law| foci(&law)));
+        let far = |axis: usize| points.iter().map(|p| p[axis].abs()).fold(0.0, f64::max);
+        let [bx, by] = panels::board(cfg);
+        let (x, y) = ((1.05 * far(0)).max(0.5 * bx), (1.05 * far(1)).max(0.5 * by));
+        let (a, b) = if self.close_up && cfg.law.target().is_some() {
             let f = (still[2] / bx.max(by)).max(0.5);
             let half = nice_up((4.5 * lambda * f * f).max(2.0 * spot(cfg, still, lambda)));
             let wide = half / self.aspect;
             let low = (still[2] - half).max(0.0);
-            Plane {
-                side: true,
-                level: y,
-                a: (still[0] - wide, still[0] + wide),
-                b: (low, low + 2.0 * half),
-            }
+            ((still[0] - wide, still[0] + wide), (low, low + 2.0 * half))
         } else {
-            let h = nice_up(
-                (1.6 * far[2])
-                    .max(2.25 * far[0] * self.aspect)
-                    .max(4.0 * lambda),
-            );
-            let h = self.reach.unwrap_or(h);
+            let h = (1.6 * far(2)).max(2.25 * x * self.aspect).max(4.0 * lambda);
+            let h = self.reach.unwrap_or_else(|| nice_up(h));
             // strip below holds the elements
             let half = 0.5 * h * (1.0 + STRIP) / self.aspect;
-            Plane {
-                side: true,
-                level: y,
-                a: (-half, half),
-                b: (0.0, h),
-            }
+            ((-half, half), (0.0, h))
         };
-        let half = nice_up((1.12 * far[0].max(far[1])).max(1.5 * lambda));
+        let main = Plane {
+            side: true,
+            level: side_y(ctx),
+            a,
+            b,
+        };
+        let half = nice_up((1.12 * x.max(y)).max(1.5 * lambda));
         let flat = Plane {
             side: false,
             level: still[2].max(0.05 * lambda),
@@ -1346,289 +1601,54 @@ impl BeamView {
     }
 
     /// Recompute what the drive change touched.
-    fn solve(&mut self, ctx: &ViewCtx, texels: [[usize; 2]; 2]) {
-        if self.kernel.as_ref().is_none_or(|k| k.0 != ctx.geometry_gen) {
-            self.kernel = Some((ctx.geometry_gen, Kernel::new(&ctx.solved.beam)));
-        }
-        let (main, flat) = match (self.dragging, self.main.built, self.flat.built) {
-            // a moving map would run away
-            (true, Some((_, m)), Some((_, f))) => {
-                let (n, g) = self.planes(ctx);
-                (
-                    Plane {
-                        level: n.level,
-                        ..m
-                    },
-                    Plane {
-                        level: g.level,
-                        ..f
-                    },
-                )
-            }
-            _ => self.planes(ctx),
-        };
-        let Some((_, k)) = &self.kernel else {
-            return;
-        };
-        let sol = ctx.solved;
-        self.weights = f32_weights(&sol.beam);
-        let w = &self.weights;
-        self.main.update(k, w, ctx, main, texels[0]);
-        if texels[1][0] > 0 {
-            self.flat.update(k, w, ctx, flat, texels[1]);
-        }
-
-        let lambda = sol.wavelength;
-        let now = aim(ctx.cfg, &sol.law, lambda);
-        let far = self.far_cut || ctx.cfg.law.target().is_none();
-        let beam = (!is_dark(&sol.law)).then(|| now[0].atan2(now[2]));
-        self.cut.update(k, w, ctx, Aim::new(now, far), beam);
-
-        let key = (ctx.drive_gen, main, far, moving(ctx));
-        if self.solved == Some(key) {
-            return;
-        }
-        self.solved = Some(key);
-        let facts = facts(k, w, &self.cut, ctx);
-
-        // half the best level near the target
-        let points = foci(&sol.law);
-        let reach = 0.9 * spot(ctx.cfg, facts.at, lambda);
-        self.contour.clear();
-        self.spot_contour.clear();
-        if !points.is_empty() {
-            let on = |side: bool, level: f64| -> Vec<[f64; 2]> {
-                points
-                    .iter()
-                    .filter(|p| {
-                        let off = if side { p[1] } else { p[2] } - level;
-                        off.abs() < reach
-                    })
-                    .map(|p| if side { [p[0], p[2]] } else { [p[0], p[1]] })
-                    .collect()
-            };
-            let seeds = on(true, main.level);
-            self.contour = self.main.outline(&seeds, reach, 0.5 * facts.near_pa);
-            let seeds = on(false, flat.level);
-            self.spot_contour = self.flat.outline(&seeds, reach, 0.5 * facts.near_pa);
-        }
-
-        // along the ray through the target
-        let r = norm(facts.at).max(1e-6);
-        let u = facts.at.map(|v| v / r);
-        let end = 2.2 * r;
-        let start = (0.5 * lambda).min(0.05 * r);
-        let n = 240;
-        self.profile = (0..=n)
-            .map(|i| {
-                let s = start + (end - start) * i as f64 / n as f64;
-                let p = u.map(|v| v * s);
-                (s, k.level(w, [p[0] + facts.beside, p[1], p[2]]))
-            })
-            .collect();
-        self.facts = Some(facts);
-    }
-}
-
-/// Element strip under the map, relative height.
-const STRIP: f64 = 0.055;
-
-fn facts(k: &Kernel, w: &[[f32; 2]], cut: &Cut, ctx: &ViewCtx) -> Facts {
-    let (cfg, sol) = (ctx.cfg, ctx.solved);
-    let lambda = sol.wavelength;
-    let at = aim(cfg, &sol.law, lambda);
-    let focal = sol.law.target().is_some();
-    let dark = is_dark(&sol.law);
-    let r = norm(at).max(1e-6);
-    let u = at.map(|v| v / r);
-    let pa = k.level(w, at);
-    let size = spot(cfg, at, lambda);
-    let reach = 40.0 * size;
-    let step = size / 14.0;
-    let along = |i: usize| {
-        half_span(
-            |s| {
-                let mut p = at;
-                p[i] += s;
-                k.level(w, p)
+    ///
+    /// Texels of the side view, and of the target plane if it is on show.
+    fn solve(&mut self, ctx: &ViewCtx, side: [usize; 2], across: Option<[usize; 2]>) {
+        let (main, flat) = self.planes(ctx);
+        let held = |new: Plane, sheet: &Sheet| match sheet.built {
+            // under the pointer that aims, a map that moves would run away
+            Some((_, old)) if self.dragging => Plane {
+                level: new.level,
+                ..old
             },
-            |_| step,
-            -reach,
-            reach,
-        )
-    };
-    let (sx, sy) = (along(0), along(1));
-    // ripples along the beam get shorter towards the array, as (z/D)²
-    let dz = |s: f64| {
-        let z = r + s;
-        let slope = (z / cfg.spec.aperture()).max(0.4);
-        (7.0 * lambda * slope * slope / 40.0).min(z / 30.0)
-    };
-    let sz = half_span(
-        |s| k.level(w, u.map(|v| v * (r + s))),
-        dz,
-        -r + 0.5 * lambda.min(r),
-        6.0 * r,
-    );
-    let wide = |s: &Span| Some(s.hi? - s.lo?);
-    let one = k.transfer(0, [k.xy[0][0], k.xy[0][1], r as f32], 0.0);
-    let one = cfg.spec.source_pa_m * one[0].hypot(one[1]) as f64;
-
-    // close focusing shifts grating lobes
-    let blur = 0.07 + 0.15 * (cfg.spec.aperture() / r).min(1.0);
-    // several wanted lobes: none is worst
-    let single = !dark && foci(&sol.law).len() < 2;
-    let far = cut.key.is_none_or(|(_, aim)| aim.far.is_some());
-    let worst = |beam: &Beam| worst_lobe(beam, at, far).filter(|_| single);
-    let now = match moving(ctx) {
-        true => worst_known(ctx, cut, at, far).filter(|_| single),
-        false => worst(&sol.beam),
-    };
-    let side = now.map(|(to, db)| Lobe {
-        db,
-        to,
-        grating: is_repeat(ctx, to, blur),
-    });
-    let steps = (cfg.phase_steps > 1).then(|| {
-        let exact = sol.law.drive(&sol.beam.elements, sol.beam.k);
-        let exact = Drive {
-            amp: sol.drive.amp.clone(),
-            ..exact
+            _ => new,
         };
-        let exact = Beam::new(&cfg.spec, &cfg.medium, &exact);
-        let e = f32_weights(&exact);
-        // null laws: compare at the bright side
-        let place = if dark {
-            let mut p = at;
-            p[0] += sx.peak_at;
-            p
-        } else {
-            at
-        };
-        let change = 20.0 * (k.level(w, place) / k.level(&e, place).max(1e-30)).log10();
-        // a search takes longer than a frame: not known while the beam moves
-        let lobe = match moving(ctx) {
-            true => single.then_some(f64::NAN),
-            false => worst(&exact).map(|w| w.1),
-        };
-        (change, lobe)
-    });
-    Facts {
-        at,
-        focal,
-        dark,
-        pa,
-        beside: if dark { sx.peak_at } else { 0.0 },
-        near_pa: if dark { sx.peak.max(sy.peak) } else { pa },
-        gain: pa / one.max(1e-30),
-        width: if dark {
-            [None; 2]
-        } else {
-            [wide(&sx), wide(&sy)]
-        },
-        angular_width: cut.fine.width,
-        depth: [sz.lo.map(|s| s + r), sz.hi.map(|s| s + r)],
-        side,
-        steer_db: 20.0 * (k.limit(w, at) / k.limit(w, [0.0, 0.0, r]).max(1e-30)).log10(),
-        tilt: at[0].hypot(at[1]).atan2(at[2]),
-        steps,
-        loud_to: matches!(cfg.medium, Medium::Air { .. })
-            .then(|| last_loud(|s| spl_db(k.level(w, u.map(|v| v * s)))))
-            .flatten(),
-    }
-}
-
-/// Farthest distance above the public limit, searched inwards from `FAR_M`.
-fn last_loud(level: impl Fn(f64) -> f64) -> Option<f64> {
-    let loud = |s: &f64| level(*s) > PUBLIC_DB;
-    let mut near = (0..100).map(|i| FAR_M / 1.08f64.powi(i)).find(loud)?;
-    if near == FAR_M {
-        return Some(near);
-    }
-    let mut far = 1.08 * near;
-    for _ in 0..16 {
-        let mid = 0.5 * (near + far);
-        if loud(&mid) {
-            near = mid;
-        } else {
-            far = mid;
+        let (main, flat) = (held(main, &self.main), held(flat, &self.flat));
+        self.main.update(ctx, main, side);
+        if let Some(texels) = across {
+            self.flat.update(ctx, flat, texels);
+        }
+        let law = &ctx.solved.law;
+        let now = aim(ctx.cfg, law, ctx.solved.wavelength);
+        let far = self.far_cut || law.target().is_none();
+        let wanted = (!law.is_trap()).then(|| now[0].atan2(now[2]));
+        self.cut.update(ctx, Aim::new(now, far), wanted);
+        let key = (ctx.drive_gen, far, moving(ctx));
+        if self.solved != Some(key) {
+            self.solved = Some(key);
+            let facts = Facts::new(ctx, &self.cut, far);
+            self.profile = facts.profile(ctx);
+            self.facts = Some(facts);
         }
     }
-    Some(near)
-}
 
-/// The beam goes on every frame: no time for a search of all directions.
-fn moving(ctx: &ViewCtx) -> bool {
-    ctx.interacting || ctx.playing && ctx.cfg.scan != Scan::Off
-}
-
-/// Where the lattice of the elements repeats the beam: cosines along x and y.
-fn repeats(ctx: &ViewCtx) -> Vec<[f64; 2]> {
-    let u0 = panels::heading(&ctx.solved.law);
-    let pitch = panels::live_pitch(ctx.cfg);
-    let all = panels::lobes(&ctx.cfg.spec.layout, pitch, ctx.solved.wavelength, u0);
-    all.into_iter().map(|l| l.u).collect()
-}
-
-/// Whether a lobe lies within `blur` radians of a repeat of the beam.
-fn is_repeat(ctx: &ViewCtx, to: V3, blur: f64) -> bool {
-    // a row repeats its cone, whatever the direction across
-    let row = matches!(ctx.cfg.spec.layout, Layout::Line { .. });
-    repeats(ctx).into_iter().any(|[u, v]| {
-        if row {
-            return (u.asin() - to[0].asin()).abs() < blur;
-        }
-        let z = (1.0 - u * u - v * v).max(0.0).sqrt();
-        let cos = u * to[0] + v * to[1] + z * to[2];
-        cos.min(1.0).acos() < blur
-    })
-}
-
-/// Grating lobes in the x–z cut.
-///
-/// Number and angle; main beam is 0.
-fn grating(ctx: &ViewCtx) -> Vec<(i32, f64)> {
-    let s = &ctx.cfg.spec;
-    let u0 = panels::heading(&ctx.solved.law);
-    let pitch = panels::live_pitch(ctx.cfg);
-    let mut list: Vec<f64> = panels::lobes(&s.layout, pitch, ctx.solved.wavelength, u0)
-        .iter()
-        .filter(|l| (l.u[1] - u0[1]).abs() < 1e-9)
-        .map(|l| l.u[0])
-        .collect();
-    list.sort_by(f64::total_cmp);
-    let below = list.iter().filter(|u| **u < u0[0]).count() as i32;
-    // tilt inside the plane y = const
-    let flat = (1.0 - u0[1] * u0[1]).max(1e-9).sqrt();
-    list.iter()
-        .enumerate()
-        .map(|(i, u)| {
-            let i = i as i32;
-            let order = if i < below { i - below } else { i - below + 1 };
-            (order, (u / flat).clamp(-1.0, 1.0).asin())
-        })
-        .collect()
-}
-
-/// Next round number up.
-fn nice_up(x: f64) -> f64 {
-    let mag = 10f64.powf(x.max(1e-12).log10().floor());
-    for m in [1.0, 1.2, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0] {
-        if m * mag >= x * 0.999 {
-            return m * mag;
-        }
-    }
-    10.0 * mag
-}
-
-/// Axis factor and unit for a span.
-fn unit(span: f64) -> (f64, &'static str) {
-    if span < 0.6 {
-        (1e3, "mm")
-    } else if span < 5.0 {
-        (1e2, "cm")
-    } else {
-        (1.0, "m")
+    /// Outline the focus on both maps, at half the best level near the target.
+    fn trace(&mut self, ctx: &ViewCtx) {
+        let key = (self.main.version, self.flat.version);
+        let Some(facts) = self.facts.as_ref().filter(|_| self.traced != Some(key)) else {
+            return;
+        };
+        self.traced = Some(key);
+        let points = foci(&ctx.solved.law);
+        let reach = 0.9 * spot(ctx.cfg, facts.at, ctx.solved.wavelength);
+        let outline = |sheet: &Sheet| {
+            let (_, plane) = sheet.built.filter(|(_, p)| sheet.can_outline(p, reach))?;
+            let near = points.iter().filter(|p| plane.off(**p) < reach);
+            let seeds: Vec<[f64; 2]> = near.map(|p| plane.flat(*p)).collect();
+            Some(sheet.outline(&plane, &seeds, reach, 0.5 * facts.near_pa))
+        };
+        self.contour = outline(&self.main).unwrap_or_default();
+        self.spot_contour = outline(&self.flat).unwrap_or_default();
     }
 }
 
@@ -1671,46 +1691,40 @@ impl Places {
         let x = all.right() - right;
         let y = all.bottom() - bottom;
         let main = Rect::from_min_max(all.min, pos2(x - gap, y - gap));
-        let column = Rect::from_min_max(pos2(x, all.top()), pos2(all.right(), y - gap));
-        let one = |on: bool, r: Rect| on.then_some(r);
+        // in a narrow view the heading of the map takes the whole width
+        let top = all.top() + if w < 590.0 { HEAD } else { 0.0 };
+        let column = Rect::from_min_max(pos2(x, top), pos2(all.right(), y - gap));
+        let (above, below) = column.split_top_bottom_at_y(column.center().y);
         if w >= 690.0 && h >= 600.0 {
-            let (a, b) = column.split_top_bottom_at_y(column.center().y);
-            Self {
+            let corner = pos2(x - gap, all.bottom());
+            return Self {
                 main,
-                flat: Some(a),
-                face: Some(b),
-                cut: Some(Rect::from_min_max(
-                    pos2(all.left(), y),
-                    pos2(x - gap, all.bottom()),
-                )),
+                flat: Some(above),
+                face: Some(below),
+                cut: Some(Rect::from_min_max(pos2(all.left(), y), corner)),
                 profile: Some(Rect::from_min_max(pos2(x, y), all.max)),
                 side_tabs: None,
                 low_tabs: None,
-            }
+            };
+        }
+        let one = |on: bool, r: Rect| on.then_some(r);
+        let strip = Rect::from_min_max(pos2(all.left(), y), pos2(all.right(), y + 20.0));
+        let wide = Rect::from_min_max(pos2(all.left(), y + 20.0), all.max);
+        let (flat, face, side_tabs) = if column.height() >= 330.0 {
+            (Some(above), Some(below), None)
         } else {
-            let mid = column.center().y;
-            let stacked = column.height() >= 330.0;
             let (tabs, body) = column.split_top_bottom_at_y(column.top() + 20.0);
-            let (above, below) = column.split_top_bottom_at_y(mid);
-            let strip = Rect::from_min_max(pos2(all.left(), y), pos2(all.right(), y + 20.0));
-            let wide = Rect::from_min_max(pos2(all.left(), y + 20.0), all.max);
-            Self {
-                main,
-                flat: if stacked {
-                    Some(above)
-                } else {
-                    one(side == Pane::First, body)
-                },
-                face: if stacked {
-                    Some(below)
-                } else {
-                    one(side == Pane::Second, body)
-                },
-                cut: one(low == Pane::First, wide),
-                profile: one(low == Pane::Second, wide),
-                side_tabs: (!stacked).then_some(tabs),
-                low_tabs: Some(strip),
-            }
+            let (first, second) = (side == Pane::First, side == Pane::Second);
+            (one(first, body), one(second, body), Some(tabs))
+        };
+        Self {
+            main,
+            flat,
+            face,
+            cut: one(low == Pane::First, wide),
+            profile: one(low == Pane::Second, wide),
+            side_tabs,
+            low_tabs: Some(strip),
         }
     }
 }
@@ -1729,24 +1743,19 @@ fn square_in(r: Rect) -> Rect {
     Rect::from_min_size(pos2(r.center().x - 0.5 * s, r.top()), vec2(s, s))
 }
 
+/// Heading above a picture.
 ///
 /// Quiet pictures name only the vertical axis.
 fn head(plot: &Plot, text: &str, axis: &str) {
-    if plot.pal.look.quiet {
-        plot.painter().text(
-            plot.frame.left_top() + vec2(-30.0, -5.0),
-            Align2::LEFT_BOTTOM,
-            axis,
-            FontId::proportional(11.0),
-            plot.pal.ink,
-        );
-        return;
-    }
+    let (shift, text, size) = match plot.pal.look.quiet {
+        true => (vec2(-30.0, -5.0), axis, 11.0),
+        false => (vec2(0.0, -4.0), text, 12.0),
+    };
     plot.painter().text(
-        plot.frame.left_top() + vec2(0.0, -4.0),
+        plot.frame.left_top() + shift,
         Align2::LEFT_BOTTOM,
         text,
-        FontId::proportional(12.0),
+        FontId::proportional(size),
         plot.pal.ink,
     );
 }
@@ -1792,12 +1801,8 @@ fn scale_bar(plot: &Plot, color: impl Fn(f32) -> Color32, ticks: &[(f32, String)
     );
     let p = plot.painter();
     p.add(gradient(r, true, color));
-    p.rect_stroke(
-        r,
-        0.0,
-        Stroke::new(1.0, plot.pal.frame),
-        StrokeKind::Outside,
-    );
+    let edge = Stroke::new(1.0, plot.pal.frame);
+    p.rect_stroke(r, 0.0, edge, StrokeKind::Outside);
     for (t, text) in ticks {
         // end labels stay inside
         let y = fit(r.bottom() - t * r.height(), r.top() + 6.0, r.bottom() - 6.0);
@@ -1841,7 +1846,7 @@ fn cyclic(t: f64, pal: &Palette) -> Color32 {
         -1.268_438 * lp + 2.609_757_4 * mp - 0.341_319_4 * sp,
         -0.004_196 * lp - 0.703_418_6 * mp + 1.707_614_7 * sp,
     ];
-    let g = rgb.map(|v: f64| {
+    let [r, g, b] = rgb.map(|v: f64| {
         let v = v.clamp(0.0, 1.0);
         let v = if v <= 0.003_130_8 {
             12.92 * v
@@ -1850,11 +1855,11 @@ fn cyclic(t: f64, pal: &Palette) -> Color32 {
         };
         (255.0 * v).round() as u8
     });
-    Color32::from_rgb(g[0], g[1], g[2])
+    Color32::from_rgb(r, g, b)
 }
 
 /// Cross with a halo.
-fn cross(p: &egui::Painter, at: Pos2, r: f32, pal: &Palette) {
+fn cross(p: &Painter, at: Pos2, r: f32, pal: &Palette) {
     for s in [
         Stroke::new(4.0, Palette::fade(pal.bg, 0.8)),
         Stroke::new(1.8, pal.mark),
@@ -1864,7 +1869,7 @@ fn cross(p: &egui::Painter, at: Pos2, r: f32, pal: &Palette) {
     }
 }
 
-fn contour_lines(plot: &Plot, f: f64, lines: &[[(f64, f64); 2]]) {
+fn contour_lines(plot: &Plot, f: f64, lines: &[Segment]) {
     let p = plot.clipped();
     for s in [
         Stroke::new(3.2, Palette::fade(plot.pal.bg, 0.55)),
@@ -1901,7 +1906,7 @@ fn step_of(phase: f64, steps: usize) -> usize {
 }
 
 /// Drive per element, comma separated.
-pub fn drive_table(cfg: &Config, drive: &Drive) -> String {
+fn drive_table(cfg: &Config, drive: &Drive) -> String {
     let steps = cfg.phase_steps;
     let mut out = String::from("index,x_mm,y_mm,amplitude,phase_lead_deg,delay_us");
     if steps > 1 {
@@ -1936,7 +1941,11 @@ impl BeamView {
         }
         let f = self.facts.as_ref();
         let p = f.map_or(1.0, |f| if f.focal { f.near_pa } else { 1.2 * f.pa });
-        let p = p.max(1e-12);
+        let mut p = p.max(1e-12);
+        if self.main.dots.is_some() && !self.shows_waves() {
+            // wide elements can be louder beside the target than on it
+            p = p.max(self.main.high);
+        }
         if self.mode == Mode::Absolute {
             // whole 5 dB: steady during scans
             let db = level_db(&ctx.cfg.medium, p);
@@ -1944,6 +1953,11 @@ impl BeamView {
         } else {
             p
         }
+    }
+
+    /// The side view shows the pressure itself, as asked.
+    fn shows_waves(&self) -> bool {
+        self.mode == Mode::Wave && self.main.shows_waves()
     }
 
     fn level_paint(&self, ctx: &ViewCtx) -> Paint {
@@ -1962,6 +1976,20 @@ impl BeamView {
         scale_bar(plot, |t| pal.level(t), &db_ticks(top, self.range_db as f64));
     }
 
+    fn wave_bar(&self, plot: &Plot, ctx: &ViewCtx) {
+        let top = self.top(ctx) / self.contrast as f64;
+        let (k, prefix) = fmt::si_scale(top);
+        let (high, low) = if self.unitless {
+            ("+1".to_owned(), "−1".to_owned())
+        } else {
+            let text = fmt::automatic(|| fmt::sig(top / k, 2));
+            (format!("{text} {prefix}Pa"), format!("−{text}"))
+        };
+        let pal = plot.pal;
+        let ticks = [(1.0, high), (0.5, "0".into()), (0.0, low)];
+        scale_bar(plot, |t| pal.diverging(2.0 * t - 1.0), &ticks);
+    }
+
     /// Side view: the main picture.
     fn draw_main(&mut self, ui: &Ui, ctx: &ViewCtx, frame: Rect) -> Response {
         let id = ui.scope_id().with("beam_main");
@@ -1971,92 +1999,64 @@ impl BeamView {
         let pal = ctx.pal;
         let [w, h] = plane.size();
         let (f, name) = unit(w.max(h));
+        // elements sit below z = 0
         let strip = if self.close_up { 0.0 } else { STRIP * h };
-        let low = plane.b.0 - strip;
-        let plot = Plot::new(
-            ui,
-            frame,
-            (plane.a.0 * f, plane.a.1 * f),
-            (low * f, plane.b.1 * f),
-        );
+        let x = (plane.a.0 * f, plane.a.1 * f);
+        let plot = Plot::new(ui, frame, x, ((plane.b.0 - strip) * f, plane.b.1 * f));
         plot.background();
         plot.x_axis(&format!("x, {name}"), tick_label);
         plot.y_axis("");
-        let how = match self.mode {
-            Mode::Wave => Paint::Wave {
+        let wave = self.shows_waves();
+        let how = match wave {
+            true => Paint::Wave {
                 top: self.top(ctx) as f32 / self.contrast,
                 cycles: ctx.t.rem_euclid(1.0),
             },
-            _ => self.level_paint(ctx),
+            false => self.level_paint(ctx),
         };
-        let waves = 1.0 / ctx.solved.wavelength;
-        self.main.paint(ui, "ultrasound_side", &pal, waves, how);
+        self.main.paint(ui, "ultrasound_side", &pal, how);
         self.main.show(&plot, f);
 
         let y = fmt::place(plane.level * f, 3);
         let what = match self.mode {
-            Mode::Wave => "Pressure now".to_owned(),
-            Mode::Relative => "Level below the focus, dB".to_owned(),
             Mode::Absolute => format!("Level, {}", level_unit(&ctx.cfg.medium)),
+            _ if wave => "Pressure now".to_owned(),
+            _ if self.off_focus() => "Level below the strongest, dB".to_owned(),
+            _ if ctx.cfg.law.target().is_none() => "Level, dB".to_owned(),
+            _ => "Level below the focus, dB".to_owned(),
         };
-        head(
-            &plot,
-            &format!("{what}; side view z against x, y = {y} {name}"),
-            &format!("z, {name}"),
-        );
-        if self.mode == Mode::Wave {
-            let top = self.top(ctx) / self.contrast as f64;
-            let (k, prefix) = fmt::si_scale(top);
-            let text = fmt::automatic(|| fmt::sig(top / k, 2));
-            let (high, text) = if self.unitless {
-                ("+1".to_owned(), "1".to_owned())
-            } else {
-                (format!("{text} {prefix}Pa"), text)
-            };
-            scale_bar(
-                &plot,
-                |t| pal.diverging(2.0 * t - 1.0),
-                &[(1.0, high), (0.5, "0".into()), (0.0, format!("−{text}"))],
-            );
+        let mut title = format!("{what}; side view z against x, y = {y} {name}");
+        let font = FontId::proportional(12.0);
+        let text = ui.painter().layout_no_wrap(title.clone(), font, pal.ink);
+        if frame.left() + text.size().x > ui.max_rect().right() {
+            title = format!("{what}; z against x");
+        }
+        head(&plot, &title, &format!("z, {name}"));
+        if wave {
+            self.wave_bar(&plot, ctx);
         } else {
             self.level_bar(&plot, ctx);
         }
 
-        // elements sit below z = 0
         if strip > 0.0 {
             draw_row(&plot, ctx, plane.level, f, strip);
         }
         if self.directions {
             draw_directions(&plot, ctx, &plane, f);
         }
-        if self.near_line {
-            let n = panels::near_field(ctx.cfg);
-            if n > plane.b.0 && n < plane.b.1 {
-                plot.hline_dashed(n * f, Stroke::new(1.0, pal.weak));
-                plot.boxed_text(
-                    plot.pos(plane.a.0 * f, n * f) + vec2(6.0, -3.0),
-                    Align2::LEFT_BOTTOM,
-                    "near field ends",
-                    pal.weak,
-                );
+        let near = panels::near_field(ctx.cfg);
+        if self.near_line && near > plane.b.0 && near < plane.b.1 {
+            plot.hline_dashed(near * f, Stroke::new(1.0, pal.weak));
+            // cut off it would say nothing, and the panel names the line
+            if frame.width() > 90.0 {
+                let at = plot.pos(plane.a.0 * f, near * f) + vec2(6.0, -3.0);
+                plot.boxed_text(at, Align2::LEFT_BOTTOM, "near field ends", pal.weak);
             }
         }
-        if self.outline {
-            contour_lines(&plot, f, &self.contour);
-        }
-        draw_path(&plot, ctx, f, true);
-        for a in foci(&ctx.solved.law) {
-            let at = plot.pos(a[0] * f, a[2] * f);
-            cross(plot.clipped(), at, 7.0, &pal);
-        }
-        if self.mode == Mode::Wave && self.main.coarse() {
-            let near = !self.close_up && ctx.cfg.law.target().is_some();
-            let text = match near {
-                true => "Too many waves to draw: use close-up or show the level",
-                false => "Too many waves to draw: show the level",
-            };
+        self.draw_marks(&plot, ctx, &plane, f, &self.contour);
+        if let Some(text) = self.excuse(ctx, wave) {
             let at = frame.right_top() + vec2(-6.0, 5.0);
-            plot.boxed_text(at, Align2::RIGHT_TOP, text, pal.mark);
+            plot.boxed_text(at, Align2::RIGHT_TOP, &text, pal.mark);
         }
         plot.border();
 
@@ -2075,6 +2075,43 @@ impl BeamView {
         r
     }
 
+    /// Outline of the focus, way of the scan and the targets.
+    fn draw_marks(&self, plot: &Plot, ctx: &ViewCtx, plane: &Plane, f: f64, outline: &[Segment]) {
+        if self.outline {
+            contour_lines(plot, f, outline);
+        }
+        draw_path(plot, ctx, plane, f);
+        let r = if plane.side { 7.0 } else { 5.0 };
+        for at in foci(&ctx.solved.law) {
+            let [a, b] = plane.flat(at);
+            cross(plot.clipped(), plot.pos(a * f, b * f), r, &plot.pal);
+        }
+    }
+
+    /// The map is much louder elsewhere than on the target.
+    fn off_focus(&self) -> bool {
+        let near = self.facts.as_ref().map_or(0.0, |f| f.near_pa);
+        self.main.dots.is_some() && self.main.high > 1.2 * near
+    }
+
+    /// Why the picture does not show what was asked for.
+    fn excuse(&self, ctx: &ViewCtx, wave: bool) -> Option<String> {
+        let c = ctx.cfg;
+        let loss = c.medium.alpha_db(c.spec.freq_hz);
+        let silent = self.facts.as_ref().filter(|f| f.near_pa < SILENT);
+        if silent.is_some_and(|f| loss * norm(f.at) > 200.0) {
+            let (name, freq) = (c.medium.name(), fmt::si(c.spec.freq_hz, "Hz"));
+            let per_mm = fmt::automatic(|| fmt::sig(1e-3 * loss, 2));
+            return Some(format!(
+                "Nothing reaches the target: {name} takes {per_mm} dB per mm at {freq}"
+            ));
+        }
+        let near = !self.close_up && c.law.target().is_some();
+        let help = if near { ": close-up shows them" } else { "" };
+        (self.mode == Mode::Wave && !wave)
+            .then(|| format!("Waves finer than the dots, level shown{help}"))
+    }
+
     /// Hover reading; press or drag aims.
     fn aim_with(
         &mut self,
@@ -2085,47 +2122,38 @@ impl BeamView {
         shift_y: f64,
         at: impl Fn(Pos2) -> V3,
     ) {
-        if r.is_pointer_button_down_on() || r.clicked() {
-            if let Some(q) = r.interact_pointer_pos() {
-                let mut aim = at(q);
-                let (across, down) = (at(q + vec2(1.0, 0.0)), at(q + vec2(0.0, 1.0)));
-                for (i, axis) in ["x", "y", "z"].into_iter().enumerate() {
-                    let per_px = (across[i] - aim[i]).abs().max((down[i] - aim[i]).abs());
-                    if per_px > 0.0 {
-                        // no beam aims at the board itself
-                        let least = if axis == "z" { 1e-3 } else { -100.0 };
-                        let scale = Scale::new(least, 100.0, false, 1e-4, 100.0);
-                        aim[i] = under(ui, r, axis, aim[i], per_px, &scale);
-                    }
+        let pressed = r.is_pointer_button_down_on() || r.clicked();
+        if let Some(q) = r.interact_pointer_pos().filter(|_| pressed) {
+            let mut aim = at(q);
+            let (across, down) = (at(q + vec2(1.0, 0.0)), at(q + vec2(0.0, 1.0)));
+            for (i, axis) in ["x", "y", "z"].into_iter().enumerate() {
+                let per_px = (across[i] - aim[i]).abs().max((down[i] - aim[i]).abs());
+                if per_px > 0.0 {
+                    // no beam aims at the board itself
+                    let least = ctx.solved.wavelength.min(1e-3);
+                    let least = if axis == "z" { least } else { -100.0 };
+                    let fine = 1e-4f64.min(0.1 * ctx.solved.wavelength);
+                    let scale = Scale::new(least, 100.0, false, fine, 100.0);
+                    aim[i] = under(ui, r, axis, aim[i], per_px, &scale);
                 }
-                let [x, y, z] = aim;
-                self.request = Some([x, y + shift_y, z]);
-                ui.ctx().request_repaint();
             }
+            let [x, y, z] = aim;
+            self.request = Some([x, y + shift_y, z]);
+            ui.ctx().request_repaint();
         }
-        if let (Some(q), Some((_, k))) = (r.hover_pos(), &self.kernel) {
+        if let Some(q) = r.hover_pos() {
             let p = at(q);
-            let pa = k.level(&self.weights, p);
+            let pa = ctx.solved.beam.pressure(p).norm();
             let m = &ctx.cfg.medium;
-            let db = fmt::fixed(level_db(m, pa), 1);
+            let (db, pa) = (fmt::fixed(level_db(m, pa), 1), fmt::si(pa, "Pa"));
             let text = if plot.frame.width() > 300.0 {
-                format!(
-                    "x {}, y {}, z {}: {db} {}, {}",
-                    mm(p[0]),
-                    mm(p[1]),
-                    mm(p[2]),
-                    level_unit(m),
-                    fmt::si(pa, "Pa"),
-                )
+                let ([x, y, z], unit) = (p.map(mm), level_unit(m));
+                format!("x {x}, y {y}, z {z}: {db} {unit}, {pa}")
             } else {
-                format!("{db} dB, {}", fmt::si(pa, "Pa"))
+                format!("{db} dB, {pa}")
             };
-            plot.boxed_text(
-                plot.frame.left_top() + vec2(6.0, 5.0),
-                Align2::LEFT_TOP,
-                &text,
-                plot.pal.ink,
-            );
+            let corner = plot.frame.left_top() + vec2(6.0, 5.0);
+            plot.boxed_text(corner, Align2::LEFT_TOP, &text, plot.pal.ink);
         }
     }
 
@@ -2135,7 +2163,6 @@ impl BeamView {
         let Some((_, plane)) = self.flat.built else {
             return ui.interact(frame, id, Sense::hover());
         };
-        let pal = ctx.pal;
         let (f, name) = unit(plane.size()[0]);
         let r = (plane.a.0 * f, plane.a.1 * f);
         let plot = Plot::new(ui, frame, r, r);
@@ -2143,39 +2170,15 @@ impl BeamView {
         plot.x_axis(&format!("x, {name}"), tick_label);
         plot.y_axis("");
         let how = self.level_paint(ctx);
-        self.flat.paint(ui, "ultrasound_plane", &pal, 0.0, how);
+        self.flat.paint(ui, "ultrasound_plane", &ctx.pal, how);
         self.flat.show(&plot, f);
-        head(
-            &plot,
-            &format!("Plane z = {} {name}, dB", fmt::place(plane.level * f, 3)),
-            &format!("y, {name}"),
-        );
+        let title = format!("Plane z = {} {name}, dB", fmt::place(plane.level * f, 3));
+        head(&plot, &title, &format!("y, {name}"));
         self.level_bar(&plot, ctx);
         if self.directions {
-            let s = &ctx.cfg.spec;
-            let u0 = panels::heading(&ctx.solved.law);
-            for l in panels::lobes(
-                &s.layout,
-                panels::live_pitch(ctx.cfg),
-                ctx.solved.wavelength,
-                u0,
-            ) {
-                let c = (1.0 - l.u[0] * l.u[0] - l.u[1] * l.u[1]).max(1e-9).sqrt();
-                let to = |u: f64| plane.level * u / c * f;
-                let at = plot.pos(to(l.u[0]), to(l.u[1]));
-                if frame.contains(at) {
-                    plot.clipped()
-                        .circle_stroke(at, 9.0, Stroke::new(1.3, pal.bwd));
-                }
-            }
+            draw_repeats(&plot, ctx, plane.level * f);
         }
-        if self.outline {
-            contour_lines(&plot, f, &self.spot_contour);
-        }
-        draw_path(&plot, ctx, f, false);
-        for a in foci(&ctx.solved.law) {
-            cross(plot.clipped(), plot.pos(a[0] * f, a[1] * f), 5.0, &pal);
-        }
+        self.draw_marks(&plot, ctx, &plane, f, &self.spot_contour);
         plot.border();
         let r = ui
             .interact(frame, id, Sense::click_and_drag())
@@ -2192,142 +2195,62 @@ impl BeamView {
 
     /// The board, element by element.
     fn draw_face(&mut self, ui: &mut Ui, ctx: &ViewCtx, pane: Rect) {
-        let pal = ctx.pal;
-        let s = &ctx.cfg.spec;
-        let e = &ctx.solved.beam.elements;
-        let d = &ctx.solved.drive;
+        let pal = &ctx.pal;
+        let radius = ctx.cfg.spec.radius;
+        let elements = &ctx.solved.beam.elements;
+        let drive = &ctx.solved.drive;
         let painter = ui.painter_at(pane);
+        let title = match self.back {
+            true => "Array from behind (wiring side)",
+            false => "Array from the front",
+        };
         painter.text(
             pane.left_top() + vec2(2.0, HEAD - 4.0),
             Align2::LEFT_BOTTOM,
-            if self.back {
-                "Array from behind (wiring side)"
-            } else {
-                "Array from the front"
-            },
+            title,
             FontId::proportional(12.0),
             pal.ink,
         );
         let body = Rect::from_min_max(pane.min + vec2(2.0, HEAD), pane.max - vec2(2.0, 28.0));
-        let mut half = [s.radius; 2];
-        for p in e {
-            half = [
-                half[0].max(p[0].abs() + s.radius),
-                half[1].max(p[1].abs() + s.radius),
-            ];
-        }
+        let far = |axis: usize| elements.iter().map(|p| p[axis].abs()).fold(0.0, f64::max);
+        let half = [far(0) + radius, far(1) + radius];
+        // points per metre
         let k = ((body.width() as f64 - 8.0) / (2.0 * half[0]))
             .min((body.height() as f64 - 8.0) / (2.0 * half[1]))
             .max(1e-9);
         let mirror = if self.back { -1.0 } else { 1.0 };
         let c = body.center();
         let at = |p: &V3| pos2(c.x + (mirror * p[0] * k) as f32, c.y - (p[1] * k) as f32);
-        let board = Rect::from_center_size(
-            c,
-            vec2(
-                (2.0 * half[0] * k) as f32 + 8.0,
-                (2.0 * half[1] * k) as f32 + 8.0,
-            ),
-        );
-        painter.rect(
-            board,
-            4.0,
-            pal.bg,
-            Stroke::new(1.0, pal.frame),
-            StrokeKind::Inside,
-        );
+        let [w, h] = half.map(|x| (2.0 * x * k) as f32 + 8.0);
+        let board = Rect::from_center_size(c, vec2(w, h));
+        let edge = Stroke::new(1.0, pal.frame);
+        painter.rect(board, 4.0, pal.bg, edge, StrokeKind::Inside);
 
-        let resp = ui.interact(pane, ui.scope_id().with("beam_face"), Sense::click());
-        let radius = (s.radius * k) as f32;
-        let hover = resp.hover_pos().and_then(|q| {
-            (0..e.len())
-                .map(|i| (i, at(&e[i]).distance(q)))
-                .filter(|(_, d)| *d <= radius.max(5.0))
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|(i, _)| i)
-        });
-        let ink = Color32::from_gray(18);
-        for (i, p) in e.iter().enumerate() {
-            let q = at(p);
-            let r = radius.max(1.2);
-            let amp = d.amp[i].clamp(0.0, 1.0) as f32;
-            if amp <= 0.0 {
-                let st = Stroke::new(1.2, pal.weak);
-                painter.circle_stroke(q, r - 0.5, st);
-                if r > 3.0 {
-                    let v = 0.55 * r;
-                    painter.line_segment([q - vec2(v, v), q + vec2(v, v)], st);
-                    painter.line_segment([q - vec2(v, -v), q + vec2(v, -v)], st);
-                }
-                continue;
-            }
-            let color = cyclic(d.phase[i] / TAU, &pal);
-            let color = lab_ui::theme::mix(pal.bg, color, 0.25 + 0.75 * amp);
-            painter.circle_filled(q, r, color);
-            if r >= 5.0 {
-                // dial hand: phase lead, counter-clockwise
-                let a = d.phase[i] as f32;
-                let u = vec2(a.cos(), -a.sin());
-                painter.line_segment(
-                    [q + u * (0.6 * r), q + u * (0.95 * r)],
-                    Stroke::new(1.6, ink),
-                );
-            }
-            if r >= 9.0 {
-                painter.text(
-                    q,
-                    Align2::CENTER_CENTER,
-                    i.to_string(),
-                    FontId::proportional((0.7 * r).clamp(8.0, 12.0)),
-                    ink,
-                );
+        let r = (radius * k) as f32;
+        for (i, p) in elements.iter().enumerate() {
+            let amp = drive.amp[i].clamp(0.0, 1.0) as f32;
+            draw_element(&painter, at(p), r.max(1.2), amp, drive.phase[i], pal);
+            if amp > 0.0 && r >= 9.0 {
+                let font = FontId::proportional((0.7 * r).clamp(8.0, 12.0));
+                painter.text(at(p), Align2::CENTER_CENTER, i.to_string(), font, DIAL);
             }
         }
-        if let Some(i) = hover {
+        phase_key(&painter, pane, board.width(), pal);
+
+        let resp = ui.interact(pane, ui.scope_id().with("beam_face"), Sense::click());
+        let nearest = resp.hover_pos().and_then(|q| {
+            let away = elements.iter().map(|p| at(p).distance(q)).enumerate();
+            away.min_by(|a, b| a.1.total_cmp(&b.1))
+        });
+        if let Some((i, _)) = nearest.filter(|(_, d)| *d <= r.max(5.0)) {
             let ring = Stroke::new(2.0, pal.mark);
-            painter.circle_stroke(at(&e[i]), radius.max(4.0) + 1.5, ring);
+            painter.circle_stroke(at(&elements[i]), r.max(4.0) + 1.5, ring);
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             if resp.clicked() {
                 self.toggle = Some(i);
                 ui.ctx().request_repaint();
             }
-            let steps = ctx.cfg.phase_steps;
-            resp.on_hover_ui_at_pointer(|ui| {
-                ui.strong(format!("Element {i}"));
-                ui.label(format!("x {}, y {}", mm(e[i][0]), mm(e[i][1])));
-                if d.amp[i] <= 0.0 {
-                    ui.weak("Off. Click: switch on");
-                    return;
-                }
-                let lead = fmt::fixed(d.phase[i].to_degrees(), 1);
-                ui.label(format!("Phase lead {lead}°"));
-                let late = fmt::si(delay_s(d.phase[i], s.freq_hz), "s");
-                ui.label(format!("Delay {late}"));
-                if steps > 1 {
-                    ui.label(format!("Step {} of {steps}", step_of(d.phase[i], steps)));
-                }
-                ui.weak("Click: switch off");
-            });
-        }
-
-        // phase colour key
-        let key = Rect::from_center_size(
-            pos2(pane.center().x, pane.bottom() - 18.0),
-            vec2(fit(board.width(), 110.0, pane.width() - 4.0), 7.0),
-        );
-        painter.add(gradient(key, false, |t| cyclic(t as f64, &pal)));
-        for (t, text, anchor) in [
-            (0.0, "0°", Align2::LEFT_TOP),
-            (0.5, "phase lead", Align2::CENTER_TOP),
-            (1.0, "360°", Align2::RIGHT_TOP),
-        ] {
-            painter.text(
-                pos2(key.left() + t * key.width(), key.bottom() + 1.0),
-                anchor,
-                text,
-                FontId::proportional(10.5),
-                pal.weak,
-            );
+            resp.on_hover_ui_at_pointer(|ui| element_tip(ui, ctx, i));
         }
     }
 
@@ -2338,90 +2261,89 @@ impl BeamView {
         // grating lobes can beat the beam
         let top = c.db.iter().copied().fold(0.0, f64::max) + 3.0;
         let plot = Plot::new(ui, frame, (-90.0, 90.0), (-40.0, top));
-        let deg = |a: f64| a.to_degrees();
         plot.background();
         plot.x_axis("angle from the array axis, x–z plane", |v, s| {
             format!("{}°", tick_label(v, s))
         });
         plot.y_axis("");
         let title = match c.key {
-            Some((_, Aim { r, far: None, .. })) => {
+            Some((_, Aim { r, far: None, .. }, _)) => {
                 format!("Beam pattern at {} range, dB", mm(r))
             }
             _ => "Beam pattern far away, dB".to_owned(),
         };
         head(&plot, &title, "dB");
-        plot.hline_dashed(ROW_LOBE_DB, Stroke::new(1.0, pal.reference));
-        plot.dashed(
-            c.angles.iter().zip(&c.limit_db).map(|(a, v)| (deg(*a), *v)),
-            Stroke::new(1.3, pal.reference),
-        );
-        for (order, a) in grating(ctx) {
-            plot.vline_dashed(deg(a), Stroke::new(1.0, pal.bwd));
-            plot.boxed_text(
-                pos2(plot.x_px(deg(a)), frame.top() + 3.0),
-                Align2::CENTER_TOP,
-                &signed(order),
-                pal.bwd,
+        let degrees = |a: &f64| a.to_degrees();
+        // one element has no neighbour to be compared with
+        let several = ctx.cfg.spec.layout.len() > 1;
+        if several {
+            plot.hline_dashed(ROW_LOBE_DB, Stroke::new(1.0, pal.reference));
+            plot.dashed(
+                (angles(CUT_POINTS).iter().map(degrees)).zip(c.limit_db.iter().copied()),
+                Stroke::new(1.3, pal.reference),
             );
         }
-        plot.line(
-            c.angles.iter().zip(&c.db).map(|(a, v)| (deg(*a), *v)),
-            Stroke::new(1.7, pal.e),
-        );
+        for (order, a) in grating_lines(ctx) {
+            let a = a.to_degrees();
+            plot.vline_dashed(a, Stroke::new(1.0, pal.bwd));
+            let at = pos2(plot.x_px(a), frame.top() + 3.0);
+            plot.boxed_text(at, Align2::CENTER_TOP, &signed(order), pal.bwd);
+        }
+        let curve = c.angles.iter().map(degrees).zip(c.db.iter().copied());
+        let columns = columns(&plot);
+        let width = if c.angles.len() > 4 * columns {
+            1.0
+        } else {
+            1.7
+        };
+        plot.line(thinned(curve.collect(), columns), Stroke::new(width, pal.e));
         let marked = self.facts.as_ref().is_some_and(|f| f.side.is_some());
         if let Some((a, db)) = c.fine.side.filter(|_| marked) {
-            plot.dot(deg(a), db, 3.5, pal.mark);
+            plot.dot(a.to_degrees(), db, 3.5, pal.mark);
         }
-        plot.boxed_text(
-            plot.pos(-88.0, ROW_LOBE_DB) + vec2(0.0, 3.0),
-            Align2::LEFT_TOP,
-            "−13 dB: even row",
-            pal.weak,
-        );
-        if frame.width() > 330.0 {
-            plot.painter().text(
-                frame.right_top() + vec2(0.0, -4.0),
-                Align2::RIGHT_BOTTOM,
-                "dashed: all elements in phase",
-                FontId::proportional(10.5),
-                pal.weak,
-            );
+        if several {
+            let at = plot.pos(-88.0, ROW_LOBE_DB) + vec2(0.0, 3.0);
+            plot.boxed_text(at, Align2::LEFT_TOP, "−13 dB: even row", pal.weak);
+            if frame.width() > 330.0 {
+                plot.painter().text(
+                    frame.right_top() + vec2(0.0, -4.0),
+                    Align2::RIGHT_BOTTOM,
+                    "dashed: all elements in phase",
+                    FontId::proportional(10.5),
+                    pal.weak,
+                );
+            }
         }
         plot.border();
         let resp = ui.interact(frame, ui.scope_id().with("beam_cut"), Sense::hover());
         if let Some((a, v)) = resp.hover_pos().and_then(|q| c.at(plot.x_at(q.x))) {
             plot.vline(a, Stroke::new(1.0, pal.weak));
-            plot.dot(a, v, 3.0, pal.ink);
-            plot.boxed_text(
-                frame.left_bottom() + vec2(6.0, -5.0),
-                Align2::LEFT_BOTTOM,
-                &format!("{}°: {} dB", fmt::fixed(a, 1), fmt::fixed(v, 1)),
-                pal.ink,
-            );
+            let text = format!("{}°: {} dB", fmt::fixed(a, 1), fmt::fixed(v, 1));
+            reading(&plot, a, v, &text);
         }
     }
 
     /// Level along the beam.
     fn draw_profile(&self, ui: &Ui, ctx: &ViewCtx, frame: Rect) {
-        let (Some(facts), Some(end)) = (&self.facts, self.profile.last()) else {
+        let (Some(facts), [first, .., last]) = (&self.facts, &self.profile[..]) else {
             return;
         };
         let pal = ctx.pal;
         let m = &ctx.cfg.medium;
-        let (f, name) = unit(end.0);
+        let (start, end) = (first.0, last.0);
+        let (f, name) = unit(end);
         let top = self.profile.iter().map(|p| p.1).fold(1e-12, f64::max);
         let top = (level_db(m, top) / 5.0).ceil() * 5.0;
-        let plot = Plot::new(ui, frame, (0.0, end.0 * f), (top - 35.0, top + 3.0));
+        let plot = Plot::new(ui, frame, (0.0, end * f), (top - 35.0, top + 3.0));
         plot.background();
         plot.x_axis(&format!("distance, {name}"), tick_label);
         plot.y_axis("");
         let place = if facts.dark { " beside the null" } else { "" };
         let unit = level_unit(m);
         head(&plot, &format!("Along the beam{place}, {unit}"), unit);
-        if facts.focal && !facts.dark {
+        if facts.focal && !facts.dark && facts.pa > SILENT {
             let lo = facts.depth[0].unwrap_or(0.0);
-            let hi = facts.depth[1].unwrap_or(end.0);
+            let hi = facts.depth[1].unwrap_or(end);
             plot.shade(lo * f, hi * f, Palette::fade(pal.fwd, 0.16));
         }
         if self.near_line {
@@ -2431,26 +2353,112 @@ impl BeamView {
         if facts.focal {
             plot.vline(norm(facts.at) * f, Stroke::new(1.0, pal.mark));
         }
-        plot.line(
-            self.profile.iter().map(|p| (p.0 * f, level_db(m, p.1))),
-            Stroke::new(1.7, pal.e),
-        );
+        let curve = self.profile.iter().map(|p| (p.0 * f, level_db(m, p.1)));
+        let curve = thinned(curve.collect(), columns(&plot));
+        plot.line(curve, Stroke::new(1.7, pal.e));
         plot.border();
         let resp = ui.interact(frame, ui.scope_id().with("beam_profile"), Sense::hover());
         if let Some(q) = resp.hover_pos() {
             let n = (self.profile.len() - 1) as f64;
-            let start = self.profile[0].0;
-            let t = (plot.x_at(q.x) / f - start) / (end.0 - start);
+            let t = (plot.x_at(q.x) / f - start) / (end - start);
             let (s, p) = self.profile[(t * n).round().clamp(0.0, n) as usize];
             let db = level_db(m, p);
-            plot.dot(s * f, db, 3.0, pal.ink);
-            plot.boxed_text(
-                frame.left_bottom() + vec2(6.0, -5.0),
-                Align2::LEFT_BOTTOM,
-                &format!("{}: {} dB", mm(s), fmt::fixed(db, 1)),
-                pal.ink,
-            );
+            let text = format!("{}: {} dB", mm(s), fmt::fixed(db, 1));
+            reading(&plot, s * f, db, &text);
         }
+    }
+}
+
+/// A dot on a curve, and its values in the corner.
+fn reading(plot: &Plot, x: f64, y: f64, text: &str) {
+    plot.dot(x, y, 3.0, plot.pal.ink);
+    let corner = plot.frame.left_bottom() + vec2(6.0, -5.0);
+    plot.boxed_text(corner, Align2::LEFT_BOTTOM, text, plot.pal.ink);
+}
+
+/// Parts of a curve worth telling apart.
+fn columns(plot: &Plot) -> usize {
+    ((plot.frame.width() * plot.pal.look.detail.max(1.0)) as usize).max(1)
+}
+
+/// A curve of many points as the least and the most of each of `columns` parts.
+///
+/// Drawn as a line it covers all that the curve covers.
+fn thinned(all: Vec<(f64, f64)>, columns: usize) -> Vec<(f64, f64)> {
+    if all.len() <= 4 * columns {
+        return all;
+    }
+    let part = |p: &[(f64, f64)]| {
+        let least = (0..p.len()).min_by(|a, b| p[*a].1.total_cmp(&p[*b].1));
+        let most = (0..p.len()).max_by(|a, b| p[*a].1.total_cmp(&p[*b].1));
+        let (a, b) = (least.unwrap_or(0), most.unwrap_or(0));
+        [p[a.min(b)], p[a.max(b)]]
+    };
+    let size = all.len().div_ceil(columns);
+    all.chunks(size).flat_map(part).collect()
+}
+
+/// Ink on the coloured elements.
+const DIAL: Color32 = Color32::from_gray(18);
+
+/// One element: its phase as a colour and as a hand, or a cross if it is off.
+fn draw_element(p: &Painter, at: Pos2, r: f32, amp: f32, phase: f64, pal: &Palette) {
+    if amp <= 0.0 {
+        let st = Stroke::new(1.2, pal.weak);
+        p.circle_stroke(at, r - 0.5, st);
+        if r > 3.0 {
+            let v = 0.55 * r;
+            p.line_segment([at - vec2(v, v), at + vec2(v, v)], st);
+            p.line_segment([at - vec2(v, -v), at + vec2(v, -v)], st);
+        }
+        return;
+    }
+    let color = cyclic(phase / TAU, pal);
+    p.circle_filled(at, r, mix(pal.bg, color, 0.25 + 0.75 * amp));
+    if r >= 5.0 {
+        // phase lead, counter-clockwise
+        let (s, c) = (phase as f32).sin_cos();
+        let u = vec2(c, -s);
+        let hand = [at + u * (0.6 * r), at + u * (0.95 * r)];
+        p.line_segment(hand, Stroke::new(1.6, DIAL));
+    }
+}
+
+/// What element `i` does.
+fn element_tip(ui: &mut Ui, ctx: &ViewCtx, i: usize) {
+    let [x, y, _] = ctx.solved.beam.elements[i].map(mm);
+    let (amp, phase) = (ctx.solved.drive.amp[i], ctx.solved.drive.phase[i]);
+    ui.strong(format!("Element {i}"));
+    ui.label(format!("x {x}, y {y}"));
+    if amp <= 0.0 {
+        ui.weak("Off. Click: switch on");
+        return;
+    }
+    let lead = fmt::fixed(phase.to_degrees(), 1);
+    ui.label(format!("Phase lead {lead}°"));
+    let late = fmt::si(delay_s(phase, ctx.cfg.spec.freq_hz), "s");
+    ui.label(format!("Delay {late}"));
+    let steps = ctx.cfg.phase_steps;
+    if steps > 1 {
+        ui.label(format!("Step {} of {steps}", step_of(phase, steps)));
+    }
+    ui.weak("Click: switch off");
+}
+
+/// Colours of the phases, below the board.
+fn phase_key(p: &Painter, pane: Rect, board: f32, pal: &Palette) {
+    let key = Rect::from_center_size(
+        pos2(pane.center().x, pane.bottom() - 18.0),
+        vec2(fit(board, 110.0, pane.width() - 4.0), 7.0),
+    );
+    p.add(gradient(key, false, |t| cyclic(t as f64, pal)));
+    for (x, text, anchor) in [
+        (key.left(), "0°", Align2::LEFT_TOP),
+        (key.center().x, "phase lead", Align2::CENTER_TOP),
+        (key.right(), "360°", Align2::RIGHT_TOP),
+    ] {
+        let at = pos2(x, key.bottom() + 1.0);
+        p.text(at, anchor, text, FontId::proportional(10.5), pal.weak);
     }
 }
 
@@ -2485,38 +2493,56 @@ fn draw_directions(plot: &Plot, ctx: &ViewCtx, plane: &Plane, f: f64) {
     let u = panels::heading(&ctx.solved.law);
     let flat = (1.0 - u[1] * u[1]).max(1e-9).sqrt();
     let mut rays = vec![(0, (u[0] / flat).clamp(-1.0, 1.0).asin())];
-    rays.extend(grating(ctx));
+    rays.extend(grating_lines(ctx));
     for (order, a) in rays {
         let (s, c) = a.sin_cos();
         if c < 0.02 {
             continue;
         }
         let half = if s > 0.0 { plane.a.1 } else { -plane.a.0 };
-        let out = (half / s.abs().max(1e-9)).min(plane.b.1 / c);
+        let out = (half / s.abs().max(1e-9)).min(plane.b.1 / c) * f;
         let color = if order == 0 { pal.weak } else { pal.bwd };
-        let to = plot.pos(out * s * f, out * c * f);
         plot.clipped().extend(Shape::dashed_line(
-            &[plot.pos(0.0, 0.0), to],
+            &[plot.pos(0.0, 0.0), plot.pos(out * s, out * c)],
             Stroke::new(1.2, color),
             6.0,
             5.0,
         ));
         if order != 0 {
-            let at = plot.pos(0.93 * out * s * f, 0.93 * out * c * f);
+            let at = plot.pos(0.93 * out * s, 0.93 * out * c);
             plot.boxed_text(at, Align2::CENTER_CENTER, &signed(order), color);
         }
     }
 }
 
+/// Circles where the grating lobes pass a plane at height `z`, in the unit of its axes.
+fn draw_repeats(plot: &Plot, ctx: &ViewCtx, z: f64) {
+    let place = |l: &panels::Lobe| {
+        let [u, v, w] = lift(l.u);
+        let out = z / w.max(1e-5);
+        plot.pos(out * u, out * v)
+    };
+    let places = repeats(ctx);
+    let places = places.iter().map(place).filter(|p| plot.frame.contains(*p));
+    let places: Vec<Pos2> = places.collect();
+    // more circles than that hide what they mark
+    if places.len() <= 40 {
+        for at in places {
+            let line = Stroke::new(1.3, ctx.pal.bwd);
+            plot.clipped().circle_stroke(at, 9.0, line);
+        }
+    }
+}
+
 /// Path of a scanned target.
-fn draw_path(plot: &Plot, ctx: &ViewCtx, f: f64, side: bool) {
+fn draw_path(plot: &Plot, ctx: &ViewCtx, plane: &Plane, f: f64) {
     let cfg = ctx.cfg;
     let Some(c) = cfg.law.target().filter(|_| cfg.scan != Scan::Off) else {
         return;
     };
     let show = |s: f64| {
-        let p = cfg.scan.at(c, s.clamp(0.0, 1.0 - 1e-9));
-        (p[0] * f, if side { p[2] } else { p[1] } * f)
+        let [a, b] = plane.flat(cfg.scan.at(c, s.clamp(0.0, 1.0 - 1e-9)));
+        (a * f, b * f)
     };
     let pts: Vec<_> = match cfg.scan {
         Scan::Raster { lines, .. } => {
@@ -2532,37 +2558,32 @@ fn draw_path(plot: &Plot, ctx: &ViewCtx, f: f64, side: bool) {
     plot.line(pts, Stroke::new(1.0, Palette::fade(ctx.pal.mark, 0.6)));
 }
 
-fn signed(n: i32) -> String {
-    if n > 0 {
-        format!("+{n}")
-    } else {
-        n.to_string().replace('-', "−")
-    }
+/// Number of a grating lobe.
+fn signed(order: i32) -> String {
+    format!("{order:+}").replace('-', "−")
 }
 
 /// Share of the fundamental's saturation pressure.
 ///
 /// ρc³/(√2·π·β·f·F) · G/ln G, rms.
 /// G = √(array area / spot area).
-fn saturation(m: &Medium, f: &Facts, ctx: &ViewCtx) -> Option<f64> {
-    let beta = match m {
-        Medium::Air { .. } => 1.2,
-        Medium::Water { .. } => 3.5,
-        Medium::Tissue => 4.5,
-        _ => return None,
-    };
-    let (wx, wy) = (f.width[0]?, f.width[1]?);
+fn saturation(f: &Facts, ctx: &ViewCtx) -> Option<f64> {
+    let m = &ctx.cfg.medium;
+    let beta = m.beta()?;
     let [x, y] = panels::board(ctx.cfg);
-    let g = (x * y / (std::f64::consts::FRAC_PI_4 * wx * wy)).sqrt();
+    let g = (x * y / (FRAC_PI_4 * f.width[0]? * f.width[1]?)).sqrt();
     if g < 1.5 {
         return None;
     }
-    let c = m.c();
-    let limit = m.rho() * c.powi(3)
-        / (2f64.sqrt() * std::f64::consts::PI * beta * ctx.cfg.spec.freq_hz * norm(f.at))
-        * g
-        / g.ln();
-    Some(f.pa / 2f64.sqrt() / limit)
+    let root = 2f64.sqrt();
+    let limit = m.rho() * m.c().powi(3) / (root * PI * beta * ctx.cfg.spec.freq_hz * norm(f.at));
+    Some(f.pa / root / (limit * g / g.ln()))
+}
+
+/// Rows with names of their own.
+fn owned(rows: Vec<Row>) -> impl Iterator<Item = (String, String)> {
+    rows.into_iter()
+        .map(|(name, value)| (name.to_owned(), value))
 }
 
 impl View for BeamView {
@@ -2600,7 +2621,7 @@ impl View for BeamView {
             back: s.get("array_from_behind", self.back, Flag),
             side_pane: s.get("side_picture", self.side_pane, OneOf(&sides)),
             low_pane: s.get("low_picture", self.low_pane, OneOf(&lows)),
-            reach: s.get("map_height", self.reach, Or("auto", Num(1e-4..=100.0, "m"))),
+            reach: s.get("map_height", self.reach, Or("auto", Num(1e-6..=100.0, "m"))),
             full: s.get("full_colour", self.full, full),
             unitless: s.get("scale_re_peak", self.unitless, Flag),
             ..Self::default()
@@ -2608,10 +2629,9 @@ impl View for BeamView {
     }
 
     fn work_out(&mut self, ctx: &ViewCtx) {
-        let known = self.solved.is_some_and(|k| k.0 == ctx.drive_gen);
-        if !known || self.facts.is_none() {
+        if self.solved.is_none_or(|k| k.0 != ctx.drive_gen) {
             // the maps are drawn finer later
-            self.solve(ctx, [[16, 16], [0, 0]]);
+            self.solve(ctx, [16, 16], None);
         }
     }
 
@@ -2619,7 +2639,7 @@ impl View for BeamView {
         ui.horizontal_wrapped(|ui| {
             for (mode, name, about) in [
                 (Mode::Wave, "wave", "Pressure at this instant, slowed"),
-                (Mode::Relative, "dB", "Steady level below the focus"),
+                (Mode::Relative, "dB", "Steady level, relative"),
                 (Mode::Absolute, "absolute dB", "Steady level, real units"),
             ] {
                 ui.selectable_value(&mut self.mode, mode, name)
@@ -2628,7 +2648,7 @@ impl View for BeamView {
         });
         if self.mode == Mode::Wave {
             ui.add(
-                panels::slider(&mut self.contrast, CONTRAST)
+                Slider::new(&mut self.contrast, CONTRAST)
                     .logarithmic(true)
                     .text("contrast")
                     .reads(Reads::new("", CONTRAST).fixed(1)),
@@ -2636,7 +2656,7 @@ impl View for BeamView {
             .on_hover_text("Raise to see the weak waves");
         }
         ui.add(
-            panels::slider(&mut self.range_db, RANGE_DB)
+            Slider::new(&mut self.range_db, RANGE_DB)
                 .suffix(" dB")
                 .text("range")
                 .reads(Reads::new("dB", RANGE_DB).step(5.0)),
@@ -2690,16 +2710,18 @@ impl View for BeamView {
         let main = frame_in(places.main, 34.0, 52.0);
         // the scale beside it: bar and a number such as −40 or 140
         let flat = places.flat.map(|r| square_in(frame_in(r, 34.0, 44.0)));
-        self.aspect = (main.height() / main.width().max(1.0)) as f64;
+        self.aspect = (main.height() / main.width()) as f64;
         let high = self.planes(ctx).0.size()[1] / ctx.solved.wavelength;
         let field = vec2(main.width(), main.height() / (1.0 + STRIP as f32));
         let detail = ctx.pal.look.detail;
-        let sizes = [
-            texels(field, high, detail),
-            flat.map_or([0, 0], |r| texels(r.size(), 0.0, detail)),
-        ];
         let before = self.solved;
-        self.solve(ctx, sizes);
+        let across = flat.map(|r| texels(r.size(), 0.0, detail));
+        self.solve(ctx, texels(field, high, detail), across);
+        self.trace(ctx);
+        if self.main.busy() || self.flat.busy() {
+            let soon = std::time::Duration::from_millis(30);
+            ui.ctx().request_repaint_after(soon);
+        }
         if before != self.solved {
             // the readout was drawn earlier
             ui.ctx().request_repaint();
@@ -2727,110 +2749,51 @@ impl View for BeamView {
         let Some(f) = &self.facts else {
             return Vec::new();
         };
-        let m = &ctx.cfg.medium;
-        let db = |v: f64| format!("{} dB", fmt::fixed(v, 1));
-        let level = |pa: f64| format!("{} {}", fmt::fixed(level_db(m, pa), 1), level_unit(m));
-        let mut out: Vec<(String, String)> = Vec::new();
-        let mut row = |k: &str, v: String| out.push((k.to_owned(), v));
-        let range = mm(norm(f.at));
-        row(
-            if f.focal {
-                "Target range"
-            } else {
-                "Judged at range"
-            },
-            range,
-        );
+        let range = match f.focal {
+            true => "Target range",
+            false => "Judged at range",
+        };
+        let mut out = vec![(range.to_owned(), mm(norm(f.at)))];
         if f.pa.max(f.near_pa) < SILENT {
             // every element off, or a law one element cannot do
-            row("Level there", "silent".into());
+            out.push(("Level there".into(), "silent".into()));
             return out;
         }
-        if f.dark {
-            row("Beside the null", level(f.near_pa));
-            row("", format!("{} peak", fmt::si(f.near_pa, "Pa")));
-            let quiet = f.pa < 1e-4 * f.near_pa;
-            let at = if quiet { "silent".into() } else { level(f.pa) };
-            row("At the target", at);
-        } else {
-            row("Level there", level(f.pa));
-            row("", format!("{} peak", fmt::si(f.pa, "Pa")));
-            let gain = db(20.0 * f.gain.max(1e-9).log10());
-            row(
-                "Over one element",
-                format!("×{} ({gain})", fmt::automatic(|| fmt::sig(f.gain, 3))),
-            );
-            if f.focal {
-                let w = |v: Option<f64>| v.map_or("not reached".into(), mm);
-                row("−6 dB width in x", w(f.width[0]));
-                row("−6 dB width in y", w(f.width[1]));
-                let depth = match f.depth {
-                    [Some(a), Some(b)] => {
-                        let (a, b) = (mm(a), mm(b));
-                        // one unit is enough if it is the same
-                        let a = match b.ends_with(" mm") {
-                            true => a.trim_end_matches(" mm"),
-                            false => &a,
-                        };
-                        format!("{a} to {b}")
-                    }
-                    [Some(a), None] => format!("from {}", mm(a)),
-                    [None, Some(b)] => format!("up to {}", mm(b)),
-                    _ => "no limit".into(),
+        out.extend(owned(f.level_rows(&ctx.cfg.medium)));
+        if !f.dark {
+            out.extend(owned(match f.focal {
+                true => f.focus_rows(),
+                false => self.cut.fine.rows(),
+            }));
+        }
+        out.extend(owned(f.lobe_rows()));
+        if let Some((change, lobe)) = f.steps {
+            let name = format!("{} phase steps", ctx.cfg.phase_steps);
+            out.push((name, format!("{} at target", decibels(change))));
+            if let Some(a) = lobe {
+                let text = if a.is_nan() {
+                    "…".into()
+                } else {
+                    decibels(a)
                 };
-                row("Depth of field", depth);
-            } else {
-                let a = fmt::fixed(self.cut.fine.peak.to_degrees(), 2);
-                row("Pattern peak at", format!("{a}°"));
-                let w = f.angular_width.map(|w| fmt::fixed(w.to_degrees(), 1));
-                row(
-                    "−6 dB beam width",
-                    w.map_or("not reached".into(), |w| format!("{w}°")),
-                );
+                out.push(("Worst lobe if exact".into(), text));
             }
         }
-        if let Some(l) = &f.side {
-            let kind = match l.grating {
-                true => "Worst grating lobe",
-                false => "Worst side lobe",
-            };
-            let (a, plane) = l.place();
-            let a = fmt::fixed(a.to_degrees(), 0);
-            row(kind, format!("{} at {a}°", db(l.db)));
-            row("", plane);
-        }
-        let tilt = fmt::fixed(f.tilt.to_degrees(), 0);
-        row(
-            "Steering loss",
-            format!("{} at {tilt}°", db(-f.steer_db + 0.0)),
-        );
-        if let Some((change, side)) = f.steps {
-            let n = ctx.cfg.phase_steps;
-            row(
-                &format!("{n} phase steps"),
-                format!("{} at target", db(change)),
-            );
-            if let Some(a) = side {
-                let known = !a.is_nan();
-                row(
-                    "Worst lobe if exact",
-                    if known { db(a) } else { "…".into() },
-                );
-            }
-        }
-        if let Some(s) = saturation(m, f, ctx).filter(|s| *s > 0.1) {
+        if let Some(s) = saturation(f, ctx).filter(|s| *s > 0.1) {
             // the linear sum reads high here
             let tail = if s > 0.3 { ", reads high" } else { "" };
-            row("Of saturation", format!("{:.0} %{tail}", 100.0 * s));
+            out.push(("Of saturation".into(), format!("{:.0} %{tail}", 100.0 * s)));
         }
         if let Some(s) = f.loud_to {
             let more = if s >= FAR_M { "more than " } else { "" };
-            row("Over 100 dB SPL to", format!("{more}{} m", fmt::sig(s, 2)));
+            let text = format!("{more}{} m", fmt::sig(s, 2));
+            out.push(("Over 100 dB SPL to".into(), text));
         }
         out
     }
 
     fn set(&mut self, key: &str, value: &str) {
+        let within = |v: f64, r: RangeInclusive<f32>| (v as f32).clamp(*r.start(), *r.end());
         match (key, num(value), on(value)) {
             ("show", ..) => match value {
                 "wave" => self.mode = Mode::Wave,
@@ -2841,8 +2804,8 @@ impl View for BeamView {
             ("pane", ..) => {
                 self.solo = Solo::ALL.iter().find(|s| s.1 == value).map(|s| s.0);
             }
-            ("range", Some(v), _) => self.range_db = v.clamp(15.0, 60.0) as f32,
-            ("contrast", Some(v), _) => self.contrast = v.clamp(1.0, 20.0) as f32,
+            ("range", Some(v), _) => self.range_db = within(v, RANGE_DB),
+            ("contrast", Some(v), _) => self.contrast = within(v, CONTRAST),
             // millimetres, as on the axes
             ("reach", Some(v), _) if v > 0.0 => self.reach = Some(v * 1e-3),
             ("full", Some(v), _) if v > 0.0 => {
@@ -2867,20 +2830,6 @@ mod tests {
     use super::*;
     use crate::setup::Setup;
 
-    fn ctx<'a>(s: &'a Setup, interacting: bool) -> ViewCtx<'a> {
-        ViewCtx {
-            cfg: &s.cfg,
-            solved: s.solved(),
-            geometry_gen: s.geometry_gen,
-            drive_gen: s.drive_gen,
-            t: 0.0,
-            playing: false,
-            scan_phase: 0.0,
-            pal: Palette::new(true),
-            interacting,
-        }
-    }
-
     /// 128 elements λ/2 apart, |sin Nx/(N sin x)| with x = (π/2)(sin θ − 0.1), seen every quarter degree.
     ///
     /// Peak at 5.739°, first lobe −13.26 dB; half at sin X = X/2, X = 1.8955, so the width is
@@ -2899,7 +2848,7 @@ mod tests {
             .map(|i| (0.25 * i as f64 - 90.0).to_radians())
             .collect();
         let v: Vec<f64> = angles.iter().map(|a| f(*a)).collect();
-        let fine = fine_cut(f, &angles, &v, None);
+        let fine = fine_cut(f, &angles, &v, main_peak(&v, None));
         assert!((fine.peak.to_degrees() - 5.739).abs() < 0.002);
         assert!((fine.width.unwrap().to_degrees() - 1.0857).abs() < 0.001);
         let (_, db) = fine.side.unwrap();
@@ -2927,6 +2876,14 @@ mod tests {
         assert_eq!(last_loud(|_| 90.0), None);
     }
 
+    /// With the pointer down.
+    fn dragged(s: &Setup) -> ViewCtx<'_> {
+        ViewCtx {
+            interacting: true,
+            ..s.still()
+        }
+    }
+
     fn setup(cfg: Config) -> Setup {
         let mut s = Setup::default();
         s.cfg = cfg;
@@ -2936,8 +2893,15 @@ mod tests {
 
     fn view(s: &Setup) -> BeamView {
         let mut v = BeamView::default();
-        v.solve(&ctx(s, false), [[300, 300], [120, 120]]);
-        v
+        let ctx = s.still();
+        loop {
+            v.solve(&ctx, [300, 300], Some([120, 120]));
+            if !v.main.busy() && !v.flat.busy() {
+                v.trace(&ctx);
+                return v;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
     }
 
     fn focused(n: usize, z: f64) -> Config {
@@ -2965,6 +2929,17 @@ mod tests {
         c
     }
 
+    /// An even array has two equal lobes: the dot marks the one that the readout names.
+    #[test]
+    fn the_marked_lobe_is_the_named_one() {
+        for n in [8, 16] {
+            let v = view(&setup(focused(n, 0.0125 * n as f64)));
+            let (named, _) = v.facts.unwrap().side.unwrap().place();
+            let (marked, _) = v.cut.fine.side.unwrap();
+            assert!((named - marked).abs() < 0.01, "{n}: {named} {marked}");
+        }
+    }
+
     /// 45° in steel: strongly tilted waves.
     fn weld() -> Config {
         let mut c = Config::default();
@@ -2981,7 +2956,6 @@ mod tests {
         for cfg in [Config::default(), medical()] {
             let s = setup(cfg);
             let k = Kernel::new(&s.solved().beam);
-            let w = f32_weights(&s.solved().beam);
             let at = s.solved().law.target().unwrap();
             let top = s.solved().beam.pressure(at).norm();
             for i in 0..200 {
@@ -2993,7 +2967,7 @@ mod tests {
                     at[2] * (0.1 + 1.7 * b),
                 ];
                 let e = s.solved().beam.pressure(p).norm();
-                assert!((k.level(&w, p) - e).abs() < 2e-3 * top, "{p:?}");
+                assert!((k.level(p) - e).abs() < 2e-3 * top, "{p:?}");
             }
         }
     }
@@ -3013,19 +2987,14 @@ mod tests {
             let top = s.solved().beam.pressure(at).norm();
             for (sheet, low) in [(&v.main, 0.25), (&v.flat, -9.0)] {
                 let (_, plane) = sheet.built.unwrap();
-                let (nx, ny) = (sheet.sx.at.len(), sheet.sy.at.len());
+                let [nx, ny] = sheet.texels();
                 let mut worst = 0.0f64;
                 for c in (0..nx * ny).step_by(37) {
                     let (a, b) = sheet.cell(&plane, c % nx, c / nx);
                     if b < low * at[2] {
                         continue;
                     }
-                    let p = if plane.side {
-                        [a, plane.level, b]
-                    } else {
-                        [a, b, plane.level]
-                    };
-                    let e = s.solved().beam.pressure(p).norm();
+                    let e = s.solved().beam.pressure(plane.at(a, b)).norm();
                     worst = worst.max(((sheet.power[c] as f64).sqrt() - e).abs() / top);
                 }
                 assert!(worst < tol, "side {}: {worst}", plane.side);
@@ -3042,10 +3011,10 @@ mod tests {
         (c.spec.pitch, c.spec.radius, c.spec.freq_hz) = (4e-3, 1.9e-3, 1e6);
         let s = setup(c);
         let v = view(&s);
-        assert!(v.main.coarse(), "{}", v.main.density);
+        assert!(v.main.dots.is_some());
         let (_, plane) = v.main.built.unwrap();
         let beam = &s.solved().beam;
-        let (nx, ny) = (v.main.sx.at.len(), v.main.sy.at.len());
+        let [nx, ny] = v.main.texels();
         // along the beam, where nothing changes fast
         for j in 0..ny {
             let (x, z) = v.main.cell(&plane, nx / 2, j);
@@ -3057,6 +3026,85 @@ mod tests {
             let off = 20.0 * (got / want).log10();
             assert!(off.abs() < 1.5, "{z}: {off}");
         }
+    }
+
+    /// While the pointer moves, cells too few for the waves still carry the level.
+    #[test]
+    fn a_hurried_map_shows_the_true_level() {
+        let s = setup(medical());
+        let mut v = BeamView::default();
+        v.solve(&dragged(&s), [300, 300], None);
+        assert!(v.main.dots.is_none() && v.main.density < FEWEST);
+        let (_, plane) = v.main.built.unwrap();
+        let beam = &s.solved().beam;
+        let at = s.solved().law.target().unwrap();
+        let top = beam.pressure(at).norm();
+        let near = v.main.window(&plane, plane.flat(at), 2e-3);
+        assert!(near.len() > 300, "{}", near.len());
+        for c in near {
+            let (a, b) = v.main.cell(&plane, c % 300, c / 300);
+            let off = f64::from(v.main.power[c]).sqrt() - beam.pressure(plane.at(a, b)).norm();
+            assert!(off.abs() < 0.2 * top, "{a} {b}: {}", off / top);
+        }
+    }
+
+    /// 20 × 20 elements 21 wavelengths wide: 20 MHz in water.
+    fn countless() -> Config {
+        let mut c = focused(20, 17.2e-3);
+        c.medium = Medium::Water { temp_c: 20.0 };
+        (c.spec.pitch, c.spec.radius, c.spec.freq_hz) = (1.72e-3, 0.776e-3, 20e6);
+        c
+    }
+
+    #[test]
+    fn more_waves_than_dots_give_the_mean_level() {
+        let s = setup(countless());
+        let v = view(&s);
+        assert!(v.main.dots.is_some() && !v.main.shows_waves());
+        let (_, plane) = v.main.built.unwrap();
+        let [nx, ny] = v.main.texels();
+        let part = 10;
+        for (i, j) in [(12, 3), (15, 14), (9, 25), (2, 20), (28, 8)] {
+            let mean: f32 = (0..part * part)
+                .map(|n| v.main.power[(j * part + n / part) * nx + i * part + n % part])
+                .sum::<f32>()
+                / (part * part) as f32;
+            // the same square with sixteen times the dots
+            let at = |r: (f64, f64), i: usize, n: usize| {
+                r.0 + (r.1 - r.0) * (i * part) as f64 / n as f64
+            };
+            let size = |r: (f64, f64), n: usize| (r.1 - r.0) * part as f64 / n as f64;
+            let grid = Grid {
+                origin: [at(plane.a, i, nx), plane.level, at(plane.b, j, ny)],
+                u: [size(plane.a, nx), 0.0, 0.0],
+                v: [0.0, 0.0, size(plane.b, ny)],
+                nu: 160,
+                nv: 160,
+            };
+            let all = raster::power(&s.solved().beam, &grid, 1);
+            let want = all.iter().sum::<f32>() / all.len() as f32;
+            let off = 10.0 * (mean / want).log10();
+            assert!(off.abs() < 1.0, "{i} {j}: {off} dB");
+        }
+        // lobes 0.12° wide: the pattern has points for them
+        assert!(v.cut.angles.len() > 6000);
+        assert!(v.contour.is_empty(), "no focus, no outline");
+    }
+
+    #[test]
+    fn a_shrunk_array_focuses_again() {
+        let mut c = countless();
+        panels::shrink(&mut c);
+        let v = view(&setup(c.clone()));
+        let f = v.facts.unwrap();
+        let lambda = c.medium.wavelength(c.spec.freq_hz);
+        assert!((c.spec.pitch / lambda - 0.5).abs() < 1e-9);
+        assert!(f.width[0].unwrap() < lambda, "{:?}", f.width);
+        assert!(
+            f.pa > 0.9 * f.near_pa && f.side.unwrap().db < -9.0,
+            "{:?}",
+            f.side
+        );
     }
 
     #[test]
@@ -3083,6 +3131,26 @@ mod tests {
         }
     }
 
+    /// The view of a window of 900x600 with both panels open.
+    #[test]
+    fn a_narrow_view_keeps_its_words_apart() {
+        let mut s = setup(Config::default());
+        for (mode, title) in [
+            (Mode::Wave, "Pressure now; side view z against x, y = 0 mm"),
+            (Mode::Relative, "Level below the focus, dB; z against x"),
+        ] {
+            let mut v = BeamView {
+                mode,
+                ..Default::default()
+            };
+            let words = crate::views::tests::words(&mut v, &mut s, [290.0, 370.0]);
+            assert!(words.iter().any(|w| w.0 == title), "{words:?}");
+            assert!(words.iter().all(|w| w.0 != "near field ends"));
+            let bad = crate::views::tests::collisions(&words);
+            assert!(bad.is_empty(), "{bad:?}");
+        }
+    }
+
     #[test]
     fn only_waves_can_be_too_many() {
         let said = |mode: Mode, law: Law| {
@@ -3096,7 +3164,7 @@ mod tests {
                 ..Default::default()
             };
             let words = crate::views::tests::words(&mut v, &mut setup(c), [800.0, 533.0]);
-            let found = words.into_iter().find(|w| w.0.starts_with("Too many"));
+            let found = words.into_iter().find(|w| w.0.starts_with("Waves finer"));
             found.map(|w| w.0)
         };
         let focus = Law::Focus {
@@ -3171,9 +3239,9 @@ mod tests {
         assert!((a.to_degrees().abs() - 26.07).abs() < 0.3, "{a}");
         assert!(v.cut.fine.side.unwrap().1 < -20.0);
         // while the pointer drags the beam, without the search
-        let quick = worst_known(&ctx(&s, true), &v.cut, [0.0, 0.0, 0.08], false).unwrap();
+        let quick = worst_known(&dragged(&s), &v.cut, [0.0, 0.0, 0.08], false).unwrap();
         assert!((quick.1 - lobe.db).abs() < 0.2, "{quick:?}");
-        let rows = v.readout(&ctx(&s, false));
+        let rows = v.readout(&s.still());
         let at = rows.iter().position(|r| r.0 == "Worst grating lobe");
         assert_eq!(rows[at.unwrap() + 1].1, "in the y–z plane");
     }
@@ -3204,10 +3272,10 @@ mod tests {
         c.spec.pitch = 4.29e-3;
         c.spec.radius = 1.3e-3;
         steered(&mut c, 30.0);
-        assert!(grating(&ctx(&setup(c.clone()), false)).is_empty());
+        assert!(grating(&setup(c.clone()).still()).is_empty());
         c.dead = (0..16).filter(|i| i % 2 == 1).collect();
         let s = setup(c.clone());
-        let list = grating(&ctx(&s, false));
+        let list = grating(&s.still());
         assert_eq!(list.len(), 1);
         // sin θ₋₁ = 0.5 − λ/(2d)
         let want = (0.5 - s.solved().wavelength / 8.58e-3).asin();
@@ -3231,7 +3299,7 @@ mod tests {
         assert!((lobe.db - ROW_LOBE_DB).abs() < 0.2 && !lobe.grating);
         // −6 dB width 1.207 λ/W
         let w = 1.207 * s.solved().wavelength / (64.0 * s.cfg.spec.pitch);
-        assert!((f.angular_width.unwrap() / w - 1.0).abs() < 0.02);
+        assert!((v.cut.fine.width.unwrap() / w - 1.0).abs() < 0.02);
     }
 
     #[test]
@@ -3305,17 +3373,46 @@ mod tests {
         v.toggle = Some(7);
         v.apply(&mut c);
         assert!(c.dead.is_empty() && v.request.is_none());
+        // far outside the map: held where the settings end
+        v.request = Some([-1e5, 0.0, 1e5]);
+        v.apply(&mut c);
+        assert_eq!(c.law.target(), Some([-1e3, 0.0, 1e3]));
     }
 
     #[test]
-    fn main_and_side_lobes_split_at_minima() {
+    fn lobes_end_at_minima() {
         let v = [1.0, 3.0, 2.0, 5.0, 9.0, 4.0, 1.0, 2.0, 6.0, 5.0];
-        assert_eq!(main_and_side(&v, None), (4, Some(8)));
+        assert_eq!(main_peak(&v, None), 4);
+        assert_eq!(main_lobe(&v, 4), (2, 6));
         // aimed at the weaker lobe
-        assert_eq!(main_and_side(&v, Some(9)), (8, Some(4)));
-        assert_eq!(main_and_side(&[1.0, 2.0, 1.0], None), (1, None));
-        assert_eq!(nice_up(0.161), 0.2);
-        assert_eq!(nice_up(0.2), 0.2);
+        assert_eq!(main_peak(&v, Some(9)), 8);
+        assert_eq!(main_lobe(&v, 8), (6, 9));
+    }
+
+    #[test]
+    fn heights_are_rounded_up() {
+        for (x, want) in [(0.161, 0.2), (0.2, 0.2), (0.083, 0.1), (110.0, 120.0)] {
+            assert!((nice_up(x) / want - 1.0).abs() < 1e-12, "{x}");
+        }
+    }
+
+    /// Also when the map is alone on show, and the other was never made.
+    #[test]
+    fn the_map_stays_under_the_pointer_that_aims() {
+        let mut s = setup(focused(8, 0.1));
+        let mut v = BeamView::default();
+        let mut map = |s: &Setup, dragging: bool| {
+            v.dragging = dragging;
+            v.solve(&s.still(), [80, 80], None);
+            v.main.built.unwrap().1
+        };
+        let before = map(&s, false);
+        s.cfg.law = Law::Focus {
+            at: [0.0, 0.0, 0.3],
+        };
+        s.solve();
+        assert_eq!(map(&s, true), before);
+        assert!(map(&s, false).b.1 > before.b.1);
     }
 
     #[test]
@@ -3324,120 +3421,9 @@ mod tests {
         c.spec.pitch = 5e-3;
         let s = setup(c);
         let mut v = BeamView::default();
-        let size = [[200, 200], [80, 80]];
-        v.solve(&ctx(&s, true), size);
-        assert_eq!(v.main.budget, BUDGET_DRAG);
-        let few = v.main.bank.cells;
-        v.solve(&ctx(&s, false), size);
-        assert!(v.main.budget == BUDGET && v.main.bank.cells > few);
-    }
-
-    #[test]
-    #[ignore = "timing report, run by hand"]
-    fn timings() {
-        // own processor time: the machine is shared
-        let cpu = || -> f64 {
-            let s = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap();
-            s.split(' ').next().unwrap().parse::<f64>().unwrap() * 1e-6
-        };
-        let best = |f: &mut dyn FnMut()| {
-            (0..3)
-                .map(|_| {
-                    // clock ticks are coarse: many runs
-                    let (t, mut n) = (cpu(), 0.0);
-                    while cpu() - t < 40.0 {
-                        f();
-                        n += 1.0;
-                    }
-                    (cpu() - t) / n
-                })
-                .fold(f64::MAX, f64::min)
-        };
-        for (name, cfg) in [
-            ("8x8", focused(8, 0.1)),
-            ("16x16", focused(16, 0.2)),
-            ("medical", medical()),
-        ] {
-            let s = setup(cfg);
-            let c = ctx(&s, false);
-            let mut v = BeamView::default();
-            let size = [[245, 290], [130, 130]];
-            println!("{name}");
-            println!(
-                "  first solve {:.2}",
-                best(&mut || {
-                    v = BeamView::default();
-                    v.solve(&c, size)
-                })
-            );
-            println!(
-                "  kernel {:.2}",
-                best(&mut || {
-                    Kernel::new(&s.solved().beam);
-                })
-            );
-            let k = Kernel::new(&s.solved().beam);
-            let w = f32_weights(&s.solved().beam);
-            let plane = v.main.built.unwrap().1;
-            println!(
-                "  main build {:.2}, {} cells",
-                best(&mut || { v.main.build(&k, plane, 1.0) }),
-                v.main.bank.cells
-            );
-            let (mut re, mut im) = (vec![], vec![]);
-            println!(
-                "  main sum {:.2}",
-                best(&mut || v.main.bank.sum(&w, &mut re, &mut im))
-            );
-            v.main.drawn_gen = None;
-            println!(
-                "  main sum and enlarge {:.2}",
-                best(&mut || {
-                    v.main.drawn_gen = None;
-                    v.main.update(&k, &w, &c, plane, size[0])
-                })
-            );
-            println!(
-                "  facts {:.2}",
-                best(&mut || {
-                    facts(&k, &w, &v.cut, &c);
-                })
-            );
-            let flat = v.flat.built.unwrap().1;
-            println!(
-                "  plane sum and enlarge {:.2}, {} cells",
-                best(&mut || {
-                    v.flat.drawn_gen = None;
-                    v.flat.update(&k, &w, &c, flat, size[1])
-                }),
-                v.flat.bank.cells
-            );
-            let (aim, _) = v.cut.key.map(|k| (k.1, 0)).unwrap();
-            println!(
-                "  cut {:.2}",
-                best(&mut || {
-                    v.cut.summed = None;
-                    v.cut.update(&k, &w, &c, aim, Some(0.0))
-                })
-            );
-            println!(
-                "  outline {:.2}",
-                best(&mut || {
-                    let f = v.facts.as_ref().unwrap();
-                    v.main
-                        .outline(&[[f.at[0], f.at[2]]], 0.01 * f.at[2], 0.5 * f.pa);
-                })
-            );
-            println!(
-                "  drive change {:.2}",
-                best(&mut || {
-                    v.main.drawn_gen = None;
-                    v.flat.drawn_gen = None;
-                    v.cut.summed = None;
-                    v.solved = None;
-                    v.solve(&c, size)
-                })
-            );
-        }
+        v.solve(&dragged(&s), [200, 200], None);
+        let few = v.main.cells.len();
+        v.solve(&s.still(), [200, 200], None);
+        assert!(v.main.cells.len() > 2 * few);
     }
 }

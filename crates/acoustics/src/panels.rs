@@ -1,21 +1,23 @@
 //! Side panels: how to solve, what is there, what to show; and the numbers.
 
-use egui::{Button, CollapsingHeader, Grid, RichText, SliderClamping, Ui};
+use egui::{Button, CollapsingHeader, Grid, RichText, Ui};
+use lab_ui::fmt::{self, thousands};
 use lab_ui::knobs::{DragValue, Slider};
 use lab_ui::scene3d::{CameraPreset, Projection};
 use lab_ui::widgets::{si_slider, table};
-use lab_ui::{fmt, NumberBox, Palette, Reads};
+use lab_ui::{NumberBox, Palette, Reads};
 use parts::{Part, Shape};
 use sound_solver::Method;
 use std::ops::RangeInclusive;
 
 use crate::array_view::Way;
-use crate::lab::{now, Lab, Wishes};
+use crate::lab::{now, Lab, New, Wishes};
+use crate::scene_view::there;
 use crate::settings::{
-    Kind, CHANGES, CORNER, COUNT, DIAMETER, FREQUENCY, HEIGHT, LENGTH, LIFT, LOADING, PLACE,
-    RADIUS, RANGE_DB, REACH, RUNS, SCALE, SPEED, TEMPERATURE, THICKNESS, TILT, UNKNOWNS,
+    Kind, CHANGES, CORNER, COUNT, DIAMETER, FREQUENCY, HEIGHT, LENGTH, LIFT, LOADING, METHODS,
+    PLACE, RADIUS, RANGE_DB, REACH, RUNS, SCALE, SPEED, TEMPERATURE, THICKNESS, TILT, UNKNOWNS,
 };
-use crate::setup::{air, Across, Colours, Fineness, Setup, Sound, View, Weights, Whence};
+use crate::setup::{board, ground, Across, Colours, Fineness, Setup, Sound, View, Weights, Whence};
 use crate::study_view::{span, unit, Change, Figure};
 use crate::work::{self, Cost, Run as _};
 
@@ -55,7 +57,7 @@ fn section(ui: &mut Ui, title: &str, open: bool, add: impl FnOnce(&mut Ui)) {
         .show(ui, add);
 }
 
-pub fn controls(ui: &mut Ui, lab: &mut Lab, wishes: &mut Wishes) {
+pub(crate) fn controls(ui: &mut Ui, lab: &mut Lab, wishes: &mut Wishes) {
     section(ui, "Solve", true, |ui| solve(ui, lab, wishes));
     let view = lab.setup.view;
     if view == View::Study {
@@ -76,94 +78,94 @@ pub fn controls(ui: &mut Ui, lab: &mut Lab, wishes: &mut Wishes) {
     }
 }
 
+/// The air by its temperature, or its speed of sound as somebody gives it.
+fn air(ui: &mut Ui, st: &mut Setup) {
+    let speed = mic_array::air(st.temperature).c;
+    ui.label("air");
+    ui.horizontal(|ui| {
+        let reads = Reads::new("°C", TEMPERATURE);
+        let mut t = st.temperature;
+        let warm = DragValue::new(&mut t)
+            .speed(0.1)
+            .max_decimals(1)
+            .suffix(" °C")
+            .reads(reads);
+        if ui.add_enabled(st.speed.is_none(), warm).changed() {
+            st.temperature = t;
+        }
+        let mut own = st.speed.is_some();
+        if ui
+            .checkbox(&mut own, "set c")
+            .on_hover_text("Give the speed of sound instead of the temperature")
+            .changed()
+        {
+            st.speed = own.then(|| (speed * 10.0).round() / 10.0);
+        }
+    });
+    ui.end_row();
+    ui.label("speed");
+    match &mut st.speed {
+        Some(c) => {
+            let reads = Reads::new("m/s", SPEED);
+            ui.add(
+                DragValue::new(c)
+                    .speed(0.2)
+                    .max_decimals(2)
+                    .suffix(" m/s")
+                    .reads(reads),
+            );
+        }
+        None => {
+            let c = fmt::fixed(speed, 1);
+            ui.label(RichText::new(format!("{c} m/s")).weak());
+        }
+    }
+    ui.end_row();
+}
+
+fn how_to_solve(ui: &mut Ui, st: &mut Setup) {
+    ui.label("frequency");
+    si_slider(ui, &mut st.frequency, FREQUENCY, "Hz");
+    ui.end_row();
+    air(ui, st);
+    ui.label("detail");
+    ui.horizontal(|ui| {
+        for (f, word) in Fineness::WORDS {
+            let about = match f {
+                Fineness::Limit => "As fine as a number of unknowns allows".to_owned(),
+                f => format!("Triangle edges up to 1/{} of a wavelength", f.per_wave()),
+            };
+            ui.selectable_value(&mut st.fineness, f, word)
+                .on_hover_text(about);
+        }
+    });
+    ui.end_row();
+    if st.fineness == Fineness::Limit {
+        ui.label("unknowns");
+        let slider = Slider::new(&mut st.unknowns, UNKNOWNS).logarithmic(true);
+        ui.add(slider.unit("", UNKNOWNS));
+        ui.end_row();
+    }
+    ui.label("solve on");
+    ui.horizontal(|ui| {
+        for (m, word) in METHODS {
+            let about = match m {
+                Method::Auto => "The graphics card if it is there and worth it",
+                Method::Processor => "The processor's cores",
+                Method::Card => "The NVIDIA graphics card; needs `benchmark setup` once",
+            };
+            ui.selectable_value(&mut st.method, m, word)
+                .on_hover_text(about);
+        }
+    });
+    ui.end_row();
+}
+
 fn solve(ui: &mut Ui, lab: &mut Lab, wishes: &mut Wishes) {
-    let st = &mut lab.setup;
     Grid::new("acoustics_solve")
         .num_columns(2)
         .spacing([8.0, 5.0])
-        .show(ui, |ui| {
-            ui.label("frequency");
-            si_slider(ui, &mut st.frequency, FREQUENCY, "Hz");
-            ui.end_row();
-            ui.label("air");
-            ui.horizontal(|ui| {
-                let reads = Reads::new("°C", TEMPERATURE);
-                let mut t = st.temperature;
-                let warm = DragValue::new(&mut t)
-                    .speed(0.1)
-                    .max_decimals(1)
-                    .suffix(" °C")
-                    .reads(reads);
-                if ui.add_enabled(st.speed.is_none(), warm).changed() {
-                    st.temperature = t;
-                }
-                let mut own = st.speed.is_some();
-                if ui
-                    .checkbox(&mut own, "set c")
-                    .on_hover_text("Give the speed of sound instead of the temperature")
-                    .changed()
-                {
-                    st.speed = own.then(|| (air(st.temperature).c * 10.0).round() / 10.0);
-                }
-            });
-            ui.end_row();
-            ui.label("speed");
-            match &mut st.speed {
-                Some(c) => {
-                    let reads = Reads::new("m/s", SPEED);
-                    ui.add(
-                        DragValue::new(c)
-                            .speed(0.2)
-                            .max_decimals(2)
-                            .suffix(" m/s")
-                            .reads(reads),
-                    );
-                }
-                None => {
-                    let c = fmt::fixed(air(st.temperature).c, 1);
-                    ui.label(RichText::new(format!("{c} m/s")).weak());
-                }
-            }
-            ui.end_row();
-            ui.label("detail");
-            ui.horizontal(|ui| {
-                for (f, word) in Fineness::WORDS {
-                    let about = match f {
-                        Fineness::Limit => "As fine as a number of unknowns allows".to_owned(),
-                        f => format!("Triangle edges up to 1/{} of a wavelength", f.per_wave()),
-                    };
-                    ui.selectable_value(&mut st.fineness, f, word)
-                        .on_hover_text(about);
-                }
-            });
-            ui.end_row();
-            if st.fineness == Fineness::Limit {
-                ui.label("unknowns");
-                let slider = Slider::new(&mut st.unknowns, UNKNOWNS).logarithmic(true);
-                ui.add(slider.clamping(SliderClamping::Edits).unit("", UNKNOWNS));
-                ui.end_row();
-            }
-            ui.label("solve on");
-            ui.horizontal(|ui| {
-                for (m, word, about) in [
-                    (
-                        Method::Auto,
-                        "auto",
-                        "The graphics card if it is there and worth it",
-                    ),
-                    (Method::Processor, "processor", "The processor's cores"),
-                    (
-                        Method::Card,
-                        "card",
-                        "The NVIDIA graphics card; needs `benchmark setup` once",
-                    ),
-                ] {
-                    ui.selectable_value(&mut st.method, m, word)
-                        .on_hover_text(about);
-                }
-            });
-            ui.end_row();
-        });
+        .show(ui, |ui| how_to_solve(ui, &mut lab.setup));
     ui.label(RichText::new(expected(&lab.cost(), lab.current().is_some())).weak())
         .on_hover_text("One unknown per corner of the triangle mesh. The matrix is n × n, so memory grows as n², time as n³.");
     ui.horizontal(|ui| {
@@ -228,19 +230,7 @@ fn rounded(n: usize) -> usize {
     (n + step / 2) / step * step
 }
 
-pub fn thousands(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
-}
-
-pub fn bytes(b: f64) -> String {
+fn bytes(b: f64) -> String {
     match b {
         b if b < 1e9 => format!("{:.0} MB", (b / 1e6).ceil()),
         b => format!("{:.1} GB", b / 1e9),
@@ -248,7 +238,7 @@ pub fn bytes(b: f64) -> String {
 }
 
 /// `12.5 × 20 mm` and the like.
-pub fn sizes(p: &Part) -> String {
+pub(crate) fn sizes(p: &Part) -> String {
     let mm = |x: f64| fmt::sig(x / MM, 3);
     match &p.shape {
         Shape::Board { width, depth, .. } => format!("{} × {} mm", mm(*width), mm(*depth)),
@@ -262,10 +252,18 @@ pub fn sizes(p: &Part) -> String {
     }
 }
 
+pub(crate) fn microphones(count: usize) -> String {
+    if count == 1 {
+        "1 microphone".into()
+    } else {
+        format!("{count} microphones")
+    }
+}
+
 fn parts(ui: &mut Ui, lab: &mut Lab, wishes: &mut Wishes) {
     ui.horizontal_wrapped(|ui| {
         ui.menu_button("Add", |ui| {
-            for word in ["can", "block", "microphone"] {
+            for (_, word) in New::WORDS {
                 if ui.button(word).clicked() {
                     wishes.push(format!("part add {word}"));
                     ui.close();
@@ -287,7 +285,7 @@ fn parts(ui: &mut Ui, lab: &mut Lab, wishes: &mut Wishes) {
             .scene
             .chosen
             .clone()
-            .filter(|n| n != "board" && there(&lab.setup, n));
+            .filter(|n| n != "board" && there(&lab.setup.scene, n));
         for (label, command) in [("Copy", "part copy"), ("Remove", "part remove")] {
             let b = ui.add_enabled(chosen.is_some(), Button::new(label));
             if let (true, Some(n)) = (b.clicked(), &chosen) {
@@ -296,6 +294,7 @@ fn parts(ui: &mut Ui, lab: &mut Lab, wishes: &mut Wishes) {
         }
     });
     let chosen = &mut lab.scene.chosen;
+    let mut part_open = false;
     for p in &mut lab.setup.scene.parts {
         let mine = chosen.as_deref() == Some(p.name.as_str());
         ui.horizontal(|ui| {
@@ -315,6 +314,7 @@ fn parts(ui: &mut Ui, lab: &mut Lab, wishes: &mut Wishes) {
             ui.label(RichText::new(sizes(p)).weak().small());
         });
         if mine {
+            part_open = true;
             ui.indent("part", |ui| part(ui, p));
         }
     }
@@ -324,12 +324,7 @@ fn parts(ui: &mut Ui, lab: &mut Lab, wishes: &mut Wishes) {
         return;
     }
     ui.add_space(2.0);
-    let title = if count == 1 {
-        "1 microphone".into()
-    } else {
-        format!("{count} microphones")
-    };
-    ui.label(RichText::new(title).weak());
+    ui.label(RichText::new(microphones(count)).weak());
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
         for p in &lab.setup.scene.ports {
@@ -342,19 +337,21 @@ fn parts(ui: &mut Ui, lab: &mut Lab, wishes: &mut Wishes) {
     });
     let mic = &lab.setup.mic;
     if let Some(p) = lab.setup.scene.ports.iter_mut().find(|p| p.name == *mic) {
+        // an open part has an x and a y too
+        let whose = if part_open {
+            format!("{} ", p.name)
+        } else {
+            String::new()
+        };
         ui.indent("microphone", |ui| {
             sizes_grid(ui, |ui| {
-                row(ui, "x", &mut p.x, PLACE);
-                row(ui, "y", &mut p.y, PLACE);
+                row(ui, &format!("{whose}x"), &mut p.x, PLACE);
+                row(ui, &format!("{whose}y"), &mut p.y, PLACE);
                 row(ui, "radius", &mut p.radius, RADIUS);
                 side(ui, &mut p.bottom);
             });
         });
     }
-}
-
-fn there(st: &Setup, name: &str) -> bool {
-    crate::scene_view::there(&st.scene, name)
 }
 
 fn sizes_grid(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
@@ -442,7 +439,7 @@ fn part(ui: &mut Ui, p: &mut Part) {
 }
 
 /// Who sends.
-pub fn sender(ui: &mut Ui, st: &mut Setup) {
+fn sender(ui: &mut Ui, st: &mut Setup) {
     ui.horizontal(|ui| {
         ui.selectable_value(&mut st.sound, Sound::One, "chosen microphone")
             .on_hover_text("It sends instead of hearing: where its sound is loud, it hears well");
@@ -495,7 +492,7 @@ fn slice(ui: &mut Ui, st: &mut Setup) {
         st.slice.at = st.slice_through_mic();
     }
     let through = st.slice_through_mic();
-    let extent = crate::setup::ground(&st.scene).map_or([0.1; 2], |b| b.1);
+    let extent = ground(&st.scene).map_or([0.1; 2], |b| b.1);
     let s = &mut st.slice;
     let (name, half) = match s.across {
         Across::X => ("x", 0.5 * extent[0] + s.reach),
@@ -504,7 +501,7 @@ fn slice(ui: &mut Ui, st: &mut Setup) {
     };
     ui.horizontal(|ui| {
         ui.label(name);
-        let slider = Slider::new(&mut s.at, -half..=half).clamping(SliderClamping::Never);
+        let slider = Slider::new(&mut s.at, -half..=half);
         let reads = Reads::new("mm", PLACE).per(MM).most(5);
         ui.add(slider.suffix(" mm").reads(reads));
     });
@@ -523,7 +520,7 @@ fn range(ui: &mut Ui, x: &mut f64) {
     ui.horizontal(|ui| {
         ui.label("range");
         let reads = Reads::new("dB", RANGE_DB).fixed(0);
-        let slider = Slider::new(x, RANGE_DB).clamping(SliderClamping::Edits);
+        let slider = Slider::new(x, RANGE_DB);
         ui.add(slider.suffix(" dB").reads(reads));
     });
 }
@@ -631,92 +628,104 @@ fn choices(st: &Setup) -> Vec<String> {
     out
 }
 
-fn study(ui: &mut Ui, lab: &mut Lab, wishes: &mut Wishes) {
-    let names = choices(&lab.setup);
-    let st = &mut lab.setup;
+/// What somebody does to a size of a study.
+enum Edit {
+    /// Another size in its place.
+    Pick(String),
+    Drop,
+}
+
+/// One size of a study: which, its value `now`, and how far it goes.
+fn size(
+    ui: &mut Ui,
+    c: &mut Change,
+    names: &[String],
+    now: Option<f64>,
+    random: bool,
+) -> Option<Edit> {
+    let (own, shown, per) = unit(&c.name);
+    let all = span(&c.name);
+    let gap = if shown == "°" || shown.is_empty() {
+        ""
+    } else {
+        " "
+    };
+    let mut edit = None;
     ui.horizontal(|ui| {
-        ui.selectable_value(&mut st.study.random, false, "sweep")
-            .on_hover_text("Steps through one or two sizes; the beamformer knows them, as for a change of the design");
-        ui.selectable_value(&mut st.study.random, true, "random")
-            .on_hover_text("Changes at random around the drawing, which the beamformer does not know: tolerances");
+        egui::ComboBox::from_id_salt("size")
+            .selected_text(&c.name)
+            .width(120.0)
+            .show_ui(ui, |ui| {
+                for n in names {
+                    if ui.selectable_label(*n == c.name, n).clicked() {
+                        edit = Some(Edit::Pick(n.clone()));
+                    }
+                }
+            });
+        if ui
+            .small_button("×")
+            .on_hover_text("Leave this size out")
+            .clicked()
+        {
+            edit = Some(Edit::Drop);
+        }
+        if let Some(x) = now {
+            let x = fmt::sig(x / per, 4);
+            ui.label(RichText::new(format!("now {x}{gap}{shown}")).weak().small());
+        }
     });
+    ui.horizontal(|ui| {
+        let speed = match own {
+            "m" => 5e-5,
+            "Hz" => 50.0,
+            _ => 0.05,
+        };
+        let number = |ui: &mut Ui, x: &mut f64, range: RangeInclusive<f64>| {
+            let reads = Reads::new(shown, range).per(per);
+            let reads = reads.shown(move |x| format!("{}{gap}{shown}", short(x / per, 3)));
+            ui.add(DragValue::new(x).speed(speed).reads(reads));
+        };
+        if random {
+            ui.label("±");
+            number(ui, &mut c.spread, 0.0..=*all.end());
+            ui.label(RichText::new("standard deviation").weak().small());
+        } else {
+            number(ui, &mut c.from, all.clone());
+            ui.label("to");
+            number(ui, &mut c.to, all);
+            ui.label("in");
+            ui.add(DragValue::new(&mut c.count).unit("", COUNT));
+        }
+    });
+    edit
+}
+
+/// The sizes that a study changes, and how often.
+fn sizes_of_study(ui: &mut Ui, st: &mut Setup) {
+    let names = choices(st);
     let random = st.study.random;
-    let mut gone = None;
-    let present: Vec<Option<f64>> = st.study.sizes.iter().map(|c| now(st, &c.name)).collect();
-    let mut picked = None;
-    for (i, c) in st.study.sizes.iter_mut().enumerate() {
-        let (own, shown, per) = unit(&c.name);
-        let all = span(&c.name);
-        ui.push_id(i, |ui| {
-            ui.horizontal(|ui| {
-                egui::ComboBox::from_id_salt("size")
-                    .selected_text(&c.name)
-                    .width(120.0)
-                    .show_ui(ui, |ui| {
-                        for n in &names {
-                            if ui.selectable_label(*n == c.name, n).clicked() {
-                                picked = Some((i, n.clone()));
-                            }
-                        }
-                    });
-                if ui
-                    .small_button("×")
-                    .on_hover_text("Leave this size out")
-                    .clicked()
-                {
-                    gone = Some(i);
-                }
-                if let Some(x) = present.get(i).copied().flatten() {
-                    let x = fmt::sig(x / per, 4);
-                    let gap = if shown == "°" { "" } else { " " };
-                    ui.label(RichText::new(format!("now {x}{gap}{shown}")).weak().small());
-                }
-            });
-            ui.horizontal(|ui| {
-                let speed = match own {
-                    "m" => 5e-5,
-                    "Hz" => 50.0,
-                    _ => 0.05,
-                };
-                let number = |ui: &mut Ui, x: &mut f64, range: RangeInclusive<f64>| {
-                    let gap = if shown == "°" || shown.is_empty() {
-                        ""
-                    } else {
-                        " "
-                    };
-                    let reads = Reads::new(shown, range).per(per);
-                    let reads = reads.shown(move |x| format!("{}{gap}{shown}", short(x / per, 3)));
-                    ui.add(DragValue::new(x).speed(speed).reads(reads));
-                };
-                if random {
-                    ui.label("±");
-                    number(ui, &mut c.spread, 0.0..=*all.end());
-                    ui.label(RichText::new("standard deviation").weak().small());
-                } else {
-                    number(ui, &mut c.from, all.clone());
-                    ui.label("to");
-                    number(ui, &mut c.to, all.clone());
-                    ui.label("in");
-                    ui.add(DragValue::new(&mut c.count).unit("", COUNT));
-                }
-            });
-        });
+    let near = |st: &Setup, name: &str| Change::near(name, now(st, name));
+    let mut edit = None;
+    for i in 0..st.study.sizes.len() {
+        let now = now(st, &st.study.sizes[i].name);
+        let c = &mut st.study.sizes[i];
+        let what = ui.push_id(i, |ui| size(ui, c, &names, now, random));
+        edit = what.inner.map(|e| (i, e)).or(edit);
     }
-    if let Some((i, name)) = picked {
-        let near = now(st, &name);
-        st.study.sizes[i] = Change::near(&name, near);
-    }
-    if let Some(i) = gone {
-        st.study.sizes.remove(i);
+    match edit {
+        Some((i, Edit::Pick(name))) => st.study.sizes[i] = near(st, &name),
+        Some((i, Edit::Drop)) => {
+            st.study.sizes.remove(i);
+        }
+        None => {}
     }
     let most = if random { CHANGES } else { 2 };
     ui.horizontal(|ui| {
         let more = st.study.sizes.len() < most;
         if ui.add_enabled(more, Button::new("Another size")).clicked() {
             let used = |n: &&String| st.study.sizes.iter().any(|c| c.name == **n);
-            if let Some(name) = names.iter().find(|n| !used(n)).cloned() {
-                let near = now(st, &name);
-                st.study.sizes.push(Change::near(&name, near));
+            if let Some(name) = names.iter().find(|n| !used(n)) {
+                st.study.sizes.push(near(st, name));
             }
         }
         if random {
@@ -727,6 +736,9 @@ fn study(ui: &mut Ui, lab: &mut Lab, wishes: &mut Wishes) {
     if !random && st.study.sizes.len() > 2 {
         ui.label(RichText::new("A sweep takes the first two at most: leave some out.").small());
     }
+}
+
+fn beam_of_study(ui: &mut Ui, st: &mut Setup) {
     ui.horizontal(|ui| {
         ui.label("beam");
         for w in Way::ALL {
@@ -758,10 +770,23 @@ fn study(ui: &mut Ui, lab: &mut Lab, wishes: &mut Wishes) {
                 }
             });
     });
-    let runs = if random {
+}
+
+fn study(ui: &mut Ui, lab: &mut Lab, wishes: &mut Wishes) {
+    let st = &mut lab.setup;
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut st.study.random, false, "sweep")
+            .on_hover_text("Steps through one or two sizes; the beamformer knows them, as for a change of the design");
+        ui.selectable_value(&mut st.study.random, true, "random")
+            .on_hover_text("Changes at random around the drawing, which the beamformer does not know: tolerances");
+    });
+    sizes_of_study(ui, st);
+    beam_of_study(ui, st);
+    let runs = if st.study.random {
         st.study.runs
     } else {
-        st.study.sizes.iter().map(|c| c.count).product()
+        let counts = st.study.sizes.iter().map(|c| c.count);
+        counts.fold(1, usize::saturating_mul)
     };
     let each = lab.cost();
     let text = format!(
@@ -774,7 +799,8 @@ fn study(ui: &mut Ui, lab: &mut Lab, wishes: &mut Wishes) {
         "Runs that move only microphones, or change only gain and phase, need no new matrix and take a moment.",
     );
     ui.horizontal(|ui| {
-        let busy = lab.studying();
+        let running = lab.study.running();
+        let busy = running.is_some();
         if ui
             .add_enabled(!busy, Button::new(RichText::new("Run").strong()))
             .clicked()
@@ -784,7 +810,7 @@ fn study(ui: &mut Ui, lab: &mut Lab, wishes: &mut Wishes) {
         if ui.add_enabled(busy, Button::new("Stop")).clicked() {
             wishes.push("stop".into());
         }
-        if let Some(g) = lab.study.running() {
+        if let Some(g) = running {
             ui.spinner();
             ui.label(RichText::new(g.words()).small());
         }
@@ -823,7 +849,7 @@ type Rows = Vec<(&'static str, String)>;
 fn scene_rows(lab: &Lab) -> Rows {
     let st = &lab.setup;
     let mut out = Vec::new();
-    if let Some((p, _)) = crate::setup::board(&st.scene) {
+    if let Some((p, _)) = board(&st.scene) {
         out.push(("Board", sizes(p)));
     }
     let on = st
@@ -904,15 +930,15 @@ fn view_rows(lab: &mut Lab, wait: bool) -> Vec<(String, String)> {
     out
 }
 
-pub fn readout(ui: &mut Ui, lab: &mut Lab) {
+pub(crate) fn readout(ui: &mut Ui, lab: &mut Lab) {
     let title = match lab.setup.view {
-        View::Scene => Some("Slice"),
-        View::Pattern => Some("Pattern"),
-        View::Array => Some("False copies"),
-        View::Study => Some("Study"),
+        View::Scene => "Slice",
+        View::Pattern => "Pattern",
+        View::Array => "False copies",
+        View::Study => "Study",
     };
     let rows = view_rows(lab, false);
-    if let Some(title) = title.filter(|_| !rows.is_empty()) {
+    if !rows.is_empty() {
         section(ui, title, true, |ui| {
             // the names are too long for two columns
             for (name, value) in &rows {
@@ -952,9 +978,9 @@ mod tests {
 
     #[test]
     fn numbers_as_one_says_them() {
-        assert_eq!(thousands(1_234_567), "1,234,567");
-        assert_eq!(thousands(999), "999");
         assert_eq!(rounded(11_873), 12_000);
+        assert_eq!(microphones(1), "1 microphone");
+        assert_eq!(microphones(16), "16 microphones");
         let c = Cost {
             unknowns: 11_873,
             bytes: 1.13e9,

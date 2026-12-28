@@ -1,5 +1,6 @@
 # The moth beside the tree
-# See: one shot, heard by bat16. The strong echo has side lobes all round, a string of false spots. One of them is a real moth, 22 dB weaker than the tree and 30° beside it.
+# See: One shot, heard by 16 microphones. The bright spot is a tree, 1 m away. The string of spots on both sides of it is false, except for one: a moth sits in the ring on the right, 30° beside the tree and 22 dB weaker.
+# Why: A row in which all elements count the same also hears a little beside its beam. These side lobes are 13 dB down next to the beam and about 20 dB down at 30°. Each one draws a copy of the strong echo at the same range, and there the copies are as loud as the moth. A Hann window lets the elements count less towards the ends of the row. The side lobes almost vanish, but the row acts as if it were shorter, so the beam gets wider.
 # Try: `set ultrasound.imaging.receive_window hann`: the string vanishes and the moth stays, for a tree that is 25 cm wide instead of 15.
 new
 theme dark

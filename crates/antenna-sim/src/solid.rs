@@ -1,44 +1,20 @@
 //! 3-D pattern surface, painter only.
 
-use egui::{pos2, vec2, Align2, Color32, FontId, Mesh, Pos2, Rect, Sense, Shape, Stroke, Ui};
+use egui::{
+    pos2, vec2, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui,
+};
 use lab_ui::plot::arrow;
 use lab_ui::render::plate;
-use lab_ui::scene3d::{v3, zero_line, Light, Shadow};
+use lab_ui::scene3d::{v3, zero_line, Light, Shadow, V3};
 use lab_ui::{fmt, Palette};
-use rf_core::{Antenna, ArrayAxis, Symmetry};
+use rf_core::{Antenna, ArrayAxis, Element, Symmetry};
 use std::f64::consts::{PI, TAU};
 use std::rc::Rc;
 
 use crate::state::{AntennaState, Scale, Solved};
 
-type V3 = [f32; 3];
-
 /// Ground under the pattern.
 const GROUND: f32 = -1.12;
-
-fn vec(a: V3) -> lab_ui::scene3d::V3 {
-    v3(a[0], a[1], a[2])
-}
-
-fn dot(a: V3, b: V3) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn sub(a: V3, b: V3) -> V3 {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn cross(a: V3, b: V3) -> V3 {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-fn scaled(a: V3, k: f32) -> V3 {
-    [a[0] * k, a[1] * k, a[2] * k]
-}
 
 /// Pattern sampled on a sphere grid.
 ///
@@ -84,7 +60,7 @@ impl Surface {
                 } else {
                     [s * b.cos(), s * b.sin(), c]
                 };
-                dir.push([v[0] as f32, v[1] as f32, v[2] as f32]);
+                dir.push(V3::from_f64(v));
                 level.push(sol.level_along(v) as f32);
             }
         }
@@ -95,11 +71,22 @@ impl Surface {
             level,
         }
     }
+
+    /// Every quad of the grid.
+    fn cells(&self) -> impl Iterator<Item = [usize; 4]> {
+        let n = self.around;
+        (0..self.rings - 1).flat_map(move |i| {
+            (0..n).map(move |j| {
+                let k = (j + 1) % n;
+                [i * n + j, (i + 1) * n + j, (i + 1) * n + k, i * n + k]
+            })
+        })
+    }
 }
 
 impl AntennaState {
     /// The surface grid, rebuilt on change.
-    pub(crate) fn surface_for(&mut self, sol: &Solved) -> Rc<Surface> {
+    fn surface_for(&mut self, sol: &Solved) -> Rc<Surface> {
         match &self.surface {
             Some((ant, s)) if *ant == sol.ant => s.clone(),
             _ => {
@@ -127,16 +114,16 @@ impl Camera {
         let (sy, cy) = yaw.sin_cos();
         let (sp, cp) = pitch.sin_cos();
         Self {
-            right: [-sy, cy, 0.0],
-            up: [-sp * cy, -sp * sy, cp],
-            eye: [cp * cy, cp * sy, sp],
+            right: v3(-sy, cy, 0.0),
+            up: v3(-sp * cy, -sp * sy, cp),
+            eye: v3(cp * cy, cp * sy, sp),
             center,
             zoom,
         }
     }
 
     fn project(&self, p: V3) -> Pos2 {
-        self.center + vec2(dot(p, self.right), -dot(p, self.up)) * self.zoom
+        self.center + vec2(p.dot(self.right), -p.dot(self.up)) * self.zoom
     }
 }
 
@@ -163,55 +150,61 @@ pub fn draw(ui: &mut Ui, st: &mut AntennaState, sol: &Solved, rect: Rect) {
     let (scale, floor) = (st.scale, st.floor_db);
     let map = move |v: f32| scale.map(v as f64, floor) as f32;
 
+    let radius: Vec<f32> = surf.level.iter().map(|v| map(*v)).collect();
+    let pts: Vec<V3> = surf.dir.iter().zip(&radius).map(|(d, r)| *d * *r).collect();
+
     // seen from below, no ground
-    if cam.eye[2] > 0.05 {
+    if cam.eye.z > 0.05 {
         if pal.look.floor {
             ground(&painter, &cam, &pal);
         }
         if pal.look.casts() {
-            shadow(ui, &painter, st, &surf, &cam, &map, &pal);
+            shadow(ui, &painter, st, &surf, &pts, &cam, &pal);
         }
     }
-    painter.add(Shape::mesh(mesh(&surf, &cam, &map, &pal)));
+    painter.add(Shape::mesh(mesh(&surf, &radius, &pts, &cam, &pal)));
 
     // radius of the surface along a direction
-    let radius = |p: V3| -> f32 {
-        let len = dot(p, p).sqrt().max(1e-9) as f64;
-        map(sol.level_along(p.map(|v| v as f64 / len)) as f32)
+    let reach = |p: V3| -> f32 {
+        let len = p.len().max(1e-9) as f64;
+        map(sol.level_along(p.to_f64().map(|v| v / len)) as f32)
     };
     // seen unless the surface is in front, from step `first` on and by more than `spare`
     let clear = |p: V3, first: usize, spare: f32| -> bool {
         (first..=48).all(|k| {
-            let t = 0.03 * k as f32;
-            let q = [
-                p[0] + t * cam.eye[0],
-                p[1] + t * cam.eye[1],
-                p[2] + t * cam.eye[2],
-            ];
-            let len = dot(q, q).sqrt();
-            len > 1.0 || len >= radius(q) - spare
+            let q = p + cam.eye * (0.03 * k as f32);
+            let len = q.len();
+            len > 1.0 || len >= reach(q) - spare
         })
     };
-    let seen = |p: V3| clear(p, 1, 0.0);
     if pal.look.edges > 0.0 || pal.look.rings {
         // the surface drawn has flat faces, a little inside the pattern
-        ink(&painter, &surf, &cam, &map, &pal, &|p| clear(p, 4, 0.03));
+        ink(&painter, &surf, &pts, &cam, &pal, &|p| clear(p, 4, 0.03));
     }
-    let axes: [(V3, &str); 3] = [
-        ([1.0, 0.0, 0.0], "x"),
-        ([0.0, 1.0, 0.0], "y"),
-        ([0.0, 0.0, 1.0], "z"),
-    ];
+    axes(&painter, &cam, &pal, &reach, &|p| clear(p, 1, 0.0));
+    elements(&painter, &cam, &sol.ant, &pal);
+    legend(&painter, st, rect, &pal);
+    if !pal.look.quiet {
+        captions(&painter, st.scale, rect, &pal);
+    }
+}
+
+/// The three axes where they are outside the surface and not hidden by it.
+fn axes(
+    painter: &Painter,
+    cam: &Camera,
+    pal: &Palette,
+    reach: &dyn Fn(V3) -> f32,
+    seen: &dyn Fn(V3) -> bool,
+) {
     let (tail, tip, steps) = (-0.45f32, 1.24f32, 64);
-    for (e, name) in axes {
-        let at = |k: usize| scaled(e, tail + (tip - tail) * k as f32 / steps as f32);
+    let along = |k: f32| tail + (tip - tail) * k / steps as f32;
+    for (e, name) in [(V3::X, "x"), (V3::Y, "y"), (V3::Z, "z")] {
         for k in 0..steps {
-            let (a, b) = (at(k), at(k + 1));
-            let mid = scaled([a[0] + b[0], a[1] + b[1], a[2] + b[2]], 0.5);
-            // outside the surface and not hidden
-            let r = dot(mid, mid).sqrt();
-            if r >= radius(mid) && seen(mid) {
-                let stroke = if tail + (tip - tail) * (k as f32 + 0.5) / steps as f32 > 0.0 {
+            let (a, b) = (e * along(k as f32), e * along((k + 1) as f32));
+            let mid = (a + b) * 0.5;
+            if mid.len() >= reach(mid) && seen(mid) {
+                let stroke = if along(k as f32 + 0.5) > 0.0 {
                     Stroke::new(1.2, pal.frame)
                 } else {
                     Stroke::new(1.0, pal.grid)
@@ -219,29 +212,22 @@ pub fn draw(ui: &mut Ui, st: &mut AntennaState, sol: &Solved, rect: Rect) {
                 painter.line_segment([cam.project(a), cam.project(b)], stroke);
             }
         }
-        let end = scaled(e, tip);
-        if seen(end) {
-            let (a, b) = (cam.project(scaled(e, tip - 0.1)), cam.project(end));
-            arrow(&painter, a, b, Stroke::new(1.2, pal.frame));
+        let end = cam.project(e * tip);
+        if seen(e * tip) {
+            let from = cam.project(e * (tip - 0.1));
+            arrow(painter, from, end, Stroke::new(1.2, pal.frame));
         }
-        let out = (cam.project(end) - cam.center).normalized() * 11.0;
+        let at = end + (end - cam.center).normalized() * 11.0;
         // patch: the label may cross the surface
-        painter.circle_filled(cam.project(end) + out, 8.0, Palette::fade(pal.bg, 0.7));
-        painter.text(
-            cam.project(end) + out,
-            Align2::CENTER_CENTER,
-            name,
-            FontId::proportional(13.0),
-            pal.ink,
-        );
+        painter.circle_filled(at, 8.0, Palette::fade(pal.bg, 0.7));
+        let font = FontId::proportional(13.0);
+        painter.text(at, Align2::CENTER_CENTER, name, font, pal.ink);
     }
-    elements(&painter, &cam, &sol.ant, &pal);
-    legend(&painter, st, rect, &pal);
+}
 
-    if pal.look.quiet {
-        return;
-    }
-    let r = match st.scale {
+/// Title and hint, the short ones where the long have no room.
+fn captions(painter: &Painter, scale: Scale, rect: Rect, pal: &Palette) {
+    let r = match scale {
         Scale::Field => "r = |F(θ, φ)| / max",
         Scale::Power => "r = |F(θ, φ)|² / max",
         Scale::Db => "r = dB above the floor",
@@ -269,59 +255,42 @@ pub fn draw(ui: &mut Ui, st: &mut AntennaState, sol: &Solved, rect: Rect) {
 }
 
 /// Visible quads, far ones first.
-fn mesh(surf: &Surface, cam: &Camera, map: &dyn Fn(f32) -> f32, pal: &Palette) -> Mesh {
-    let n = surf.dir.len();
-    let radius: Vec<f32> = surf.level.iter().map(|v| map(*v)).collect();
-    let pts: Vec<V3> = (0..n).map(|i| scaled(surf.dir[i], radius[i])).collect();
+fn mesh(surf: &Surface, radius: &[f32], pts: &[V3], cam: &Camera, pal: &Palette) -> Mesh {
     // light from upper left, near the eye
     let lamp = v3(-0.48, 0.62, 0.62);
     let sun = &pal.look.sun;
-    let light = Light::facing(vec(cam.right), vec(cam.up), vec(cam.eye), sun, lamp);
+    let light = Light::facing(cam.right, cam.up, cam.eye, sun, lamp);
     let spec = if sun.follow { 0.0 } else { 0.3 };
     let mut quads: Vec<(f32, [usize; 4], Color32)> = Vec::new();
-    for i in 0..surf.rings - 1 {
-        for j in 0..surf.around {
-            let k = (j + 1) % surf.around;
-            let idx = [
-                i * surf.around + j,
-                (i + 1) * surf.around + j,
-                (i + 1) * surf.around + k,
-                i * surf.around + k,
-            ];
-            let [a, b, c, d] = idx.map(|q| pts[q]);
-            let mid = scaled(
-                [
-                    a[0] + b[0] + c[0] + d[0],
-                    a[1] + b[1] + c[1] + d[1],
-                    a[2] + b[2] + c[2] + d[2],
-                ],
-                0.25,
-            );
-            let mut nrm = cross(sub(c, a), sub(d, b));
-            let len = dot(nrm, nrm).sqrt();
-            if len < 1e-12 {
-                continue;
-            }
-            nrm = scaled(nrm, 1.0 / len);
-            // outward: away from the origin
-            if dot(nrm, mid) < 0.0 {
-                nrm = scaled(nrm, -1.0);
-            }
-            if dot(nrm, cam.eye) <= 0.0 {
-                continue;
-            }
-            let r = 0.25 * idx.iter().map(|q| radius[*q]).sum::<f32>();
-            let color = light.paint(pal.level(r), vec(nrm), [0.6, 0.4, spec]);
-            quads.push((dot(mid, cam.eye), idx, color));
+    for cell in surf.cells() {
+        let [a, b, c, d] = cell.map(|q| pts[q]);
+        let mid = (a + b + c + d) * 0.25;
+        let normal = (c - a).cross(d - b);
+        let len = normal.len();
+        if len < 1e-12 {
+            continue;
         }
+        let normal = normal * (1.0 / len);
+        // outward: away from the origin
+        let normal = if normal.dot(mid) < 0.0 {
+            -normal
+        } else {
+            normal
+        };
+        if normal.dot(cam.eye) <= 0.0 {
+            continue;
+        }
+        let r = 0.25 * cell.iter().map(|q| radius[*q]).sum::<f32>();
+        let color = light.paint(pal.level(r), normal, [0.6, 0.4, spec]);
+        quads.push((mid.dot(cam.eye), cell, color));
     }
     quads.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut mesh = Mesh::default();
     mesh.reserve_vertices(4 * quads.len());
     mesh.reserve_triangles(2 * quads.len());
-    for (_, idx, color) in quads {
+    for (_, cell, color) in quads {
         let base = mesh.vertices.len() as u32;
-        for q in idx {
+        for q in cell {
             mesh.colored_vertex(cam.project(pts[q]), color);
         }
         mesh.add_triangle(base, base + 1, base + 2);
@@ -330,26 +299,15 @@ fn mesh(surf: &Surface, cam: &Camera, map: &dyn Fn(f32) -> f32, pal: &Palette) -
     mesh
 }
 
-/// Every quad of the surface grid.
-fn cells(surf: &Surface) -> impl Iterator<Item = [usize; 4]> + '_ {
-    let n = surf.around;
-    (0..surf.rings - 1).flat_map(move |i| {
-        (0..n).map(move |j| {
-            let k = (j + 1) % n;
-            [i * n + j, (i + 1) * n + j, (i + 1) * n + k, i * n + k]
-        })
-    })
-}
-
 /// Fading grid under the pattern.
-fn ground(painter: &egui::Painter, cam: &Camera, pal: &Palette) {
+fn ground(painter: &Painter, cam: &Camera, pal: &Palette) {
     let (n, step) = (6, 0.4f32);
     for i in -n..=n {
         for j in -n..n {
             let [a, s, t] = [i, j, j + 1].map(|k| k as f32 * step);
             let r = a.hypot(0.5 * (s + t)) / (n as f32 * step);
             let line = Stroke::new(0.8, Palette::fade(pal.frame, 0.5 * (1.0 - r * r).max(0.0)));
-            let at = |x: f32, y: f32| cam.project([x, y, GROUND]);
+            let at = |x: f32, y: f32| cam.project(v3(x, y, GROUND));
             painter.line_segment([at(a, s), at(a, t)], line);
             painter.line_segment([at(s, a), at(t, a)], line);
         }
@@ -359,33 +317,21 @@ fn ground(painter: &egui::Painter, cam: &Camera, pal: &Palette) {
 /// Shadow of the pattern on the ground.
 fn shadow(
     ui: &Ui,
-    painter: &egui::Painter,
+    painter: &Painter,
     st: &mut AntennaState,
     surf: &Surface,
+    pts: &[V3],
     cam: &Camera,
-    map: &dyn Fn(f32) -> f32,
     pal: &Palette,
 ) {
     let look = &pal.look;
-    let shape = (surf.level.iter())
-        .step_by(7)
-        .fold(0, |k: u64, v| k.rotate_left(5) ^ v.to_bits() as u64);
-    let key = [
-        shape,
-        look.sun_key(),
-        pal.key(),
-        map(0.5).to_bits() as u64,
-        map(0.1).to_bits() as u64,
-    ];
-    let key = key.iter().fold(1, |k: u64, x| {
-        (k ^ x).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29)
-    });
+    // some of the points tell one shape from another
+    let some = pts.iter().step_by(7).flat_map(|p| [p.x, p.y, p.z]);
+    let shape = some.fold(0, |k: u64, x| k.rotate_left(5) ^ u64::from(x.to_bits()));
+    let key = shape.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ look.sun_key();
     st.shade.update(ui, key, Color32::BLACK, || {
-        let pts: Vec<_> = (surf.dir.iter().zip(&surf.level))
-            .map(|(d, v)| vec(scaled(*d, map(*v))))
-            .collect();
         let mut s = Shadow::new(look.sun.dir(), GROUND, pts.iter().copied(), 0.25, 3.5)?;
-        for q in cells(surf) {
+        for q in surf.cells() {
             s.face(&q.map(|i| pts[i]), 1.0);
         }
         s.done(0.75 * look.shadow, 0.05);
@@ -399,7 +345,7 @@ fn shadow(
             .zip([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
         {
             m.vertices.push(egui::epaint::Vertex {
-                pos: cam.project([p.x, p.y, p.z]),
+                pos: cam.project(*p),
                 uv: pos2(uv.0, uv.1),
                 color: Color32::WHITE,
             });
@@ -412,42 +358,33 @@ fn shadow(
 
 /// Outline and height rings, where they are `seen`.
 fn ink(
-    painter: &egui::Painter,
+    painter: &Painter,
     surf: &Surface,
+    pts: &[V3],
     cam: &Camera,
-    map: &dyn Fn(f32) -> f32,
     pal: &Palette,
     seen: &dyn Fn(V3) -> bool,
 ) {
-    let pts: Vec<V3> = (surf.dir.iter().zip(&surf.level))
-        .map(|(d, v)| scaled(*d, map(*v)))
-        .collect();
     // vertex normals from the faces around
-    let mut normal = vec![[0.0f32; 3]; pts.len()];
-    for q in cells(surf) {
+    let mut normal = vec![V3::ZERO; pts.len()];
+    for q in surf.cells() {
         let [a, b, c, d] = q.map(|i| pts[i]);
-        let mut n = cross(sub(c, a), sub(d, b));
-        if dot(n, surf.dir[q[0]]) < 0.0 {
-            n = scaled(n, -1.0);
-        }
+        let n = (c - a).cross(d - b);
+        let n = if n.dot(surf.dir[q[0]]) < 0.0 { -n } else { n };
         for i in q {
-            for (x, y) in normal[i].iter_mut().zip(n) {
-                *x += y;
-            }
+            normal[i] += n;
         }
     }
     let edge = Stroke::new(pal.look.edges, Palette::fade(pal.ink, 0.75));
     let ring = Stroke::new(pal.look.edges.max(0.8), Palette::fade(pal.ink, 0.35));
-    let line = |p: [lab_ui::scene3d::V3; 2], s: Stroke| {
-        let [a, b] = p.map(|p| [p.x, p.y, p.z]);
-        let mid = scaled([a[0] + b[0], a[1] + b[1], a[2] + b[2]], 0.5);
-        if seen(mid) {
+    let line = |[a, b]: [V3; 2], s: Stroke| {
+        if seen((a + b) * 0.5) {
             painter.line_segment([cam.project(a), cam.project(b)], s);
         }
     };
-    for q in cells(surf) {
-        let p = q.map(|i| vec(pts[i]));
-        let face = q.map(|i| dot(normal[i], cam.eye));
+    for q in surf.cells() {
+        let p = q.map(|i| pts[i]);
+        let face = q.map(|i| normal[i].dot(cam.eye));
         if pal.look.edges > 0.0 {
             if let Some(l) = zero_line(p, face) {
                 line(l, edge);
@@ -465,20 +402,17 @@ fn ink(
 }
 
 /// The radiators, schematically, on top.
-fn elements(painter: &egui::Painter, cam: &Camera, ant: &Antenna, pal: &Palette) {
-    let n = ant.array.n.max(1);
-    let along: V3 = match ant.array.axis {
-        ArrayAxis::Z => [0.0, 0.0, 1.0],
-        ArrayAxis::X => [1.0, 0.0, 0.0],
-    };
+fn elements(painter: &Painter, cam: &Camera, ant: &Antenna, pal: &Palette) {
+    let n = ant.array.n;
+    let along = V3::from_f64(ant.array.axis.along(1.0));
     // longer rows for more elements
     let span = if n > 1 {
         (0.1 + 0.012 * n as f32).min(0.48)
     } else {
         0.0
     };
-    let wire = ant.element != rf_core::Element::Isotropic;
-    let hook = matches!(ant.element, rf_core::Element::JPole { .. });
+    let wire = ant.element != Element::Isotropic;
+    let hook = matches!(ant.element, Element::JPole { .. });
     // collinear wires must not overlap
     let half = if ant.array.axis == ArrayAxis::Z && n > 1 {
         let part = if hook { 0.55 } else { 0.8 };
@@ -492,19 +426,16 @@ fn elements(painter: &egui::Painter, cam: &Camera, ant: &Antenna, pal: &Palette)
         } else {
             0.0
         };
-        let c = scaled(along, u);
+        let c = along * u;
         if wire {
-            let a = cam.project([c[0], c[1], c[2] - half]);
-            let b = cam.project([c[0], c[1], c[2] + half]);
-            let mut path = vec![b, a];
-            if hook {
+            let at = |x: f32, z: f32| cam.project(c + v3(x, 0.0, z));
+            let path = if hook {
                 // the section, half as long as the wire above it
-                let low = c[2] - 2.0 * half;
-                let x = c[0] + 0.24 * half;
-                path[1] = cam.project([c[0], c[1], low]);
-                path.push(cam.project([x, c[1], low]));
-                path.push(cam.project([x, c[1], c[2] - half]));
-            }
+                let (x, low) = (0.24 * half, -2.0 * half);
+                vec![at(0.0, half), at(0.0, low), at(x, low), at(x, -half)]
+            } else {
+                vec![at(0.0, half), at(0.0, -half)]
+            };
             painter.line(path.clone(), Stroke::new(3.4, pal.bg));
             painter.line(path, Stroke::new(1.5, pal.ink));
         } else {
@@ -516,7 +447,7 @@ fn elements(painter: &egui::Painter, cam: &Camera, ant: &Antenna, pal: &Palette)
 }
 
 /// Colour bar for the levels.
-fn legend(painter: &egui::Painter, st: &AntennaState, rect: Rect, pal: &Palette) {
+fn legend(painter: &Painter, st: &AntennaState, rect: Rect, pal: &Palette) {
     let h = (0.34 * rect.height()).clamp(70.0, 150.0);
     let bar = Rect::from_min_size(pos2(rect.right() - 22.0, rect.top() + 26.0), vec2(10.0, h));
     let steps = 32;
@@ -560,14 +491,11 @@ mod tests {
     #[test]
     fn camera_is_right_handed() {
         let cam = Camera::new(0.62, 0.42, pos2(0.0, 0.0), 1.0);
-        let e = cross(cam.right, cam.up);
-        for (a, b) in e.iter().zip(cam.eye) {
-            assert!((a - b).abs() < 1e-6);
-        }
+        assert!((cam.right.cross(cam.up) - cam.eye).len() < 1e-6);
         // z points up the screen
-        assert!(cam.project([0.0, 0.0, 1.0]).y < 0.0);
+        assert!(cam.project(V3::Z).y < 0.0);
         // y points right
-        assert!(cam.project([0.0, 1.0, 0.0]).x > 0.0);
+        assert!(cam.project(V3::Y).x > 0.0);
     }
 
     #[test]
@@ -582,5 +510,29 @@ mod tests {
         assert!((surf.level[mid] - 1.0).abs() < 1e-6);
         let again = st.surface_for(&sol);
         assert!(Rc::ptr_eq(&surf, &again));
+    }
+
+    /// An isotropic row has the same levels along its axis, whichever way it lies.
+    #[test]
+    fn the_shadow_turns_with_the_array() {
+        let ctx = egui::Context::default();
+        lab_ui::Look::Noon.style().store(&ctx);
+        let mut st = AntennaState {
+            kind: crate::ElementKind::Isotropic,
+            n: 4,
+            view: crate::View::Solid,
+            ..Default::default()
+        };
+        let mut cast = |axis| {
+            st.axis = axis;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 700.0))),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| crate::show(ui, &mut st));
+            out.drop_without_applying_deltas();
+            st.shade.quad().expect("a sun that casts shadows").1
+        };
+        assert_ne!(cast(ArrayAxis::X), cast(ArrayAxis::Z));
     }
 }

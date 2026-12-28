@@ -126,94 +126,100 @@ pub fn fill(
     })
 }
 
+type Delaunay = ConstrainedDelaunayTriangulation<Point2<f64>>;
+/// The groups that an edge is the border of, by its ends.
+type Sides = HashMap<(usize, usize), u8>;
+
+fn ends(a: usize, b: usize) -> (usize, usize) {
+    (a.min(b), a.max(b))
+}
+
+/// The border's points, numbered as they are given, with its lines as edges.
+fn triangulate(border: &Border) -> Result<(Delaunay, Sides), Trouble> {
+    let mut cdt = Delaunay::new();
+    let mut handles = Vec::new();
+    for q in &border.points {
+        let one = cdt.insert(Point2::new(q[0], q[1]));
+        let one = one.map_err(|_| Trouble::Crossed)?;
+        if one.index() != handles.len() {
+            return Err(Trouble::Crossed);
+        }
+        handles.push(one);
+    }
+    let mut sides = Sides::new();
+    for (ids, group) in &border.loops {
+        for (i, &a) in ids.iter().enumerate() {
+            let (a, b) = (a as usize, ids[(i + 1) % ids.len()] as usize);
+            let (from, to) = (handles[a], handles[b]);
+            if a == b || !cdt.can_add_constraint(from, to) {
+                return Err(Trouble::Crossed);
+            }
+            cdt.add_constraint(from, to);
+            if !cdt.exists_constraint(from, to) {
+                return Err(Trouble::Crossed);
+            }
+            *sides.entry(ends(a, b)).or_default() ^= group;
+        }
+    }
+    Ok((cdt, sides))
+}
+
+/// The groups that each face lies inside of: from the outer face inwards, every border line changes
+/// sides.
+fn groups(cdt: &Delaunay, sides: &Sides) -> Vec<u8> {
+    let mut inside: Vec<Option<u8>> = vec![None; cdt.num_all_faces()];
+    let outer = cdt.outer_face().index();
+    inside[outer] = Some(0);
+    let mut queue: VecDeque<_> = cdt
+        .directed_edges()
+        .filter(|e| e.face().index() == outer)
+        .map(|e| (e, 0))
+        .collect();
+    while let Some((e, here)) = queue.pop_front() {
+        let there = e.rev().face();
+        if inside[there.index()].is_some() {
+            continue;
+        }
+        let key = ends(e.from().index(), e.to().index());
+        let groups = here ^ sides.get(&key).copied().unwrap_or(0);
+        inside[there.index()] = Some(groups);
+        if let Some(face) = there.as_inner() {
+            queue.extend(face.adjacent_edges().map(|e| (e, groups)));
+        }
+    }
+    inside.into_iter().map(Option::unwrap_or_default).collect()
+}
+
 impl<'a> Net<'a> {
     fn start(
         border: &Border,
         keep: &dyn Fn(u8) -> bool,
         size: &'a dyn Fn(P2) -> f64,
     ) -> Result<Self, Trouble> {
-        let mut cdt = ConstrainedDelaunayTriangulation::<Point2<f64>>::new();
-        let mut handles = Vec::new();
-        let p = border.points.clone();
-        for q in &p {
-            let one = cdt.insert(Point2::new(q[0], q[1]));
-            let one = one.map_err(|_| Trouble::Crossed)?;
-            if one.index() != handles.len() {
-                return Err(Trouble::Crossed);
-            }
-            handles.push(one);
-        }
-        // Which groups an edge is the border of.
-        let mut sides: HashMap<(usize, usize), u8> = HashMap::new();
-        for (ids, group) in &border.loops {
-            for (i, &a) in ids.iter().enumerate() {
-                let (a, b) = (a as usize, ids[(i + 1) % ids.len()] as usize);
-                let (from, to) = (handles[a], handles[b]);
-                if a == b || !cdt.can_add_constraint(from, to) {
-                    return Err(Trouble::Crossed);
-                }
-                cdt.add_constraint(from, to);
-                if !cdt.exists_constraint(from, to) {
-                    return Err(Trouble::Crossed);
-                }
-                *sides.entry((a.min(b), a.max(b))).or_default() ^= group;
-            }
-        }
-
-        // From the outer face inwards: each border line changes sides.
-        let across = |e: spade::handles::DirectedEdgeHandle<_, _, _, _>| {
-            let (a, b) = (e.from().fix().index(), e.to().fix().index());
-            sides.get(&(a.min(b), a.max(b))).copied()
-        };
-        let outer = cdt.outer_face().fix();
-        let mut inside: Vec<Option<u8>> = vec![None; cdt.num_all_faces()];
-        inside[outer.index()] = Some(0);
-        let mut queue = VecDeque::new();
-        for e in cdt.directed_edges() {
-            if e.face().fix() == outer {
-                let f = e.rev().face().fix();
-                if inside[f.index()].is_none() {
-                    inside[f.index()] = Some(across(e).unwrap_or(0));
-                    queue.push_back(f);
-                }
-            }
-        }
-        while let Some(f) = queue.pop_front() {
-            let here = inside[f.index()].unwrap_or(0);
-            let Some(face) = cdt.face(f).as_inner() else {
-                continue;
-            };
-            for e in face.adjacent_edges() {
-                let g = e.rev().face().fix();
-                if inside[g.index()].is_none() {
-                    inside[g.index()] = Some(here ^ across(e).unwrap_or(0));
-                    queue.push_back(g);
-                }
-            }
-        }
-        let groups = |f: usize| inside[f].unwrap_or(0);
-        let mut number = vec![NONE; cdt.num_all_faces()];
+        let (cdt, sides) = triangulate(border)?;
+        let groups = groups(&cdt, &sides);
+        let mut number = vec![NONE; groups.len()];
         let mut count = 0;
-        for f in cdt.inner_faces() {
-            if keep(groups(f.fix().index())) {
-                number[f.fix().index()] = count;
+        for f in cdt.inner_faces().map(|f| f.index()) {
+            if keep(groups[f]) {
+                number[f] = count;
                 count += 1;
             }
         }
-        let mut t = Vec::new();
-        let mut n = Vec::new();
-        let mut own = Vec::new();
-        for f in cdt.inner_faces() {
-            if number[f.fix().index()] != NONE {
-                let edges = f.adjacent_edges();
-                t.push(edges.map(|e| e.from().fix().index() as u32));
-                n.push(edges.map(|e| match across(e) {
-                    Some(_) => NONE,
-                    None => number[e.rev().face().fix().index()],
-                }));
-                own.push(groups(f.fix().index()));
-            }
+        let (mut t, mut n, mut own) = (Vec::new(), Vec::new(), Vec::new());
+        for f in cdt.inner_faces().filter(|f| number[f.index()] != NONE) {
+            let edges = f.adjacent_edges();
+            t.push(edges.map(|e| e.from().index() as u32));
+            n.push(edges.map(|e| {
+                if sides.contains_key(&ends(e.from().index(), e.to().index())) {
+                    NONE
+                } else {
+                    number[e.rev().face().index()]
+                }
+            }));
+            own.push(groups[f.index()]);
         }
+        let p = border.points.clone();
         let h = p.iter().map(|&q| size(q)).collect();
         let mut net = Self {
             size,
