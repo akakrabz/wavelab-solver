@@ -600,12 +600,8 @@ impl Sheet {
         let lut: Vec<Color32> = (0..=n)
             .map(|i| {
                 let v = f32::from_bits(base + i * step + step / 2);
-                let db = 10.0 * v.log10();
-                if db < -range {
-                    pal.bg
-                } else {
-                    pal.level(1.0 + db / range)
-                }
+                // below the scale: its last colour
+                pal.level((1.0 + 10.0 * v.log10() / range).max(0.0))
             })
             .collect();
         let gain = 1.0 / (top * top).max(1e-30);

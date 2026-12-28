@@ -4,7 +4,7 @@ use egui::{vec2, Align2, Color32, FontId, Painter, Rect, Sense, Shape, Stroke, U
 use lab_ui::plot::Legend;
 use lab_ui::polar::{corner, Polar, Zero};
 use lab_ui::render::{backdrop, plate, sky};
-use lab_ui::scene3d::{gizmo, v3, Light, Scene as Pieces};
+use lab_ui::scene3d::{gizmo, v3, Light, Scene as Pieces, V3};
 use lab_ui::{fmt, Palette, Plot};
 use mic_array::{Frame, Hears, Patterns, C64};
 use parts::{add, scale};
@@ -217,7 +217,7 @@ impl PatternView {
             pieces.sun = pal.look.sun;
             if st.pattern.plate {
                 let ink = Palette::fade(pal.weak, 0.55);
-                endless_plate(&mut pieces, share(PLATE_DB), ink);
+                endless_plate(share(PLATE_DB), |a, b| pieces.line(a, b, 1.0, ink));
             }
             balloon(&mut pieces, c, &share, pal, fresh);
             if let Some((_, [w, d])) = board(&st.scene) {
@@ -236,6 +236,16 @@ impl PatternView {
             }
             pieces.paint(&painter);
             self.pieces = Some(pieces);
+            if st.pattern.plate {
+                // where the balloon hides the near lines they shine through
+                let ink = Stroke::new(1.0, Palette::fade(pal.bg, 0.22));
+                endless_plate(share(PLATE_DB), |a, b| {
+                    let near = a.dot(cam.eye() - a) > 0.0;
+                    if let (true, Some(a), Some(b)) = (near, cam.project(a), cam.project(b)) {
+                        painter.line_segment([a.0, b.0], ink);
+                    }
+                });
+            }
             if rect.height() > 160.0 {
                 let centre = rect.right_bottom() + vec2(-38.0, -38.0);
                 gizmo(&painter, &cam, centre, 22.0, pal.dark, pal.gizmo_plate());
@@ -295,20 +305,20 @@ pub fn aged(c: Color32, fresh: bool) -> Color32 {
 }
 
 /// Lines on the half of a sphere: what a microphone on a plate without end hears.
-fn endless_plate(pieces: &mut Pieces, r: f32, ink: Color32) {
+fn endless_plate(r: f32, mut line: impl FnMut(V3, V3)) {
     let at = |t: f32, f: f32| v3(t.sin() * f.cos(), t.sin() * f.sin(), t.cos()) * r;
     let n = 72;
     let turn = |i: usize| i as f32 / n as f32 * std::f32::consts::TAU;
     for t in [30f32, 60.0, 90.0] {
         for i in 0..n {
             let t = t.to_radians();
-            pieces.line(at(t, turn(i)), at(t, turn(i + 1)), 1.0, ink);
+            line(at(t, turn(i)), at(t, turn(i + 1)));
         }
     }
     for f in 0..8 {
         for i in 0..18 {
             let a = |i: usize| (i as f32 * 5.0).to_radians();
-            pieces.line(at(a(i), turn(f * 9)), at(a(i + 1), turn(f * 9)), 1.0, ink);
+            line(at(a(i), turn(f * 9)), at(a(i + 1), turn(f * 9)));
         }
     }
 }

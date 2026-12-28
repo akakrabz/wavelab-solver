@@ -489,11 +489,10 @@ impl Iso {
         self.peak = m.sqrt().max(1e-30);
     }
 
-    /// Extract the wanted levels again.
+    /// Extract the wanted levels again, cut cleanly where the region ends.
     ///
-    /// `section`: cut cleanly where the region ends.
     /// `fine`: patches per usual patch.
-    pub fn extract(&mut self, levels: &[(f32, Color32)], section: bool, fine: f32) {
+    pub fn extract(&mut self, levels: &[(f32, Color32)], fine: f32) {
         self.shells.clear();
         self.version += 1;
         let Some(low) = levels.iter().map(|l| l.0).reduce(f32::min) else {
@@ -526,19 +525,15 @@ impl Iso {
             let axis = (1..3).fold(0, |m, a| if coarse(a) >= coarse(m) { a } else { m });
             val = double(&mut vol, &val, axis);
         }
-        if section {
-            (vol, val) = pad(&vol, &val);
-        }
+        (vol, val) = pad(&vol, &val);
         let mag: Vec<f32> = val.iter().map(|v| power(*v).sqrt()).collect();
         self.shells = levels
             .iter()
             .map(|(db, color)| {
                 let mut surface = nets(&vol, &val, &mag, iso(*db));
-                if section {
-                    for a in 0..3 {
-                        surface.cut(a, lo[a], 1.0);
-                        surface.cut(a, hi[a], -1.0);
-                    }
+                for a in 0..3 {
+                    surface.cut(a, lo[a], 1.0);
+                    surface.cut(a, hi[a], -1.0);
                 }
                 Shell {
                     db: *db,

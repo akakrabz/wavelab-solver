@@ -45,9 +45,9 @@ impl Surface {
             polar.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
         }
         let around = if ant.symmetry() == Symmetry::Sphere {
-            36
-        } else {
             48
+        } else {
+            72
         };
         let mut dir = Vec::with_capacity(polar.len() * around);
         let mut level = Vec::with_capacity(polar.len() * around);
@@ -254,6 +254,27 @@ fn captions(painter: &Painter, scale: Scale, rect: Rect, pal: &Palette) {
     painter.galley(at, hint, pal.weak);
 }
 
+/// Normals of the points, outward, from the faces around them.
+fn normals(surf: &Surface, pts: &[V3]) -> Vec<V3> {
+    let mut sum = vec![V3::ZERO; pts.len()];
+    for q in surf.cells() {
+        let [a, b, c, d] = q.map(|i| pts[i]);
+        let n = (c - a).cross(d - b);
+        let n = if n.dot(surf.dir[q[0]]) < 0.0 { -n } else { n };
+        for i in q {
+            sum[i] += n;
+        }
+    }
+    // each pole is one point
+    let n = surf.around;
+    for pole in [0, pts.len() - n] {
+        let ring = &mut sum[pole..pole + n];
+        let whole = ring.iter().fold(V3::ZERO, |s, v| s + *v);
+        ring.fill(whole);
+    }
+    sum
+}
+
 /// Visible quads, far ones first.
 fn mesh(surf: &Surface, radius: &[f32], pts: &[V3], cam: &Camera, pal: &Palette) -> Mesh {
     // light from upper left, near the eye
@@ -261,37 +282,30 @@ fn mesh(surf: &Surface, radius: &[f32], pts: &[V3], cam: &Camera, pal: &Palette)
     let sun = &pal.look.sun;
     let light = Light::facing(cam.right, cam.up, cam.eye, sun, lamp);
     let spec = if sun.follow { 0.0 } else { 0.3 };
-    let mut quads: Vec<(f32, [usize; 4], Color32)> = Vec::new();
+    let normal = normals(surf, pts);
+    let ink: Vec<Color32> = normal
+        .iter()
+        .zip(radius)
+        .map(|(n, r)| light.paint(pal.level(*r), n.norm(), [0.6, 0.4, spec]))
+        .collect();
+    let mut quads: Vec<(f32, [usize; 4])> = Vec::new();
     for cell in surf.cells() {
         let [a, b, c, d] = cell.map(|q| pts[q]);
         let mid = (a + b + c + d) * 0.25;
-        let normal = (c - a).cross(d - b);
-        let len = normal.len();
-        if len < 1e-12 {
-            continue;
-        }
-        let normal = normal * (1.0 / len);
+        let face = (c - a).cross(d - b);
         // outward: away from the origin
-        let normal = if normal.dot(mid) < 0.0 {
-            -normal
-        } else {
-            normal
-        };
-        if normal.dot(cam.eye) <= 0.0 {
-            continue;
+        if face.dot(cam.eye) * face.dot(mid) > 0.0 {
+            quads.push((mid.dot(cam.eye), cell));
         }
-        let r = 0.25 * cell.iter().map(|q| radius[*q]).sum::<f32>();
-        let color = light.paint(pal.level(r), normal, [0.6, 0.4, spec]);
-        quads.push((mid.dot(cam.eye), cell, color));
     }
     quads.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut mesh = Mesh::default();
     mesh.reserve_vertices(4 * quads.len());
     mesh.reserve_triangles(2 * quads.len());
-    for (_, cell, color) in quads {
+    for (_, cell) in quads {
         let base = mesh.vertices.len() as u32;
         for q in cell {
-            mesh.colored_vertex(cam.project(pts[q]), color);
+            mesh.colored_vertex(cam.project(pts[q]), ink[q]);
         }
         mesh.add_triangle(base, base + 1, base + 2);
         mesh.add_triangle(base, base + 2, base + 3);
@@ -365,16 +379,7 @@ fn ink(
     pal: &Palette,
     seen: &dyn Fn(V3) -> bool,
 ) {
-    // vertex normals from the faces around
-    let mut normal = vec![V3::ZERO; pts.len()];
-    for q in surf.cells() {
-        let [a, b, c, d] = q.map(|i| pts[i]);
-        let n = (c - a).cross(d - b);
-        let n = if n.dot(surf.dir[q[0]]) < 0.0 { -n } else { n };
-        for i in q {
-            normal[i] += n;
-        }
-    }
+    let normal = normals(surf, pts);
     let edge = Stroke::new(pal.look.edges, Palette::fade(pal.ink, 0.75));
     let ring = Stroke::new(pal.look.edges.max(0.8), Palette::fade(pal.ink, 0.35));
     let line = |[a, b]: [V3; 2], s: Stroke| {

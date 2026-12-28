@@ -241,8 +241,6 @@ pub struct SpaceView {
     track: Track,
     /// Levels on show.
     drawn: Vec<(f32, Color32)>,
-    /// Surfaces cut cleanly at the walls.
-    section: bool,
     cycle: Vec<Color32>,
     /// Palette the cycle was made for.
     toned: Option<u64>,
@@ -379,12 +377,9 @@ impl SpaceView {
             self.slices.touch(self.iso.peak);
         }
         let levels = self.levels(&ctx.pal);
-        // a fixed sun shows ragged ends: cut them
-        let section = !ctx.pal.look.sun.follow;
-        if new_volume || levels != self.drawn || section != self.section {
-            self.iso.extract(&levels, section, detail);
+        if new_volume || levels != self.drawn {
+            self.iso.extract(&levels, detail);
             self.drawn = levels;
-            self.section = section;
         }
         let near = iso::periods(els, b.cut, wave).map(|p| (0.8 * p) as f32);
         self.track

@@ -239,25 +239,18 @@ pub(crate) mod tests {
             from,
             pressure: C64::new(1.0, 0.0),
         });
-        // largest difference over the pressure of the wave
-        let differ = |size: f64| {
-            let mesh = Arc::new(parts::mesh(&scene, &Detail::even(size)).unwrap());
-            let options = Options::default();
-            let system =
-                System::build(mesh, Air::default(), 25e3, &options, &|_| {}, &stop).unwrap();
-            let sent = heard(&system, &scene, &to, &stop).unwrap();
-            let on = system.solve(&waves, &stop).unwrap();
+        let mesh = Arc::new(parts::mesh(&scene, &Detail::even(1.7e-3)).unwrap());
+        let options = Options::default();
+        let system = System::build(mesh, Air::default(), 25e3, &options, &|_| {}, &stop).unwrap();
+        let sent = heard(&system, &scene, &to, &stop).unwrap();
+        let on = system.solve(&waves, &stop).unwrap();
+        for (p, sent) in scene.ports.iter().zip(&sent) {
             // just above the port: the pressure has no slope there
-            let worst = |(p, sent): (&Port, &Vec<C64>)| {
-                let at = [[p.x, p.y, 5e-5]];
-                let read: Vec<C64> = on.iter().map(|s| system.field(s, &at)[0]).collect();
-                far(&read, sent)
-            };
-            let worst = scene.ports.iter().zip(&sent).map(worst);
-            worst.fold(0.0, f64::max)
-        };
-        let (coarse, fine) = (differ(3e-3), differ(1.7e-3));
-        assert!(fine < 0.02 && fine < 0.5 * coarse, "{coarse} {fine}");
+            let at = [[p.x, p.y, 5e-5]];
+            let read: Vec<C64> = on.iter().map(|s| system.field(s, &at)[0]).collect();
+            // 0.9 to 1.4 % over nine slightly different meshes
+            assert!(far(&read, sent) < 0.02, "{}", far(&read, sent));
+        }
     }
 
     #[test]

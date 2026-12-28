@@ -1,7 +1,8 @@
 //! Adaptive Smith-chart grid, no GUI types.
 //!
-//! Lines stay where neighbours are `MIN_PX` apart:
-//! |dΓ/dz| = 2 / ((1+r)² + x²).
+//! A few lines are always whole, as in a textbook. They cut the chart into blocks,
+//! and a block is filled with finer lines where these stay `MIN_PX` apart, so that a
+//! line never ends in mid-air. Distances follow from |dΓ/dz| = 2 / ((1+r)² + x²).
 
 use rf_core::{gamma_to_z, wrap_pi, z_to_gamma, C64};
 use std::f64::consts::{PI, TAU};
@@ -117,13 +118,20 @@ fn spacing(step: f64, z: C64, scale: f64) -> f64 {
 }
 
 /// Least pixels between neighbours.
-const MIN_PX: f64 = 26.0;
+const MIN_PX: f64 = 20.0;
 /// Pixels to the neighbours that a line needs to be labelled.
 pub const LABEL_PX: f64 = 40.0;
+/// Least diameter in pixels of a whole circle.
+const WHOLE_PX: f64 = 40.0;
 
-/// Value steps; each divides the next.
+/// Values of the lines that are drawn whole, for r and ±x.
+const WHOLE: [f64; 12] = [
+    0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0,
+];
+
+/// Steps of the finer lines; each is a multiple of the next.
 const STEPS: [f64; 15] = [
-    1e-4, 2e-4, 1e-3, 2e-3, 1e-2, 2e-2, 0.1, 0.2, 1.0, 2.0, 10.0, 20.0, 100.0, 200.0, 1000.0,
+    200.0, 100.0, 20.0, 10.0, 2.0, 1.0, 0.2, 0.1, 2e-2, 1e-2, 2e-3, 1e-3, 2e-4, 1e-4, 2e-5,
 ];
 
 /// Build the impedance grid for one frame, with `scale` pixels per unit of Γ.
@@ -135,91 +143,95 @@ pub fn build(scale: f64, window: (C64, C64)) -> Vec<GridLine> {
     let Some(seen) = Bounds::of(window) else {
         return out;
     };
-    for (k, &step) in STEPS.iter().enumerate() {
-        let next = STEPS.get(k + 1);
-        let tier = Tier {
-            step,
-            per: next.map_or(5, |s| (s / step).round() as i64),
-            scale,
-            budget: 2.0 * step * scale / MIN_PX,
+    let diameter = |v: f64| 2.0 * scale / (1.0 + v);
+    let mut whole = vec![0.0];
+    whole.extend(WHOLE.iter().filter(|v| diameter(**v) >= WHOLE_PX));
+    for block in whole.windows(2) {
+        let v = block[1];
+        let mut add = |family, value, arc| {
+            let strength = (diameter(v) / WHOLE_PX - 1.0).clamp(0.0, 1.0) as f32;
+            out.push(GridLine {
+                strength,
+                label_at_anchor: true,
+                ..line(family, value, arc, v - block[0], scale)
+            });
         };
-        if tier.budget > 1.0 {
-            tier.circles(&seen, &mut out);
-            tier.arcs(&seen, &mut out);
+        if seen.r.0 <= v && v <= seen.r.1 {
+            add(Family::Resistance, v, r_circle(v));
         }
+        for x in [v, -v] {
+            if seen.x.0 <= x && x <= seen.x.1 {
+                add(Family::Reactance, x, x_arc(x, None));
+            }
+        }
+    }
+    for block in whole.windows(2) {
+        fill((block[0], block[1]), &whole[1..], &seen, scale, &mut out);
     }
     out
 }
 
-/// The lines of one step, without those of the next.
-struct Tier {
-    step: f64,
-    /// Steps that make one of the next.
-    per: i64,
-    scale: f64,
-    /// Neighbours are far enough apart where (1+r)² + x² is below this.
-    budget: f64,
+/// The finer lines between two whole ones. They end on a whole line, `ends`.
+fn fill(block: (f64, f64), ends: &[f64], seen: &Bounds, scale: f64, out: &mut Vec<GridLine>) {
+    let (lo, hi) = block;
+    let count = |v: f64, step: f64| (v / step).round() as i64;
+    let fits = |v: f64, step: f64| (count(v, step) as f64 * step - v).abs() < 1e-9 * hi;
+    // what is out of view may be as close as it likes
+    let (r_most, x_most) = (seen.r.1, seen.x.1.max(-seen.x.0));
+    let mut coarser = None;
+    for step in STEPS {
+        if step >= hi - lo || !fits(lo, step) || !fits(hi, step) {
+            continue;
+        }
+        let apart = |r: f64, x: f64| {
+            let z = C64::new(r.min(r_most), x.min(x_most));
+            spacing(step, z, scale) >= MIN_PX
+        };
+        let x_end = ends.iter().rev().copied().find(|x| apart(hi, *x));
+        let r_end = ends.iter().rev().copied().find(|r| apart(*r, hi));
+        if x_end.is_none() && r_end.is_none() {
+            break;
+        }
+        // between the ends of the block, in view, and not drawn with the step before
+        let values = |from: f64, to: f64| {
+            let first = (count(lo, step) + 1).max((from / step).ceil() as i64);
+            let last = (count(hi, step) - 1).min((to / step).floor() as i64);
+            let per = coarser.map_or(i64::MAX, |c| count(c, step));
+            (first..=last)
+                .filter(move |n| n % per != 0)
+                .map(move |n| n as f64 * step)
+        };
+        if let Some(x) = x_end.filter(|x| seen.x.0 <= *x && -x <= seen.x.1) {
+            for r in values(seen.r.0, seen.r.1) {
+                out.push(line(Family::Resistance, r, r_arc(r, x), step, scale));
+            }
+        }
+        if let Some(r) = r_end.filter(|r| seen.r.0 <= *r) {
+            for x in values(seen.x.0, seen.x.1) {
+                out.push(line(Family::Reactance, x, x_arc(x, Some(r)), step, scale));
+            }
+            for x in values(-seen.x.1, -seen.x.0) {
+                out.push(line(Family::Reactance, -x, x_arc(-x, Some(r)), step, scale));
+            }
+        }
+        coarser = Some(step);
+    }
 }
 
-impl Tier {
-    /// Constant-resistance circles.
-    fn circles(&self, seen: &Bounds, out: &mut Vec<GridLine>) {
-        let most = self.budget.sqrt() - 1.0;
-        for r in self.values(seen.r.0, seen.r.1.min(most)) {
-            let room = self.budget - (1.0 + r) * (1.0 + r);
-            let x = self.extent(room.max(0.0).sqrt());
-            if x > 0.0 && seen.x.0 <= x && seen.x.1 >= -x {
-                out.push(self.line(Family::Resistance, r, r_arc(r, x)));
-            }
-        }
-    }
-
-    /// Constant-reactance arcs, both signs.
-    fn arcs(&self, seen: &Bounds, out: &mut Vec<GridLine>) {
-        let most = (self.budget - 1.0).sqrt();
-        for x in self.values(seen.x.0.max(-most), seen.x.1.min(most)) {
-            let room = self.budget - x * x;
-            let r = self.extent(room.max(0.0).sqrt() - 1.0);
-            if r > 0.0 && seen.r.0 <= r {
-                out.push(self.line(Family::Reactance, x, x_arc(x, Some(r))));
-            }
-        }
-    }
-
-    fn values(&self, lo: f64, hi: f64) -> impl Iterator<Item = f64> {
-        let (step, per) = (self.step, self.per);
-        let (first, last) = ((lo / step).ceil() as i64, (hi / step).floor() as i64);
-        (first..=last)
-            .filter(move |n| n % per != 0)
-            .map(move |n| n as f64 * step)
-    }
-
-    /// Round an extent down, to the next step if it reaches that far.
-    fn extent(&self, m: f64) -> f64 {
-        let up = self.step * self.per as f64;
-        let to = |step: f64| (m / step).floor() * step;
-        if m >= up {
-            to(up)
-        } else {
-            to(self.step)
-        }
-    }
-
-    fn line(&self, family: Family, value: f64, arc: Arc) -> GridLine {
-        let z = match family {
-            Family::Resistance => C64::new(value, 0.0),
-            Family::Reactance => C64::new(0.0, value),
-        };
-        let spacing = spacing(self.step, z, self.scale);
-        GridLine {
-            family,
-            value,
-            arc,
-            strength: ((spacing / MIN_PX - 1.0) / 2.0).clamp(0.0, 1.0) as f32,
-            step: self.step,
-            anchor: z_to_gamma(z),
-            label_at_anchor: spacing >= LABEL_PX,
-        }
+fn line(family: Family, value: f64, arc: Arc, step: f64, scale: f64) -> GridLine {
+    let z = match family {
+        Family::Resistance => C64::new(value, 0.0),
+        Family::Reactance => C64::new(0.0, value),
+    };
+    let spacing = spacing(step, z, scale);
+    GridLine {
+        family,
+        value,
+        arc,
+        strength: ((spacing / MIN_PX - 1.0) / 2.0).clamp(0.0, 1.0) as f32,
+        step,
+        anchor: z_to_gamma(z),
+        label_at_anchor: spacing >= LABEL_PX,
     }
 }
 
@@ -345,7 +357,7 @@ mod tests {
             g.iter()
                 .any(|l| l.family == f && (l.value - v).abs() < 1e-9)
         };
-        for v in [0.2, 0.4, 1.0, 2.0] {
+        for v in [0.2, 0.5, 1.0, 2.0, 5.0] {
             assert!(has(Family::Resistance, v), "r = {v}");
             assert!(
                 has(Family::Reactance, v) && has(Family::Reactance, -v),
@@ -353,6 +365,41 @@ mod tests {
             );
         }
         assert!(g.len() > 20 && g.len() < 200, "{} lines", g.len());
+    }
+
+    /// Every end lies on a line that is there, on the rim, or at Γ = 1.
+    #[test]
+    fn no_line_ends_in_mid_air() {
+        for scale in [40.0, 90.0, 180.0, 300.0, 700.0, 3000.0] {
+            let lines = build(scale, square(-1.2, 1.2));
+            for l in lines.iter().filter(|l| l.arc.sweep < TAU) {
+                for end in [l.arc.at(0.0), l.arc.at(1.0)] {
+                    let on = |o: &GridLine| {
+                        let off = (end - o.arc.center).norm() - o.arc.radius;
+                        let z = gamma_to_z(end);
+                        // the other line has to reach this far
+                        let far = gamma_to_z(o.arc.at(1.0));
+                        let reaches = match o.family {
+                            Family::Resistance => z.im.abs() <= far.im.abs() + 1e-6,
+                            Family::Reactance => z.re <= far.re + 1e-6,
+                        };
+                        o.family != l.family
+                            && off.abs() < 1e-9
+                            && (WHOLE.contains(&o.value.abs()) || reaches)
+                    };
+                    let done = end.norm() > 1.0 - 1e-9 || lines.iter().any(on);
+                    assert!(done, "{:?} {} at scale {scale}", l.family, l.value);
+                }
+            }
+        }
+    }
+
+    /// The circle through the middle of the chart is what matching is about.
+    #[test]
+    fn the_unit_circles_are_whole() {
+        let lines = build(180.0, square(-1.2, 1.2));
+        let one = |l: &&GridLine| l.family == Family::Resistance && l.value == 1.0;
+        assert_eq!(lines.iter().find(one).unwrap().arc.sweep, TAU);
     }
 
     #[test]
