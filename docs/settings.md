@@ -2,7 +2,7 @@
 
 <!-- Written by scripts/settings-doc.py. Change that, not this file. -->
 
-Every setting of Wavelab Solver 0.0.1-alpha: what `get` prints and `set` changes. How to type them:
+Every setting of Wavelab Solver 0.1.0-beta: what `get` prints and `set` changes. How to type them:
 [console.md](console.md#settings).
 
 - The name of the open tab may be left out: `set z0 75` on the Transmission line tab is `set line.z0 75`.
@@ -324,6 +324,14 @@ set smith.points '[{ name = "A", gamma = [0.2, 0.1] }, { name = "B", gamma = [0.
 | `field.glyphs.show` | Field at this instant, path of its tip, or mean power flow | `arrows`, `ellipses`, `power-flow` | `arrows` |
 | `field.glyphs.where` | On a plane, or everywhere | `y-z`, `x-z`, `x-y`, `3-d` | `x-z` |
 
+### `field.lines`
+
+| Setting | Meaning | Values | Default |
+|---|---|---|---|
+| `field.lines.loops` | Lines between two moments without field | whole number, 2 to 16 | 6 |
+| `field.lines.on` | Layer: lines of E, for one wire or several in one line | on, off | off |
+| `field.lines.planes` | Planes through the wire that have lines | whole number, 1 to 12 | 1 |
+
 ### `field.probe`
 
 | Setting | Meaning | Values | Default |
@@ -366,6 +374,15 @@ set smith.points '[{ name = "A", gamma = [0.2, 0.1] }, { name = "B", gamma = [0.
 | `field.slice.quantity` | What is drawn: a component, \|E\|, power, energy density; `scalar` for isotropic elements | `ex`, `ey`, `ez`, `hx`, `hy`, `hz`, `amplitude`, `power`, `energy`, `scalar` | `ez` |
 | `field.slice.times_r` | Times r (r² for power and energy), so that far waves stay visible | on, off | off |
 | `field.slice.weak_fades` | Weak field becomes see-through | on, off | on |
+
+### `field.swing`
+
+| Setting | Meaning | Values | Default |
+|---|---|---|---|
+| `field.swing.degrees` | How far the beam swings to either side | 5 to 75 degrees | 45 degrees |
+| `field.swing.detail` | Pixels: 200, 320 or 480 per side | `low`, `mid`, `high` | `mid` |
+| `field.swing.on` | Layer: Ez × r of a row whose beam swings; `field.phase_deg` does not count for it | on, off | off |
+| `field.swing.periods` | Time to swing there and back, in periods of the wave | 20 to 1000 periods | 100 periods |
 
 ## Ultrasound: `ultrasound`
 

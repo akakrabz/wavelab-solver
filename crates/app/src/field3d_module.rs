@@ -25,6 +25,8 @@ const VIEW: &[&str] = &[
     "glyphs.density",
     "glyphs.length",
     "glyphs.outline",
+    "lines.loops",
+    "swing.detail",
     "flow.colour",
     "flow.packets",
     "flow.trails",

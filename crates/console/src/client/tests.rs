@@ -128,7 +128,6 @@ impl Window {
                 output: own.as_fd(),
                 look,
                 history,
-                logo: &[],
                 patience: Duration::ZERO,
                 inside,
             };
@@ -1556,7 +1555,7 @@ fn a_script_and_a_crash() {
     assert_eq!(out, b"last words\n");
     dying.join().unwrap();
     fs::remove_file(&path).unwrap();
-    let error = super::run(&path, &[]).unwrap_err();
+    let error = super::run(&path).unwrap_err();
     assert!(
         error.to_string().contains("Start the app first."),
         "{error}"
@@ -1635,7 +1634,7 @@ fn a_pipe_that_is_no_text() {
 #[ignore = "run by other tests as a process with a terminal of its own"]
 fn child() {
     if let Some(socket) = std::env::var_os("CONSOLE_TEST_SOCKET") {
-        super::run(Path::new(&socket), &[]).unwrap();
+        super::run(Path::new(&socket)).unwrap();
     }
 }
 

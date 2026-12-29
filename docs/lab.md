@@ -147,6 +147,8 @@ The antenna of the Antennas tab in a box a few wavelengths wide, with its field 
 |---|---|
 | Field slice | one component, \|E\|, mean power or energy density on a plane |
 | Vector glyphs | arrows of E and ηH, the ellipse the tip of E draws, or arrows of mean power |
+| Field lines | lines of E, for one wire or several in one line: they grow out of the wire, close up and leave as loops |
+| Swinging beam | the plane of a row of upright wires whose beam swings from side to side, bent by the time the waves need |
 | Power flow | dots that move at c along the lines of mean power; more dots where more power goes |
 | Wavefront shells | crests that move out; the pattern painted on a sphere or on the walls |
 | Probe | \|E\|, \|E\|/\|H\|, the phase between them and the polarisation at one point, and how they change with distance |

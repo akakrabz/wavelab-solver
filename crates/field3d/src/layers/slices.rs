@@ -118,7 +118,7 @@ impl Quantity {
 }
 
 /// Colour lookup size.
-const LUT: usize = 256;
+pub const LUT: usize = 256;
 
 /// Coarsest grid side while dragging.
 const COARSE: usize = 48;
@@ -241,31 +241,7 @@ impl Slices {
         self.lut_key = Some(key);
         // paused pictures need it too
         self.painted = None;
-        let white = if pal.dark {
-            Color32::from_rgb(255, 246, 225)
-        } else {
-            Color32::from_rgb(20, 20, 40)
-        };
-        self.lut = (0..LUT)
-            .map(|i| {
-                let x = i as f32 / (LUT - 1) as f32;
-                let (m, base) = if signed {
-                    let v = 2.0 * x - 1.0;
-                    (v.abs(), if v < 0.0 { pal.e } else { pal.h })
-                } else {
-                    (x, pal.level(x))
-                };
-                let hot = ((m - 0.75) / 0.25).clamp(0.0, 1.0) * 0.45;
-                let c = mix(base, white, if signed { hot } else { 0.0 });
-                let (c, a) = if self.glow {
-                    (c, self.opacity * (0.12 + 0.88 * m.powf(0.85)))
-                } else {
-                    let floor = if signed { pal.bg } else { pal.level(0.0) };
-                    (mix(floor, c, if signed { m } else { 1.0 }), self.opacity)
-                };
-                Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (a * 255.0) as u8)
-            })
-            .collect();
+        self.lut = wave_colours(pal, self.glow, self.opacity, signed);
     }
 
     /// Colour every pixel at `phase`.
@@ -433,8 +409,49 @@ impl Slices {
     }
 }
 
+/// Colours for −1 to 1, or for 0 to 1 if there is no sign.
+///
+/// `fades`: clear where the field is weak, not dark.
+pub fn wave_colours(pal: &Palette, fades: bool, opacity: f32, signed: bool) -> Vec<Color32> {
+    let white = if pal.dark {
+        Color32::from_rgb(255, 246, 225)
+    } else {
+        Color32::from_rgb(20, 20, 40)
+    };
+    (0..LUT)
+        .map(|i| {
+            let x = i as f32 / (LUT - 1) as f32;
+            let (m, base) = if signed {
+                let v = 2.0 * x - 1.0;
+                (v.abs(), if v < 0.0 { pal.e } else { pal.h })
+            } else {
+                (x, pal.level(x))
+            };
+            let hot = ((m - 0.75) / 0.25).clamp(0.0, 1.0) * 0.45;
+            let c = mix(base, white, if signed { hot } else { 0.0 });
+            let (c, a) = if fades {
+                (c, opacity * (0.12 + 0.88 * m.powf(0.85)))
+            } else {
+                let floor = if signed { pal.bg } else { pal.level(0.0) };
+                (mix(floor, c, if signed { m } else { 1.0 }), opacity)
+            };
+            Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (a * 255.0) as u8)
+        })
+        .collect()
+}
+
+/// Put an image on show, without new storage if it has the size of the last one.
+pub fn show_image(ui: &Ui, name: &str, on: &mut Option<TextureHandle>, image: Arc<ColorImage>) {
+    let options = TextureOptions::LINEAR;
+    match on {
+        Some(tex) if tex.size() == image.size => tex.set_partial([0, 0], image, options),
+        Some(tex) => tex.set(image, options),
+        None => *on = Some(ui.ctx().load_texture(name, image, options)),
+    }
+}
+
 /// Smooth clip of ±∞ to ±1.
-fn soft(v: f32) -> f32 {
+pub fn soft(v: f32) -> f32 {
     let v = 1.25 * v;
     v / (1.0 + v * v).sqrt()
 }
@@ -622,15 +639,7 @@ impl Layer for Slices {
             self.paint_image(phase, img);
         }
         self.image = img.clone();
-        let options = TextureOptions::LINEAR;
-        match &mut self.texture {
-            // same size: overwrite, no new storage
-            Some(tex) if tex.size() == [n, n] => tex.set_partial([0, 0], img, options),
-            Some(tex) => tex.set(img, options),
-            None => {
-                self.texture = Some(ui.ctx().load_texture("field3d_slice", img, options));
-            }
-        }
+        show_image(ui, "field3d_slice", &mut self.texture, img);
         self.painted = Some(phase);
     }
 

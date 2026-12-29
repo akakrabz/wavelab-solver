@@ -315,7 +315,8 @@ impl Line {
         let mut rows = Vec::new();
         for (at, line) in wrap(&marked, room).iter().enumerate() {
             let mut row = front(at);
-            let (head, rest) = line.split_at(if at == 0 { head } else { 0 });
+            // in a thin window the name alone may fill the row
+            let (head, rest) = line.split_at(if at == 0 { head.min(line.len()) } else { 0 });
             row = match self.shape {
                 Shape::Number => row.add(Ink::Dim, head),
                 Shape::Words => row.add(Ink::Accent, head),
@@ -607,9 +608,8 @@ impl<'a> Screen<'a> {
         self.put(Line::new(Ink::Error, self.look.show(text)).mark(Ink::Error, "✖"));
     }
 
-    /// The first lines. `logo`: a square PNG.
-    pub fn greet(&mut self, app: &str, logo: &[u8]) {
-        const ROWS: usize = 5;
+    /// The first lines.
+    pub fn greet(&mut self, app: &str) {
         let app = clean(app).replace(['\n', '\t'], " ");
         let (name, version) = match app.rsplit_once(' ') {
             Some((name, last)) if last.starts_with(|c: char| c.is_ascii_digit()) => (name, last),
@@ -619,29 +619,10 @@ impl<'a> Screen<'a> {
             .fade(name, self.theme.accent, self.theme.far)
             .add(Ink::Dim, if version.is_empty() { "" } else { " " })
             .add(Ink::Dim, version);
-        let help = ["`help` lists the commands", "Tab completes names"];
         self.erase();
         self.before = Before::Output;
-        let (width, height) = self.size();
-        let room = width >= 40 && height >= 2 * ROWS;
-        let Some(logo) = room.then(|| self.picture(logo, ROWS)).flatten() else {
-            self.print(&Row::new(Ink::Text, BLANK).join(title));
-            return self.hint(&help.join(", "));
-        };
-        self.buf += &logo.codes;
-        let mut texts = vec![Row::default(), title];
-        for text in help {
-            let line = Line {
-                mark: String::new(),
-                ..Line::new(Ink::Dim, text)
-            };
-            texts.extend(line.rows(width, true));
-        }
-        texts.resize(ROWS, Row::default());
-        for (part, text) in logo.rows.into_iter().zip(texts) {
-            self.print(&part.add(Ink::Text, BLANK).join(text));
-        }
-        self.before = Before::Guide;
+        self.print(&Row::new(Ink::Text, BLANK).join(title));
+        self.hint("`help` lists the commands, Tab completes names");
     }
 
     /// A row that is output at once.
@@ -1138,6 +1119,33 @@ mod tests {
         // a wide letter does not fit in the last column
         assert_eq!(place("abc日x", 3, 4), ((1, 0), (1, 3)));
         assert_eq!(place("", 0, 4), ((0, 0), (0, 0)));
+    }
+
+    #[test]
+    fn every_line_fits_every_window() {
+        let columns = "  tab: Field 3-D                                             9.38 ms";
+        let words = "  Spot on the far wall   1.14 c at most, `report` says so";
+        let guide = "Why  A line of E can end only on charge: `demo next` · λ/2";
+        for (shape, text) in [
+            (Shape::Number, columns),
+            (Shape::Words, words),
+            (
+                Shape::Words,
+                "one word without a second column, which is longer",
+            ),
+            (Shape::Guide, guide),
+            (Shape::Text, words),
+            (Shape::Title, guide),
+        ] {
+            let line = Line::new(Ink::Text, text).shape(shape);
+            let letters = |s: &str| s.replace([' ', '`'], "");
+            for width in 1..100 {
+                let rows = line.rows(width, true);
+                let pieces = rows.iter().flat_map(|row| &row.pieces);
+                let shown: String = pieces.map(|piece| piece.text.as_str()).collect();
+                assert_eq!(letters(&shown), letters(text), "{width}");
+            }
+        }
     }
 
     #[test]

@@ -4,9 +4,11 @@
 
 pub mod flow;
 pub mod glyphs;
+pub mod lines;
 pub mod probe;
 pub mod shells;
 pub mod slices;
+pub mod swing;
 
 use egui::Ui;
 use lab_ui::scene3d::{Camera, ColourBar, Scene};
@@ -153,7 +155,9 @@ impl Default for Layers {
         Self {
             slots: vec![
                 Slot::new(Box::new(slices::Slices::default()), true),
+                Slot::new(Box::new(swing::Swing::default()), false),
                 Slot::new(Box::new(glyphs::Glyphs::default()), false),
+                Slot::new(Box::new(lines::Lines::default()), false),
                 Slot::new(Box::new(flow::Flow::default()), false),
                 Slot::new(Box::new(shells::Shells::default()), false),
                 Slot::new(Box::new(probe::Probe::default()), false),

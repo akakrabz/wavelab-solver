@@ -11,7 +11,8 @@ use crate::vec3::{dot, step, P3};
 /// Points in wavelengths, `e^{jωt}` phasors.
 /// Far `|E|·r` equals the Antennas-tab pattern.
 pub struct FieldSource {
-    element: Element,
+    antenna: Antenna,
+    placed: Pose,
     /// Radiators, for drawing.
     pub elements: Vec<ElementGeom>,
     /// Unit vector along every wire.
@@ -21,7 +22,6 @@ pub struct FieldSource {
     pose: rf_core::Pose,
     /// Unit vector along the array, local.
     along: P3,
-    spacing: f64,
 }
 
 impl FieldSource {
@@ -36,7 +36,8 @@ impl FieldSource {
         };
         let frame = pose.frame();
         Self {
-            element: ant.element,
+            antenna: *ant,
+            placed: *pose,
             elements: place(ant, pose),
             axis: pose.dir([0.0, 0.0, 1.0]),
             field: NearField::new(&Emitter {
@@ -49,7 +50,6 @@ impl FieldSource {
             waves: ant.sources(),
             pose: frame,
             along: ant.array.axis.along(1.0),
-            spacing: ant.array.spacing_wl,
         }
     }
 
@@ -89,6 +89,32 @@ impl FieldSource {
         ok
     }
 
+    /// The antenna, and how it stands.
+    pub fn made_of(&self) -> (Antenna, Pose) {
+        (self.antenna, self.placed)
+    }
+
+    /// Does the field look the same from every side of the wires?
+    pub fn is_round(&self) -> bool {
+        self.has_vectors() && (self.elements.len() == 1 || self.along[2] == 1.0)
+    }
+
+    /// ρ·ηHφ of such a field, `rho` from the axis and `z` above the middle.
+    pub fn flux(&self, rho: f64, z: f64) -> C64 {
+        // on the wire H has no end, but the product has
+        let rho = rho.max(1e-5);
+        let [_, h] = self
+            .eh(self.pose.to_world([rho, 0.0, z]))
+            .unwrap_or_default();
+        let round = self.turned([0.0, 1.0, 0.0]);
+        (h[0] * round[0] + h[1] * round[1] + h[2] * round[2]) * rho
+    }
+
+    /// A direction of the emitter, in the box.
+    pub fn turned(&self, local: P3) -> P3 {
+        self.pose.dir_to_world(local)
+    }
+
     /// Within `tol` wavelengths of a conductor.
     pub fn near_wire(&self, p: P3, tol: f64) -> bool {
         let Some(first) = self.elements.first() else {
@@ -97,8 +123,13 @@ impl FieldSource {
         let q = self.pose.to_local(p);
         // elements sit evenly about the centre: only the nearest can count
         let mid = 0.5 * (self.elements.len() - 1) as f64;
-        let i = (dot(q, self.along) / self.spacing + mid + 0.5).clamp(0.0, 2.0 * mid + 0.5);
-        let d = step(q, self.along, -(i.trunc() - mid) * self.spacing);
+        let i = (dot(q, self.along) / self.antenna.array.spacing_wl + mid + 0.5)
+            .clamp(0.0, 2.0 * mid + 0.5);
+        let d = step(
+            q,
+            self.along,
+            -(i.trunc() - mid) * self.antenna.array.spacing_wl,
+        );
         // past the wire's end, if so
         let dz = (d[2].abs() - first.half_len).max(0.0);
         d[0] * d[0] + d[1] * d[1] + dz * dz < tol * tol
@@ -106,7 +137,7 @@ impl FieldSource {
 
     /// Few words on the field model.
     pub fn model(&self) -> &'static str {
-        match self.element {
+        match self.antenna.element {
             Element::Isotropic => "scalar spherical waves (no vector field)",
             Element::Hertzian => "exact Hertzian dipole fields",
             Element::Dipole { .. } => "exact fields of the assumed sinusoidal current",

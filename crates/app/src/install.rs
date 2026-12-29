@@ -20,7 +20,7 @@ const ENTRY: &str = include_str!("../../../packaging/wavelab-solver.desktop");
 const FILE_TYPE: &[u8] = include_bytes!("../../../packaging/wavelab-solver-mime.xml");
 const DRAWING: &[u8] = include_bytes!("../../../packaging/wavelab-solver.svg");
 /// The logo, 256 pixels wide.
-pub const PICTURE: &[u8] = include_bytes!("../../../packaging/wavelab-solver.png");
+const PICTURE: &[u8] = include_bytes!("../../../packaging/wavelab-solver.png");
 
 pub fn install_here() -> ExitCode {
     let source = match terminal::unpacked() {

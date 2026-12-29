@@ -1,0 +1,26 @@
+# How a wave breaks off an antenna
+# See: Lines of E round an upright half-wave dipole, blue where E points down and orange where it points up. New lines grow out of the wire, close up into loops and let go of it twice in each period. The loops then travel outward, one λ/2 behind the other.
+# Why: A line of E can end only on charge. The current carries charge up and down the wire, and twice per period both halves are neutral for a moment. No line can end there then, so each one has closed on itself and is free. From there on no charge is needed: the changing E makes H, the changing H makes E, and the loop goes on at c. Heinrich Hertz drew this picture in 1889. Between two neighbouring lines there is always the same flux.
+# Try: `set field.slice.on on` and drag the view to see the plane through the middle: its orange and blue rings are the places where the lines cross it. Then `set field.length_wl 1.5`: the wire holds three half waves of current, and three sets of loops leave it.
+new
+theme dark
+tab field
+set linked off
+set look.no_captions on
+set show.arrows off
+set show.gizmo off
+set show.box off
+set show.floor off
+set box_half_wl 2.5
+set lines.on on
+set lines.loops 8
+set slice.on off
+set slice.plane x-y
+set slice.detail high
+set slice.times_r on
+set slice.weak_fades off
+set slice.opacity 1
+set clock.speed 0.3
+set camera.yaw_deg -90
+set camera.pitch_deg 0
+set camera.distance_wl 6.7

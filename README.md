@@ -14,11 +14,21 @@ it in the console beside it.
 | Waves in media | plane waves in a lossy material and at a boundary: skin depth, reflection, power |
 | Transmission line | standing waves, impedance along the line, steps and pulses with their echoes |
 | Antennas | patterns of dipoles, arrays and a J-pole |
-| Field 3-D | E and H of that antenna, near and far, and the flow of its power |
+| Field 3-D | E and H of that antenna, near and far, its field lines, and the flow of its power |
 | Ultrasound | beams, focus, echoes and images of transducer arrays, 20 kHz to 1 GHz |
 | Acoustics | sound round a circuit board, and what its microphones hear |
 
 <table>
+<tr>
+<td width="50%" valign="top">
+<a href="examples/gallery/hertz-loops.py"><img src="docs/img/gallery/hertz-loops.gif" alt="Field lines grow out of an upright wire, close into loops and travel outward"></a><br>
+How a wave breaks off a half-wave dipole: lines of E, orange up, blue down. In the app: <code>demo hertz-loops</code>
+</td>
+<td width="50%" valign="top">
+<a href="demos/field/garden-hose.txt"><img src="docs/img/demos/field-garden-hose.png" alt="Waves from a row of dipoles; a curved yellow line follows the bright beam, a straight grey one points elsewhere"></a><br>
+Sixteen dipoles swing their beam. It bends like the jet of a garden hose, for its waves need time: <code>demo garden-hose</code>
+</td>
+</tr>
 <tr>
 <td width="50%" valign="top">
 <a href="examples/gallery/smith-lossy-line.txt"><img src="docs/img/gallery/smith-lossy-line.png" alt="Smith chart with a spiral from the rim toward the centre"></a><br>
@@ -42,8 +52,6 @@ chmod +x Wavelab_Solver-x86_64.AppImage
 ./Wavelab_Solver-x86_64.AppImage
 ```
 
-If that page lists no release yet, [build it from source](#build-from-source).
-
 Two windows open: the app, and a console. It runs on x86-64 Linux from 2018 on, without a graphics card. `--install` puts
 it into your menu and opens `.wavelab` files with a double click, `--uninstall` undoes that, `--help` lists the other
 options.
@@ -56,7 +64,7 @@ over, and a jump from one command to the next.
 sudo pacman -S kitty    # Arch, CachyOS; apt install kitty on Debian and Ubuntu, dnf install kitty on Fedora
 ```
 
-This is version 0.0.1-alpha: [what it can do and where its limits are](CHANGELOG.md).
+This is beta 0.1.0: [what it can do and where its limits are](CHANGELOG.md).
 
 ## First ten minutes
 

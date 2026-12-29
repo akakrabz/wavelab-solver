@@ -268,7 +268,12 @@ pub fn report(recording: &profile::Recording, frames: usize) -> String {
             true => "\nMost time in the window\n",
             false => "\nMost time on other threads, all together\n",
         };
-        let wide = own.iter().map(|time| time.name.chars().count()).max();
+        // of a long name the end says enough: `WindowEvent::RedrawRequested`
+        let name = |time: &profile::Time| match time.name.rsplit_once(": ") {
+            Some((_, end)) if time.name.len() > 40 => end.to_owned(),
+            _ => time.name.clone(),
+        };
+        let wide = own.iter().map(|time| name(time).chars().count()).max();
         for time in &own {
             let per = if main { frames.max(1) as f64 } else { 1.0 };
             let long = match 1e3 * time.own / per {
@@ -276,7 +281,7 @@ pub fn report(recording: &profile::Recording, frames: usize) -> String {
                 ms if ms < 1000.0 => format!("{ms:.0} ms"),
                 ms => format!("{:.1} s", ms / 1e3),
             };
-            out += &format!("  {:<1$}   {long}\n", time.name, wide.unwrap_or(0));
+            out += &format!("  {:<1$}   {long}\n", name(time), wide.unwrap_or(0));
         }
     }
     out.trim_end().to_owned()

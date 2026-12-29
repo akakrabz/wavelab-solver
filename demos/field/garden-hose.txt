@@ -1,0 +1,28 @@
+# A radar beam like a garden hose
+# See: Sixteen dipoles swing their beam 45° to either side and back in 100 periods, without moving themselves. The grey line shows where the row points now, the yellow one where the beam has got to: it is curved, and the waves are bright along it.
+# Why: Phased radars and 5G masts steer like this: each dipole gets its own phase, and the waves add up in the direction where these make up for the longer path. A wave keeps the phase it was sent with and flies on at c. What arrives 23 λ away left 23 periods ago, when the row pointed elsewhere. So each wave flies straight, and only the jet they form is bent. The bright spot on a wall that far away moves at up to 1.14 c. Nothing outruns light there: every place is lit by other waves. Real radars swing far more slowly, so their beams look straight.
+# Try: `set field.swing.periods 1000`: the swing is slow now, and the beam almost straight. With `set field.swing.periods 40` it snakes, and the spot reaches 2.8 c.
+new
+theme dark
+tab field
+set linked off
+set look.no_captions on
+set show.arrows off
+set show.gizmo off
+set show.box off
+set show.floor off
+set elements 16
+set spacing_wl 0.5
+set box_half_wl 12
+set position [0, -11, 0]
+set slice.on off
+set swing.on on
+set swing.degrees 45
+set swing.periods 100
+set swing.detail high
+set clock.speed 3
+set clock.t 116
+set camera.yaw_deg -90
+set camera.pitch_deg 47
+set camera.distance_wl 33
+set camera.target_wl [0, -0.6, 0]

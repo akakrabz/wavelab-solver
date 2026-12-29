@@ -2,14 +2,14 @@
 
 <!-- Made by scripts/demos-doc.py from the files in demos/. -->
 
-122 ready scenes, one picture each. Click a picture for its commands.
+124 ready scenes, one picture each. Click a picture for its commands.
 
 - In the window: **Demos**, beside the File menu. The console says what to see, why it is so, and
   what to try; **Next** and **Back** walk through all of them, **End demos** brings back what was open before.
 - In the console: `demo` lists them, `demo NAME` opens one, `demo next`, `demo random`, `demo commands`, `demo end`.
 - From the start: `wavelab-solver --demo NAME`.
 
-[Smith chart](#smith-chart) (15) · [Waves in media](#waves-in-media) (14) · [Transmission line](#transmission-line) (18) · [Antennas](#antennas) (21) · [Field 3-D](#field-3-d) (15) · [Ultrasound](#ultrasound) (26) · [Acoustics](#acoustics) (13)
+[Smith chart](#smith-chart) (15) · [Waves in media](#waves-in-media) (14) · [Transmission line](#transmission-line) (18) · [Antennas](#antennas) (21) · [Field 3-D](#field-3-d) (17) · [Ultrasound](#ultrasound) (26) · [Acoustics](#acoustics) (13)
 
 ## Smith chart
 
@@ -704,12 +704,30 @@ A dipole lies 3 λ below the coloured plane. The rings on the plane are wide in 
 </tr>
 <tr>
 <td width="50%" valign="top">
+<a href="../demos/field/garden-hose.txt"><img src="img/demos/field-garden-hose.png" alt="A radar beam like a garden hose"></a><br>
+<b>A radar beam like a garden hose</b><br>
+Sixteen dipoles swing their beam 45° to either side and back in 100 periods, without moving themselves. The grey line shows where the row points now, the yellow one where the beam has got to: it is curved, and the waves are bright along it.<br>
+<b>Why</b> Phased radars and 5G masts steer like this: each dipole gets its own phase, and the waves add up in the direction where these make up for the longer path. A wave keeps the phase it was sent with and flies on at c. What arrives 23 λ away left 23 periods ago, when the row pointed elsewhere. So each wave flies straight, and only the jet they form is bent. The bright spot on a wall that far away moves at up to 1.14 c. Nothing outruns light there: every place is lit by other waves. Real radars swing far more slowly, so their beams look straight.<br>
+<b>Try</b> <code>set field.swing.periods 1000</code>: the swing is slow now, and the beam almost straight. With <code>set field.swing.periods 40</code> it snakes, and the spot reaches 2.8 c.<br>
+<code>demo garden-hose</code>
+</td>
+<td width="50%" valign="top">
 <a href="../demos/field/halfwave-near.txt"><img src="img/demos/field-halfwave-near.png" alt="Beside a half-wave dipole, H rules"></a><br>
 <b>Beside a half-wave dipole, H rules</b><br>
 A probe 0.07 λ from the middle of a half-wave dipole shows E (blue), H (orange) and the mean power (green). The readout gives |E|/|H| = 102 Ω and 0° between E and H.<br>
 <b>Why</b> In a plane wave |E|/|H| is 377 Ω. At the middle of this wire the current is largest, and so is H, while E comes from the two ends, where the charge gathers. At a distance ρ from the middle |E|/|H| = 377 Ω · ρ / √(ρ² + (λ/4)²), which is 102 Ω at 0.07 λ. The waves of both ends have equal paths to this plane, so E and H stay in phase, and all power flows outward, however close the probe is.<br>
 <b>Try</b> <code>set field.element hertzian</code>: a very short dipole at the same place gives 720 Ω and 85° between E and H. Its field mostly stores energy, as in a capacitor.<br>
 <code>demo halfwave-near</code>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="../demos/field/hertz-loops.txt"><img src="img/demos/field-hertz-loops.png" alt="How a wave breaks off an antenna"></a><br>
+<b>How a wave breaks off an antenna</b><br>
+Lines of E round an upright half-wave dipole, blue where E points down and orange where it points up. New lines grow out of the wire, close up into loops and let go of it twice in each period. The loops then travel outward, one λ/2 behind the other.<br>
+<b>Why</b> A line of E can end only on charge. The current carries charge up and down the wire, and twice per period both halves are neutral for a moment. No line can end there then, so each one has closed on itself and is free. From there on no charge is needed: the changing E makes H, the changing H makes E, and the loop goes on at c. Heinrich Hertz drew this picture in 1889. Between two neighbouring lines there is always the same flux.<br>
+<b>Try</b> <code>set field.slice.on on</code> and drag the view to see the plane through the middle: its orange and blue rings are the places where the lines cross it. Then <code>set field.length_wl 1.5</code>: the wire holds three half waves of current, and three sets of loops leave it.<br>
+<code>demo hertz-loops</code>
 </td>
 <td width="50%" valign="top">
 <a href="../demos/field/huygens.txt"><img src="img/demos/field-huygens.png" alt="Huygens: points make a flat front"></a><br>

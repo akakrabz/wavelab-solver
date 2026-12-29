@@ -234,7 +234,7 @@ fn attach(args: &[String]) -> ExitCode {
             Err(e) => return fail(2, e),
         },
     };
-    let Err(e) = client::run(&socket, install::PICTURE) else {
+    let Err(e) = client::run(&socket) else {
         return ExitCode::SUCCESS;
     };
     eprintln!("{e}");
@@ -399,7 +399,7 @@ fn window(start: StartOptions, request: &Request) -> ExitCode {
     let console = terminal.map(|_| {
         let socket = hub.path().to_owned();
         std::thread::spawn(move || {
-            client::run(&socket, install::PICTURE).ok();
+            client::run(&socket).ok();
         })
     });
     let own_console = terminal.is_none() && !request.no_console;

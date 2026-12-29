@@ -1,6 +1,6 @@
-# Wavelab Solver 0.0.1-alpha
+# Wavelab Solver beta 0.1.0
 
-December 2026. The first version, for x86-64 Linux. It is an alpha: the numbers below were measured, but nobody else has
+December 2026. The first version, for x86-64 Linux. It is a beta: the numbers below were measured, but nobody else has
 used it yet.
 
 ## What is in it
@@ -9,10 +9,12 @@ used it yet.
   from [Wavelab](https://github.com/akakrabz/wavelab) is here.
 - **A console beside the window.** Every button is a command, every setting has a name, and a file of commands runs with or
   without a window. Projects are saved as `.wavelab` files; `restore` brings back what was open.
-- **Demos and a Guide.** 122 ready scenes, each with a picture, what to see, why it is so and what to try; and 19 lessons in
+- **Demos and a Guide.** 124 ready scenes, each with a picture, what to see, why it is so and what to try; and 19 lessons in
   steps with goals to reach.
 - **Performance.** A part of the Render window shows how long processor and graphics card take for each frame, and saves
   what every thread did as a file for [Perfetto](https://ui.perfetto.dev).
+- **Two moving pictures of waves** in Field 3-D: field lines that break off a dipole and leave as loops (`demo hertz-loops`),
+  and a beam that bends while it swings, because its waves need time to arrive (`demo garden-hose`).
 - **Sound round a circuit board.** The Acoustics tab solves the sound round a board with cans, blocks and microphones by
   boundary elements, once for all microphones, and shows what an array of them makes of an echo and what tolerances do.
   It reads KiCad boards and bodies as STL, OBJ, PLY or STEP.

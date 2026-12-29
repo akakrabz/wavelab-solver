@@ -66,8 +66,6 @@ pub struct Setup<'a> {
     pub output: BorrowedFd<'a>,
     pub look: Look,
     pub history: Option<PathBuf>,
-    /// A square PNG.
-    pub logo: &'a [u8],
     /// How long a terminal may take to say what it looks like.
     pub patience: Duration,
     /// This is a thread of the app itself, in the terminal that the app was started from.
@@ -79,7 +77,6 @@ pub fn run(socket: &Path, setup: Setup) -> io::Result<()> {
         link: Link::open(socket)?,
         input: setup.input,
         inside: setup.inside,
-        logo: setup.logo,
         patience: setup.patience,
         screen: Screen::new(setup.output, setup.look),
         editor: Editor::new(History::open(setup.history)),
@@ -132,7 +129,6 @@ struct Session<'a> {
     input: BorrowedFd<'a>,
     /// See [`Setup::inside`].
     inside: bool,
-    logo: &'a [u8],
     patience: Duration,
     screen: Screen<'a>,
     editor: Editor,
@@ -612,7 +608,7 @@ impl Session<'_> {
                 title,
                 log,
             } => {
-                self.screen.greet(&app, self.logo);
+                self.screen.greet(&app);
                 for note in &log {
                     self.screen.note(note);
                 }

@@ -8,25 +8,29 @@ folder, change the numbers and run it: `run focus-256.txt` in the console, or `w
 <table>
 <tr>
 <td width="50%" valign="top">
+<a href="../examples/gallery/hertz-loops.py"><img src="img/gallery/hertz-loops.gif" alt="Field lines grow out of an upright wire, close into loops and travel outward"></a><br>
+Lines of E round a half-wave dipole, orange up and blue down. Twice per period they let go of the wire.
+</td>
+<td width="50%" valign="top">
 <a href="../examples/gallery/beam-sweep.py"><img src="img/gallery/beam-sweep.gif" alt="A row of eight dipoles in a box; two bright beams sweep over its walls"></a><br>
 Eight half-wave dipoles: change the phase from one to the next, and the beam swings.
 </td>
+</tr>
+<tr>
 <td width="50%" valign="top">
 <a href="../examples/gallery/array-in-a-box.txt"><img src="img/gallery/array-in-a-box.png" alt="A row of dipoles in a box, waves on a plane, bright patches on the walls"></a><br>
 Eight half-wave dipoles steered by 30°: their field on a plane, and the power they send into the walls.
 </td>
-</tr>
-<tr>
 <td width="50%" valign="top">
 <a href="../examples/gallery/dipole-field.txt"><img src="img/gallery/dipole-field.png" alt="Coloured lobes and arrows round a vertical wire"></a><br>
 The electric field of a dipole 1.5 wavelengths long. Colour is the vertical part, arrows show the direction.
 </td>
+</tr>
+<tr>
 <td width="50%" valign="top">
 <a href="../examples/gallery/two-dipoles.txt"><img src="img/gallery/two-dipoles.png" alt="Two sources on a plane with crossing waves, in a warm light"></a><br>
 Two dipoles two wavelengths apart, in phase: their waves add in some directions and cancel in others.
 </td>
-</tr>
-<tr>
 <td width="50%" valign="top">
 <a href="../examples/gallery/power-flow.txt"><img src="img/gallery/power-flow.png" alt="Yellow dots with tails stream out of the middle of a box"></a><br>
 Packets of energy stream out of eight steered dipoles, over the wave that they belong to.

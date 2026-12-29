@@ -87,6 +87,12 @@ asks for a tab. **Next** keeps what the reader did, so a step that builds on a g
 and the commands in the texts. A debug build and the tests read the folders `LESSONS=…` and `DEMOS=…` at run time, so a
 new text needs no build. A lesson is a command file too: `wavelab-solver --run` plays it from top to bottom.
 
+## Release
+
+The `version` in `Cargo.toml` decides. Raise it, describe the changes in `CHANGELOG.md`, and push to `master`. Once all
+checks have passed, GitHub makes the tag and the release, with `CHANGELOG.md` as its text. A push that leaves the version as
+it is only runs the checks.
+
 ## Pictures
 
 `scripts/gallery.sh` makes the still pictures of the [gallery](gallery.md) again, `scripts/gallery.sh vortex` one of them.
