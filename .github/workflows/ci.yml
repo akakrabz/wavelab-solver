@@ -85,7 +85,7 @@ jobs:
             build/wavelab-solver-x86_64.tar.gz
           if-no-files-found: error
   red-hat:
-    # Rocky Linux is built from the sources of RHEL: the same C library, compiler and packages.
+    # Rocky Linux is built from the sources of RHEL: the same C library and packages.
     needs: appimage
     strategy:
       fail-fast: false
@@ -94,30 +94,33 @@ jobs:
     runs-on: ubuntu-latest
     container: rockylinux/rockylinux:${{ matrix.version }}
     steps:
-      - run: dnf -y install gcc git tar gzip
       - uses: actions/download-artifact@v8
         with:
           name: programs
       - name: the released program runs
         run: |
-          tar -xzf wavelab-solver-x86_64.tar.gz
           printf 'tab ultrasound\npicture beam.png 900x600\n' > steps.txt
-          wavelab-solver/wavelab-solver --run steps.txt
+          chmod +x Wavelab_Solver-x86_64.AppImage
+          ./Wavelab_Solver-x86_64.AppImage --appimage-extract-and-run --run steps.txt
           test -s beam.png
+  red-hat-compile:
+    # From scratch, so before a release only, and on the oldest: what its compiler takes, the newer ones take too.
+    needs: version
+    if: needs.version.outputs.tag
+    runs-on: ubuntu-latest
+    container: rockylinux/rockylinux:8
+    steps:
+      - run: dnf -y install gcc git
       - uses: actions/checkout@v7
-        with:
-          path: source
       # By hand: these images set no PATH, and an action that adds to it would leave only its own folder.
-      - name: it compiles here
-        working-directory: source
-        run: |
+      - run: |
           export HOME=/root
           curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
           . "$HOME/.cargo/env"
           cargo build --release --locked -p wavelab-solver
   release:
     if: needs.version.outputs.tag
-    needs: [version, check, appimage, red-hat]
+    needs: [version, check, appimage, red-hat, red-hat-compile]
     runs-on: ubuntu-latest
     permissions:
       contents: write
