@@ -266,7 +266,7 @@ mod tests {
     /// Every example, saved and loaded: same settings, same picture.
     #[test]
     fn examples_survive_a_file() {
-        for i in 0..TABS {
+        each_tab(|i| {
             let mut used = tab(i);
             let n = used.examples().len();
             assert!(n > 4 && !used.open_example(n), "{}", used.name());
@@ -292,7 +292,7 @@ mod tests {
                 b.set_state(through_text(saved.clone())).expect(&what);
                 assert_eq!(b.state().unwrap(), saved, "{what} drawn");
             }
-        }
+        });
     }
 
     /// Looking at a tab is no change to its project.
@@ -410,10 +410,22 @@ mod tests {
         assert!(took < Duration::from_secs(8), "{what} took {took:?}");
     }
 
+    /// A long test, on every tab at once.
+    fn each_tab(test: impl Fn(usize) + Sync) {
+        std::thread::scope(|scope| {
+            for i in 0..TABS {
+                scope.spawn({
+                    let test = &test;
+                    move || test(i)
+                });
+            }
+        });
+    }
+
     #[test]
     fn odd_values_are_errors_or_harmless() {
         let odd = odd_values();
-        for i in 0..TABS {
+        each_tab(|i| {
             let mut m = tab(i);
             let mut screen = Screen::new(900.0, 600.0);
             let mut seen = Vec::new();
@@ -452,7 +464,7 @@ mod tests {
                     assert!(good < odd.len() / 2, "{path} takes nearly anything");
                 }
             }
-        }
+        });
     }
 
     /// Values an error message says are allowed: ends, words, lists.
@@ -1764,7 +1776,7 @@ mod tests {
     /// What was typed is not rounded to what a slider shows.
     #[test]
     fn drawing_leaves_odd_numbers_alone() {
-        for i in 0..TABS {
+        each_tab(|i| {
             let mut screen = Screen::new(1360.0, 2400.0);
             // folded sections too
             screen.ctx.memory_mut(|m| m.set_everything_is_visible(true));
@@ -1822,14 +1834,14 @@ mod tests {
                     reopened(m.as_ref(), &what);
                 }
             }
-        }
+        });
     }
 
     /// Whatever is wrong in a file, the rest of it opens.
     #[test]
     fn a_file_opens_without_what_is_no_good() {
         let odd = odd_values();
-        for i in 0..TABS {
+        each_tab(|i| {
             let mut seen = Vec::new();
             let examples = tab(i).examples().len();
             for k in 0..examples {
@@ -1877,7 +1889,7 @@ mod tests {
                     }
                 }
             }
-        }
+        });
     }
 
     #[test]
@@ -2009,9 +2021,11 @@ mod tests {
         let number = |name: &str| std::env::var(name).ok().and_then(|n| n.parse().ok());
         let steps = number("WALK").unwrap_or(300);
         let only = number("TAB").map(|n| n as usize);
-        for i in (0..TABS).filter(|i| only.is_none_or(|o| o == *i)) {
-            walk(i, steps as usize, number("SEED").unwrap_or(1));
-        }
+        each_tab(|i| {
+            if only.is_none_or(|only| only == i) {
+                walk(i, steps as usize, number("SEED").unwrap_or(1));
+            }
+        });
     }
 
     /// A window made smaller closes no panel, whatever is set then.

@@ -24,6 +24,8 @@ acoustics.workspace = true
 console.workspace = true
 terminal.workspace = true
 vitals.workspace = true
+profile.workspace = true
+profiling.workspace = true
 gpu-bench.workspace = true
 # copy and paste between the window and other programs; eframe's own feature needs one more library
 egui-winit = { version = "0.37", default-features = false, features = ["arboard"] }

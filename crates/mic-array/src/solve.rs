@@ -116,6 +116,7 @@ impl Solver {
             let keep = whole < 0.3 * free_memory();
             let mut systems = Vec::new();
             for &f in frequencies {
+                profiling::scope!("solve");
                 let system = System::build(mesh.clone(), air, f, &self.options, &|_| {}, stop)?;
                 add(&system)?;
                 if keep {

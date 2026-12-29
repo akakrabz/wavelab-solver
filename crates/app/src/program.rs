@@ -107,9 +107,8 @@ fn tell(hub: &Hub, from: &str, kind: Kind, text: String) {
         other => other,
     };
     hub.say(Note {
-        kind,
         from: from.to_owned(),
-        text,
+        ..Note::new(kind, text)
     });
 }
 

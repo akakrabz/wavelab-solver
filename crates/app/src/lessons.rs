@@ -8,15 +8,12 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
-use egui::{
-    vec2, Context, CornerRadius, Frame, Id, Rect, RichText, ScrollArea, Sense, Ui, UiBuilder,
-    WidgetInfo,
-};
+use egui::{vec2, Context, Id, Rect, ScrollArea, Ui};
 use lab_ui::{fmt, typed, Palette};
 use toml::Value;
 
 use crate::app::Wish;
-use crate::demos::{self, button, header, paragraph, File, Key, FOLDERS, READ};
+use crate::demos::{self, button, header, File, Key, FOLDERS};
 use crate::project::OPEN_KEY;
 use crate::ring::Ring;
 use crate::tree;
@@ -356,7 +353,7 @@ struct Now {
     reached: bool,
 }
 
-/// The window with the lessons, and the pane with the step on show.
+/// The window with the lessons, and the line with the step on show.
 pub struct Guide {
     lessons: &'static [Lesson],
     /// The window is there.
@@ -491,15 +488,15 @@ impl Guide {
         let (lesson, step) = self.step()?;
         let at = self.now.as_ref()?.place.step + 1;
         let count = lesson.steps.len();
-        let mut text = format!("{}, step {at} of {count}: {}", lesson.title, step.title);
+        let mut text = format!("{} · step {at} of {count}\n{}\n", lesson.title, step.title);
         for line in &step.text {
-            text += &format!("\n  {line}");
+            text += &format!("\n  {line}\n");
         }
         if let Some(goal) = &step.goal {
             let [name, want] = goal.words("");
-            text += &format!("\n  Goal: {name} {want}. `lesson show` does it for you.");
+            text += &format!("\n  Goal  {name} {want}. `lesson show` does it for you.\n");
         }
-        Some(text)
+        Some(text + "\n  `lesson next` · `lesson back` · `lesson end`")
     }
 
     /// All of them. `titles`: of the tabs.
@@ -541,10 +538,8 @@ impl Guide {
         if !self.open {
             return;
         }
-        self.open = demos::window(ui, "Guide", id, vec2(620.0, 640.0), |ui| {
-            ui.weak(
-                "A lesson takes about five minutes. What is open now comes back when you end it.",
-            );
+        self.open = demos::window(ui, "Guide", id, vec2(420.0, 660.0), |ui| {
+            ui.weak("About five minutes each. You read them in the console.");
             ui.separator();
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 for (heading, here) in self.groups(titles) {
@@ -566,47 +561,26 @@ impl Guide {
 
     /// One lesson in the window; was it clicked?
     fn row(&self, ui: &mut Ui, lesson: &Lesson) -> bool {
-        let row = UiBuilder::new().id_salt(lesson.id()).sense(Sense::click());
-        let row = ui.scope_builder(row, |ui| {
-            let look = ui.style().interact(&ui.response()).weak_bg_fill;
-            let over = ui.response().hovered() || ui.response().has_focus();
-            let ground = if over {
-                look
-            } else {
-                ui.visuals().faint_bg_color
-            };
-            Frame::new()
-                .fill(ground)
-                .corner_radius(CornerRadius::same(4))
-                .inner_margin(8.0)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let still = |text: RichText| egui::Label::new(text).selectable(false);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.add(still(RichText::new(lesson.title).strong()));
-                        let steps = format!("{} steps", lesson.steps.len());
-                        ui.add(still(RichText::new(steps).weak()));
-                        if self.finished.contains(&lesson.mark()) {
-                            let done = RichText::new("✔ finished").color(Palette::of(ui).fwd);
-                            ui.add(still(done));
-                        }
-                    });
-                    ui.add(still(RichText::new(lesson.about)));
-                });
-        });
-        let row = row.response;
-        row.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, lesson.title));
-        row.clicked()
+        ui.horizontal(|ui| {
+            let row = ui.selectable_label(false, lesson.title);
+            ui.weak(format!("{} steps", lesson.steps.len()));
+            if self.finished.contains(&lesson.mark()) {
+                ui.colored_label(Palette::of(ui).fwd, "✔ finished");
+            }
+            row.on_hover_text(lesson.about).clicked()
+        })
+        .inner
     }
 
-    /// The step on show, over the tab that is `open`. `value`: of its goal now.
+    /// One line over the tab that is `open` for the step on show. Its texts are in the console.
     ///
-    /// Returns where that is, for the ring.
-    pub fn pane(
+    /// `value`: of its goal now; `read`: a console is open. Returns where the line is, for the ring.
+    pub fn bar(
         &mut self,
         ui: &mut Ui,
         open: &str,
         value: Option<Value>,
+        read: bool,
         wishes: &mut Vec<Wish>,
     ) -> Rect {
         let (Some((lesson, step)), Some(now)) = (self.step(), &mut self.now) else {
@@ -617,54 +591,37 @@ impl Guide {
         let ready = !now.tab.is_empty();
         let holds = ready && step.goal.as_ref().is_some_and(holds);
         // a hand that only passes by has not arrived
-        now.reached |= holds && !ui.input(|i| i.pointer.any_down());
-        let done = holds || now.reached;
-        let (at, tab) = (now.place, now.tab);
-        let more = at.step + 1 < lesson.steps.len();
-        let mut run = Vec::new();
-        let rect = demos::pane(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.add_enabled_ui(at.step > 0, |ui| {
-                    let tip = "The step before this one, as it was at first";
-                    button(ui, wishes, "Back", tip, "lesson back");
-                });
-                let (name, tip) = match more {
-                    true => ("Next", "The next step; you need not reach the goal"),
-                    false => ("Next lesson", "This was the last step"),
-                };
-                ui.add_enabled_ui(more || at.lesson + 1 < self.lessons.len(), |ui| {
-                    button(ui, wishes, name, tip, "lesson next");
-                });
-                ui.strong(lesson.title);
-                ui.weak(format!("Step {} of {}", at.step + 1, lesson.steps.len()));
-                if ui.button("All lessons").clicked() {
-                    self.open = true;
-                }
-                let tip = "Bring back what was open before the lesson";
-                button(ui, wishes, "End lesson", tip, "lesson end");
-            });
-            ui.strong(step.title);
-            demos::scrolled(ui, at, |ui| {
-                ui.set_max_width(ui.available_width().min(READ));
-                for text in &step.text {
-                    paragraph(ui, "", text, Some(&mut run));
-                }
-            });
-            if let Some(goal) = &step.goal {
-                ui.horizontal_wrapped(|ui| {
-                    goal_line(ui, goal, open, value.as_ref(), done);
-                    if !done {
-                        button(ui, wishes, "Show me", "Do it for me", "lesson show");
-                    }
-                });
-            }
-        });
-        // in `start` one is asked to go from tab to tab
-        if lesson.group > 0 && !tab.is_empty() {
-            demos::go_first(tab, open, &run, wishes);
+        if holds && !now.reached && !ui.input(|i| i.pointer.any_down()) {
+            now.reached = true;
+            wishes.push(Wish::Praise);
         }
-        wishes.append(&mut run);
-        rect
+        let done = holds || now.reached;
+        let at = now.place;
+        let more = at.step + 1 < lesson.steps.len();
+        demos::bar(ui, |ui| {
+            ui.add_enabled_ui(at.step > 0, |ui| {
+                let tip = "The step before this one, as it was at first";
+                button(ui, wishes, "Back", tip, "lesson back");
+            });
+            let (name, tip) = match more {
+                true => ("Next", "The next step; you need not reach the goal"),
+                false => ("Next lesson", "This was the last step"),
+            };
+            ui.add_enabled_ui(more || at.lesson + 1 < self.lessons.len(), |ui| {
+                button(ui, wishes, name, tip, "lesson next");
+            });
+            ui.strong(lesson.title);
+            ui.weak(format!("{} of {}", at.step + 1, lesson.steps.len()));
+            demos::to_read(ui, read, wishes);
+            if let Some(goal) = &step.goal {
+                goal_line(ui, goal, open, value.as_ref(), done);
+                if !done {
+                    button(ui, wishes, "Show me", "Do it for me", "lesson show");
+                }
+            }
+            let tip = "Bring back what was open before the lesson";
+            button(ui, wishes, "End lesson", tip, "lesson end");
+        })
     }
 }
 
@@ -807,7 +764,10 @@ tab ultrasound
             };
             match text(Kind::Error) {
                 bad if !bad.is_empty() => Err(bad.join("\n")),
-                _ => Ok([text(Kind::Out), text(Kind::Good)].concat().join("\n")),
+                _ => Ok([Kind::Guide, Kind::Out, Kind::Good]
+                    .map(text)
+                    .concat()
+                    .join("\n")),
             }
         }
 
@@ -888,8 +848,8 @@ tab ultrasound
                     fault("its answer does not reach the goal".into());
                 }
             }
-            let texts = step.text.iter().flat_map(|t| demos::parts(t));
-            for (_, line) in texts.filter(|(code, part)| *code && demos::command(part)) {
+            let texts = step.text.iter().flat_map(|t| demos::tests::parts(t));
+            for (_, line) in texts.filter(|(code, part)| *code && demos::tests::command(part)) {
                 let said = match line.strip_prefix("demo ") {
                     Some(_) if demos::all().is_empty() => Ok(String::new()),
                     Some(name) => demos::find(name).map(|_| String::new()),
@@ -1231,7 +1191,7 @@ tab ultrasound
 
         let said = rig.run("lesson smith/1").unwrap();
         assert!(
-            said.contains("step 1 of 3: The centre\n  The centre of"),
+            said.contains("step 1 of 3\nThe centre\n\n  The centre of"),
             "{said}"
         );
         assert_eq!(rig.run("get line.z0").unwrap(), "line.z0 = 50.0");

@@ -8,6 +8,7 @@ use crate::lessons::{Guide, Place};
 use crate::line_module::LineModule;
 use crate::media_module::MediaModule;
 use crate::module::{Module, Request};
+use crate::pace::Pace;
 use crate::smith_module::SmithModule;
 use crate::ultrasound_module::UltrasoundModule;
 use lab_ui::fmt::{self, Notation};
@@ -381,6 +382,8 @@ pub enum Wish {
     /// What its microphones hear.
     Export,
     Console,
+    /// The goal of the step is reached: say so in the console.
+    Praise,
 }
 
 impl Wish {
@@ -398,6 +401,9 @@ pub struct WavelabApp {
     setting: bool,
     /// Where the drag speed is kept from one start to the next; none: not kept.
     speed_file: Option<PathBuf>,
+    /// A console is open.
+    pub read: bool,
+    pub pace: Pace,
     /// Window and texts of the demos.
     pub shelf: Shelf,
     /// Window and texts of the lessons.
@@ -446,6 +452,8 @@ impl WavelabApp {
             styling: false,
             setting: false,
             speed_file: None,
+            read: true,
+            pace: Pace::default(),
             shelf: Shelf::default(),
             guide: Guide::default(),
         }
@@ -464,7 +472,7 @@ impl WavelabApp {
     /// Whole window, no eframe needed.
     pub fn show(&mut self, ui: &mut egui::Ui) -> Vec<Wish> {
         let mut wishes = Vec::new();
-        let mut pane = egui::Rect::NOTHING;
+        let mut bar = egui::Rect::NOTHING;
         self.escape(ui.ctx());
         if !RenderStyle::of(ui.ctx()).bare {
             self.top_bar(ui, &mut wishes);
@@ -474,17 +482,18 @@ impl WavelabApp {
             let id = egui::Id::unique(GUIDE);
             self.guide.window(ui, id, &titles, &mut wishes);
             let open = self.modules[self.active].name();
-            self.shelf.pane(ui, open, &mut wishes);
+            self.shelf.bar(ui, self.read, &mut wishes);
             let goal = self.guide.goal();
             let value = goal.and_then(|g| self.value(ui.ctx(), g.path));
-            pane = self.guide.pane(ui, open, value, &mut wishes);
+            bar = self.guide.bar(ui, open, value, self.read, &mut wishes);
         }
         self.guide.ring.before(ui.ctx());
         let mut requests = Vec::new();
         if let Some(m) = self.modules.get_mut(self.active) {
+            profiling::scope!("tab", m.title());
             m.ui(ui, &mut requests);
         }
-        if let Some(panel) = self.guide.ring.draw(ui.ctx(), pane) {
+        if let Some(panel) = self.guide.ring.draw(ui.ctx(), bar) {
             self.open_panel(panel);
         }
         requests.retain_mut(|r| match r {
@@ -542,7 +551,7 @@ impl WavelabApp {
         ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
     }
 
-    /// What the lines over the tab are about: a demo, a step of a lesson, or nothing.
+    /// What the line over the tab is about: a demo, a step of a lesson, or nothing.
     pub fn present(&mut self, ctx: &egui::Context, demo: Option<usize>, step: Option<Place>) {
         self.shelf.show(demo);
         self.guide.show(ctx, step);
@@ -592,6 +601,8 @@ impl WavelabApp {
             styling: false,
             setting: false,
             speed_file: None,
+            read: true,
+            pace: Pace::default(),
             shelf: Shelf::default(),
             guide: Guide::default(),
         }
@@ -741,9 +752,9 @@ impl WavelabApp {
                 ui.strong("Wavelab Solver");
                 ui.menu_button("File", |ui| file_menu(ui, wishes));
                 ui.toggle_value(&mut self.shelf.open, "Demos")
-                    .on_hover_text("Ready scenes with pictures: what to see, why, what to try");
+                    .on_hover_text("Ready scenes with pictures. The console says what to see, why, and what to try");
                 ui.toggle_value(&mut self.guide.open, "Guide")
-                    .on_hover_text("Lessons in steps, with something to do in each");
+                    .on_hover_text("Lessons in steps, with something to do. You read them in the console");
                 ui.separator();
                 for (i, m) in self.modules.iter().enumerate() {
                     ui.selectable_value(&mut self.active, i, m.title());
@@ -752,7 +763,7 @@ impl WavelabApp {
                 let mut theme = |ui: &mut egui::Ui| {
                     egui::widgets::global_theme_preference_buttons(ui);
                     ui.toggle_value(styling, "Render")
-                        .on_hover_text("Looks, background, sun, shadows");
+                        .on_hover_text("Looks, background, sun, shadows, and how fast it draws");
                     ui.toggle_value(setting, "Settings")
                         .on_hover_text("How numbers are written, how fast they are dragged");
                     if ui
@@ -784,7 +795,13 @@ impl WavelabApp {
             .default_width(300.0)
             .resizable(false)
             .show(ui.ctx(), |ui| {
-                changed = render::panel::show(ui, &mut style);
+                // in a low window it scrolls
+                ui.set_max_height(ui.ctx().viewport_rect().height() - 60.0);
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    changed = render::panel::show(ui, &mut style);
+                    ui.separator();
+                    self.pace.show(ui, wishes);
+                });
             });
         if changed {
             style.store(ui.ctx());
@@ -1037,31 +1054,18 @@ mod tests {
             w.frame(vec![egui::Event::Text(demo.title.to_owned())]);
             assert_eq!(w.key(egui::Key::Enter), line, "{width}");
 
-            // the texts over the tab, and a button there
+            // one line over the tab; the texts are in the console
             w.app.shelf.show(Some(0));
             w.settle();
             assert!(!w.app.shelf.open);
             let inside = egui::Rect::from_min_size(egui::Pos2::ZERO, w.screen.size);
-            for word in [
-                demo.title,
-                "See",
-                "Why",
-                "Try",
-                "Back",
-                "Next",
-                "End demos",
-                "Hide",
-            ] {
+            for word in [demo.title, "Back", "Next", "End demos"] {
                 let at = w.at(word);
                 assert!(inside.contains(at), "{word} at {at}, {width}");
             }
-
-            // a command in them runs in its own tab
-            let command = demos::tests::tried(demo)[0];
-            w.app.go((demo.tab + 1) % 7);
-            let wishes = w.click(command);
-            assert_eq!(wishes.len(), 2, "{wishes:?}");
-            assert_eq!(wishes[1], Wish::line(command));
+            assert!(!w.sees(demo.see) && !w.sees("Open the console to read"));
+            w.app.read = false;
+            assert_eq!(w.click("Open the console to read"), [Wish::line("console")]);
         }
     }
 
@@ -1085,10 +1089,6 @@ mod tests {
             place.step = 1;
             w.app.present(&ctx, None, Some(place));
             w.app.guide.ready(&ctx, "smith");
-            w.app.go(2);
-            let command = "set show.grid_labels off";
-            let there = [Wish::line("tab smith"), Wish::line(command)];
-            assert_eq!(w.click(command), there);
             assert_eq!(w.click("Show me"), [Wish::line("lesson show")]);
             assert_eq!(w.click("End lesson"), [Wish::line("lesson end")]);
         }

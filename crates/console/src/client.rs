@@ -1,12 +1,15 @@
 //! The terminal's side: line editor, colours, output.
 
+mod bar;
 mod editor;
 mod history;
 mod keys;
 mod look;
+mod picture;
 mod plain;
 mod screen;
 mod session;
+mod style;
 
 #[cfg(test)]
 mod tests;
@@ -15,6 +18,7 @@ use std::io::{self, BufWriter, ErrorKind, IsTerminal, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use look::Look;
 pub use session::{is_quit, is_stop};
@@ -26,8 +30,8 @@ use crate::{sockets, words};
 ///
 /// Works in its own terminal window and on a thread of the app itself.
 /// The app joins that thread after [`crate::Hub::close`], so that the
-/// terminal gets its normal modes back.
-pub fn run(socket: &Path) -> io::Result<()> {
+/// terminal gets its normal modes back. `logo` is a square PNG, or empty.
+pub fn run(socket: &Path, logo: &[u8]) -> io::Result<()> {
     let (input, output) = (io::stdin(), io::stdout());
     let dumb = std::env::var_os("TERM").is_some_and(|term| term == "dumb");
     if input.is_terminal() && output.is_terminal() && !dumb {
@@ -36,6 +40,9 @@ pub fn run(socket: &Path) -> io::Result<()> {
             output: output.as_fd(),
             look: Look::current(),
             history: history::place(),
+            logo,
+            // most answer in no time, but one that has just been opened is busy
+            patience: Duration::from_millis(250),
             inside: sockets::is_own(socket),
         };
         return session::run(socket, setup);

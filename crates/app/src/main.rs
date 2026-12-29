@@ -20,6 +20,7 @@ mod libraries;
 mod line_module;
 mod media_module;
 mod module;
+mod pace;
 mod program;
 mod project;
 mod raster;

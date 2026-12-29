@@ -32,6 +32,27 @@ impl Frames {
         self.list.push_back((start, spent));
     }
 
+    /// Processor time of the frames in seconds, newest first.
+    pub fn newest(&self) -> impl Iterator<Item = f32> + '_ {
+        self.list.iter().rev().map(|(_, spent)| spent.as_secs_f32())
+    }
+
+    /// Frames per second just now; none when the window rests.
+    pub fn rate(&self) -> Option<f64> {
+        let last = self.list.back()?.0;
+        let begin = last.checked_sub(Duration::from_secs(1))?;
+        self.since(begin).map(|speed| speed.per_second)
+    }
+
+    /// How many since then.
+    pub fn count(&self, begin: Instant) -> usize {
+        self.list
+            .iter()
+            .rev()
+            .take_while(|it| it.0 >= begin)
+            .count()
+    }
+
     /// None with fewer than three frames since then.
     pub fn since(&self, begin: Instant) -> Option<Speed> {
         let list: Vec<_> = self.list.iter().filter(|(t, _)| *t >= begin).collect();

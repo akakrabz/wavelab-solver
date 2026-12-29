@@ -1,12 +1,27 @@
 # The console
 
-Wavelab Solver has two windows: the app with its tabs, and a console in your own terminal. A command that you type
-changes the app at once. A button that you click shows up in the console as the command it runs. So you can click, type,
-or put commands in a file.
+Wavelab Solver has two windows: the app with its tabs, and a console in a terminal. A command that you type changes the
+app at once. A button that you click shows up in the console as the command it runs. So you can click, type, or put
+commands in a file.
 
 `help` lists the commands, `help set` explains one. The first letters of a command are enough if they are unique.
 **Tab** completes commands, tabs, settings and file names. **↑** and **↓** bring back earlier lines, **Ctrl+R** searches
 them. A space ends a word, so put quotes round a name with spaces: `save "my line"`. `#` starts a comment.
+
+## The last row
+
+| Shows | |
+|---|---|
+| the open tab and project | while nothing runs, with ✔ or ✖ and the time that the last long command took |
+| the command that runs | with a wheel that turns, how long it has run, how much is done, and about how long it will still take |
+| `cpu`, `gpu`, memory | what the app and its programs use of the computer; the small columns are the last seconds |
+| the time | |
+
+In a thin window the less important ones go first. A window of three rows still shows the newest line, the line you type
+and the last row; one of a single row shows the last row while something runs.
+
+The newest line of the output has a lighter ground, and the line you type a coloured one. Commands that come from the
+window are grey. While you drag a slider, its line is replaced, not repeated.
 
 ## Commands
 
@@ -26,6 +41,7 @@ them. A space ends a word, so put quotes round a name with spaces: `save "my lin
 | List a tab's examples, load one by number or by a part of its title | `examples line`, `example line short` |
 | List the [demos](demos.md), or those of one tab | `demo`, `demo line` |
 | Open one, the one after it, any one | `demo NAME`, `demo next`, `demo random` |
+| What the open demo is made of | `demo commands` |
 | Bring back what was open before the demos | `demo end` |
 | List the lessons of the Guide, open one, or the first one of a tab | `lesson`, `lesson smith/2`, `lesson smith` |
 | Next step, the one before; do this step for me; leave | `lesson next`, `lesson back`, `lesson show`, `lesson end` |
@@ -40,7 +56,8 @@ them. A space ends a word, so put quotes round a name with spaces: `save "my lin
 | Computer and speed | Example |
 |---|---|
 | What the app uses now; keep reading | `usage`, `usage live` |
-| Frames per second of the open tab, measured for 2 seconds | `performance` |
+| Frames per second of the open tab, and what takes the time, see [below](#performance) | `performance` |
+| Record what every thread does, for Perfetto | `performance start`, `performance stop solve.pftrace` |
 | What this computer has | `system` |
 | Time the field solver, see [below](#graphics-card) | `benchmark` |
 
@@ -179,19 +196,43 @@ Add `cpu` or `gpu` to time only one of them: `benchmark quick cpu`. Without a ca
 and times the processor alone; with `gpu` added, it fails. It runs as a program of its own: if a driver crashes, the app
 stays open. [Results on an RTX 3060](gpu-bench-rtx3060.txt).
 
+## Performance
+
+The Render window has a part **Performance**. Its graph shows the last 120 frames: the processor's time for each, and in
+front of it the graphics card's. The line is 16.7 ms, the limit for 60 frames per second.
+
+- **Record** writes down what every thread and the graphics card do, until you press **Stop and save**. The file,
+  `trace.pftrace`, lands in the folder where the app was started.
+- **draw without a pause** draws frame after frame, even if nothing moves.
+- **time the graphics card** can be turned off, in case a driver is slow at it.
+
+To see a recording, drop the file on [ui.perfetto.dev](https://ui.perfetto.dev). It opens in your browser and is not
+uploaded. Every thread has a row with its work; further rows show the frames, the graphics card, the processor's load and
+the memory. A gap between two frames is a window at rest.
+
+| Command | Does |
+|---|---|
+| `performance`, or `performance 5` | draws at full speed for 2 or 5 seconds, then prints frames per second and what took the time |
+| `performance 5 beam.pftrace` | saves the recording as well |
+| `performance start`, `performance stop solve.pftrace` | records anything in between, for example a `solve` |
+
+A recording ends by itself after five million marks. A moving 3-D view at 60 frames per second makes that many in about
+seven minutes.
+
 ## Which terminal opens
 
 If you start `wavelab-solver` in a terminal, that terminal is the console. After a double click, the app opens the first
 of these that works:
 
 1. `WAVELAB_TERMINAL`, with options if you like: `WAVELAB_TERMINAL="xterm -bg navy" wavelab-solver`
-2. your own `~/.config/xdg-terminals.list`
-3. the default terminal in the settings of your desktop: KDE Plasma, GNOME, Xfce, Cinnamon, MATE, COSMIC. On Plasma this
+2. [kitty](#kitty), if it is installed
+3. your own `~/.config/xdg-terminals.list`
+4. the default terminal in the settings of your desktop: KDE Plasma, GNOME, Xfce, Cinnamon, MATE, COSMIC. On Plasma this
    is System Settings, Default Applications; Konsole if nothing is set
-4. `x-terminal-emulator`, the default of Debian and Ubuntu
-5. `TERMINAL`
-6. the `xdg-terminals.list` of your distribution (on GNOME this comes before 3)
-7. the usual terminal of your desktop, then kitty, Ghostty, Alacritty, WezTerm, foot, Konsole and others
+5. `x-terminal-emulator`, the default of Debian and Ubuntu
+6. `TERMINAL`
+7. the `xdg-terminals.list` of your distribution (on GNOME this comes before 4)
+8. the usual terminal of your desktop, then Ghostty, Alacritty, WezTerm, foot, Konsole and others
 
 Warp and Yakuake cannot be used, because they cannot be started with a command.
 
@@ -203,6 +244,20 @@ wavelab-solver console
 ```
 
 With the AppImage, write its file name instead of `wavelab-solver`: `./Wavelab_Solver-x86_64.AppImage console`.
+
+### kitty
+
+[kitty](https://sw.kovidgoyal.net/kitty/) is the terminal we recommend. Your colours, fonts and keys stay as they are; the
+app only gives the window some room round the text and closes it without a question. In kitty 0.28 or newer the console
+also
+
+- shows the picture that `picture` has saved,
+- tells you on the desktop when a command of 10 seconds or more is over, if you are looking at another window,
+- marks each command: **Ctrl+Shift+Z** and **Ctrl+Shift+X** jump from one to the next, **Ctrl+Shift+G** opens the output
+  of the last one.
+
+A click on the name of a saved file opens it. For the rules of a tiling window manager: the class of the window is
+`wavelab-console`.
 
 ## Options
 

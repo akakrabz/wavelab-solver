@@ -657,6 +657,7 @@ impl Shared {
             };
             drop(w);
             let t = Instant::now();
+            profiling::scope!("tiles: compute");
             let mut out = catch_unwind(AssertUnwindSafe(|| (field.eval)(&at))).ok();
             let took = t.elapsed().as_secs_f64();
             if let (Some(c), Some(out)) = (field.carrier(), &mut out) {

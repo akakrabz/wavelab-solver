@@ -16,6 +16,7 @@ without a window, so that it can be tested alone.
 | `console`, `terminal` | the console: line editor, history, the socket to the app; finding a terminal to open it in |
 | `vitals` | processor, memory and graphics card for `usage` and `system` |
 | `gpu-bench` | the solver that `benchmark` times |
+| `profile` | the recorder behind `performance`, and the file for Perfetto |
 
 ## Build and check
 
@@ -32,6 +33,12 @@ Two scripts compare the program with calculations written a second time in Pytho
 |---|---|
 | `scripts/check-numbers.py` | what `report` prints on every tab but Acoustics, for hundreds of settings, with formulas from the literature |
 | `scripts/check-acoustics.py` | the sound solver with exact answers for a sphere and a piston, and with a separate wave simulation of a board with a can; [how good that is](../pilots/acoustics/README.md) |
+
+## See where the time goes
+
+`performance 5 trace.pftrace` records five seconds; [how to read it](console.md#performance). To see a part of your own
+code in it, put `profiling::scope!("what it does");` at its beginning: the mark ends with the block. egui and eframe have
+such marks already. One costs less than a nanosecond while nothing is recorded, and 0.15 µs while something is.
 
 ## Add a tab
 

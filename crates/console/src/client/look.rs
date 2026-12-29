@@ -2,40 +2,8 @@
 
 use std::borrow::Cow;
 
+use super::style::Theme;
 use crate::text::cell;
-
-/// Colours of the 256 that every theme leaves alone.
-#[derive(Debug, PartialEq)]
-pub struct Palette {
-    pub prompt: u8,
-    pub dim: u8,
-    pub good: u8,
-    pub warn: u8,
-    pub error: u8,
-}
-
-const ON_DARK: Palette = Palette {
-    prompt: 44,
-    dim: 248,
-    good: 77,
-    warn: 215,
-    error: 203,
-};
-const ON_LIGHT: Palette = Palette {
-    prompt: 24,
-    dim: 241,
-    good: 28,
-    warn: 130,
-    error: 160,
-};
-/// In the middle, to be read on both.
-const ON_ANY: Palette = Palette {
-    prompt: 31,
-    dim: 244,
-    good: 64,
-    warn: 166,
-    error: 196,
-};
 
 /// What a terminal does with long rows when its width changes, tried with each.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -47,17 +15,22 @@ pub enum Resize {
     Folds,
     /// Cuts them or leaves them as they are: xterm.
     Cuts,
+    /// Wraps them again, but only down to the mark of a prompt; the rows from there on lose
+    /// their letters and keep their places: kitty.
+    Marked,
     Unknown,
 }
 
 #[derive(Clone, Debug)]
 pub struct Look {
     /// None: no colours.
-    pub palette: Option<&'static Palette>,
+    pub theme: Option<Theme>,
     pub unicode: bool,
     /// Does it have a title that can be set?
     pub title: bool,
     pub resize: Resize,
+    /// Pictures, notes on the desktop and marks to jump to are what kitty can do.
+    pub kitty: bool,
 }
 
 impl Look {
@@ -81,7 +54,9 @@ impl Look {
         let others = others.iter().any(|name| var(name).is_some()) || term.starts_with("foot");
         let konsole = var("KONSOLE_VERSION").is_some();
         let tmux = term.starts_with("tmux") || term.starts_with("screen");
+        let kitty = term == "xterm-kitty";
         let resize = match (xterm, konsole, others) {
+            _ if kitty => Resize::Marked,
             _ if tmux && var("TMUX").is_some() => Resize::Wraps,
             (true, false, false) => Resize::Cuts,
             (false, true, false) => Resize::Folds,
@@ -91,19 +66,20 @@ impl Look {
         let own = (konsole || term.starts_with("rxvt")) && !xterm && !others;
         let ground = var("COLORFGBG").filter(|_| own);
         let ground = ground.and_then(|value| value.rsplit(';').next()?.parse::<u8>().ok());
-        let palette = match ground {
-            Some(0..=6 | 8) => &ON_DARK,
-            Some(7 | 9..=15) => &ON_LIGHT,
-            _ => &ON_ANY,
-        };
+        let dark = ground
+            .filter(|ground| *ground < 16)
+            .map(|ground| matches!(ground, 0..=6 | 8));
+        let full = kitty
+            || var("COLORTERM").is_some_and(|it| ["truecolor", "24bit"].contains(&it.as_str()));
         Self {
-            palette: var("NO_COLOR").is_none().then_some(palette),
+            theme: var("NO_COLOR").is_none().then(|| Theme::guess(dark, full)),
             unicode: unicode(var),
             // the kernel's own terminal may print the title instead
             title: !["linux", "vt", "eterm", "dumb"]
                 .iter()
                 .any(|kind| term.starts_with(kind)),
             resize,
+            kitty,
         }
     }
 
@@ -172,6 +148,15 @@ fn superscript(c: char) -> Option<char> {
 fn spelled(c: char) -> Option<&'static str> {
     Some(match c {
         '…' => "...",
+        '⋯' => ".",
+        '◆' => "*",
+        '━' => "=",
+        '╌' => "-",
+        '❯' | '›' => ">",
+        '✔' => "+",
+        '✖' => "x",
+        '▲' => "!",
+        '▎' => "|",
         '·' | '–' | '—' | '−' | '‐' | '‑' | '─' => "-",
         '×' => "x",
         '÷' => "/",
@@ -193,7 +178,7 @@ fn spelled(c: char) -> Option<&'static str> {
         // bars keep their width
         '█' | '▓' => "#",
         '▉' | '▊' | '▋' | '▌' => "=",
-        '▍' | '▎' | '▏' => "-",
+        '▍' | '▏' => "-",
         '▒' => ":",
         '░' => ".",
         '│' => "|",
@@ -258,75 +243,19 @@ mod tests {
         assert_eq!(look.print("Ω…日"), "Ω…日");
     }
 
-    /// Red, green and blue of one of the 256 colours above the first 16.
-    fn rgb(colour: u8) -> [u8; 3] {
-        if colour >= 232 {
-            return [8 + (colour - 232) * 10; 3];
-        }
-        let at = colour - 16;
-        let level = |n: u8| if n == 0 { 0 } else { 55 + 40 * n };
-        [at / 36, at / 6 % 6, at % 6].map(level)
-    }
-
-    /// Contrast as the accessibility rules (WCAG) count it, from 1 to 21.
-    fn contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
-        let light = |colour: [u8; 3]| {
-            let [r, g, b] = colour.map(|part| {
-                let part = f64::from(part) / 255.0;
-                if part <= 0.04045 {
-                    part / 12.92
-                } else {
-                    ((part + 0.055) / 1.055).powf(2.4)
-                }
-            });
-            0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
-        };
-        let (a, b) = (light(a), light(b));
-        a.max(b) / a.min(b)
-    }
-
-    #[test]
-    fn colours_can_be_read() {
-        let breeze = [0x23, 0x26, 0x27];
-        let (black, white) = ([0; 3], [255; 3]);
-        assert!((contrast(black, white) - 21.0).abs() < 1e-9);
-        // 4.5 is what the rules ask for, but no colour has that on both
-        for (palette, grounds, least) in [
-            (&ON_DARK, [breeze, black], 4.5),
-            (&ON_LIGHT, [white, [255, 255, 221]], 4.5),
-            (&ON_ANY, [breeze, white], 3.5),
-        ] {
-            let Palette {
-                prompt,
-                dim,
-                good,
-                warn,
-                error,
-            } = *palette;
-            for colour in [prompt, dim, good, warn, error] {
-                for ground in grounds {
-                    let found = contrast(rgb(colour), ground);
-                    assert!(found >= least, "{colour} on {ground:?}: {found:.2}");
-                }
-            }
-        }
-    }
-
     #[test]
     fn colours_follow_the_background() {
+        let guess = |dark| Some(Theme::guess(dark, false));
         let konsole = ("KONSOLE_VERSION", "230805");
-        for (vars, palette) in [
-            (&[konsole, ("COLORFGBG", "15;0")][..], Some(&ON_DARK)),
-            (&[konsole, ("COLORFGBG", "0;15")], Some(&ON_LIGHT)),
-            (&[konsole], Some(&ON_ANY)),
+        for (vars, theme) in [
+            (&[konsole, ("COLORFGBG", "15;0")][..], guess(Some(true))),
+            (&[konsole, ("COLORFGBG", "0;15")], guess(Some(false))),
+            (&[konsole], guess(None)),
             (
                 &[("TERM", "rxvt-unicode"), ("COLORFGBG", "0;default;15")],
-                Some(&ON_LIGHT),
+                guess(Some(false)),
             ),
-            (
-                &[("TERM", "rxvt"), ("COLORFGBG", "0;default")],
-                Some(&ON_ANY),
-            ),
+            (&[("TERM", "rxvt"), ("COLORFGBG", "0;default")], guess(None)),
             // the variable is from the terminal this one was started in
             (
                 &[
@@ -334,14 +263,25 @@ mod tests {
                     ("COLORFGBG", "15;0"),
                     ("XTERM_VERSION", "XTerm(390)"),
                 ],
-                Some(&ON_ANY),
+                guess(None),
             ),
-            (&[("COLORFGBG", "15;0")], Some(&ON_ANY)),
+            (&[("COLORFGBG", "15;0")], guess(None)),
             (&[konsole, ("COLORFGBG", "15;0"), ("NO_COLOR", "1")], None),
-            (&[("NO_COLOR", "")], Some(&ON_ANY)),
+            (&[("NO_COLOR", "")], guess(None)),
         ] {
-            assert_eq!(look(vars).palette, palette, "{vars:?}");
+            assert_eq!(look(vars).theme, theme, "{vars:?}");
         }
+    }
+
+    #[test]
+    fn what_kitty_can_do() {
+        let kitty = look(&[("TERM", "xterm-kitty")]);
+        assert!(kitty.kitty);
+        assert_eq!(kitty.theme, Some(Theme::guess(None, true)));
+        // tmux stands in between
+        assert!(!look(&[("TERM", "tmux-256color"), ("KITTY_WINDOW_ID", "1")]).kitty);
+        let full = look(&[("TERM", "xterm-256color"), ("COLORTERM", "truecolor")]);
+        assert_eq!(full.theme, Some(Theme::guess(None, true)));
     }
 
     #[test]

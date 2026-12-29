@@ -11,6 +11,8 @@ used it yet.
   without a window. Projects are saved as `.wavelab` files; `restore` brings back what was open.
 - **Demos and a Guide.** 122 ready scenes, each with a picture, what to see, why it is so and what to try; and 19 lessons in
   steps with goals to reach.
+- **Performance.** A part of the Render window shows how long processor and graphics card take for each frame, and saves
+  what every thread did as a file for [Perfetto](https://ui.perfetto.dev).
 - **Sound round a circuit board.** The Acoustics tab solves the sound round a board with cans, blocks and microphones by
   boundary elements, once for all microphones, and shows what an array of them makes of an echo and what tolerances do.
   It reads KiCad boards and bodies as STL, OBJ, PLY or STEP.

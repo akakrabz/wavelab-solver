@@ -12,6 +12,8 @@ pub struct Known {
     title: &'static [&'static str],
     /// Words before the command, which follows as separate arguments.
     pub command: &'static [&'static str],
+    /// Options for our window, unless the user has given some.
+    pub look: &'static [&'static str],
     /// Rewrites some arguments, so odd ones must go through `sh`.
     pub rewrites: bool,
 }
@@ -27,6 +29,7 @@ const fn row(
         name,
         title,
         command,
+        look: &[],
         rewrites: false,
     }
 }
@@ -36,13 +39,28 @@ const fn rewriting(mut known: Known) -> Known {
     known
 }
 
+const fn looking(mut known: Known, look: &'static [&'static str]) -> Known {
+    known.look = look;
+    known
+}
+
+/// A name for the rules of window managers, room around the text, and no question when it is closed.
+const KITTY: &[&str] = &[
+    "--class=wavelab-console",
+    "--override=confirm_os_window_close=0",
+    "--override=window_padding_width=4",
+    "--override=remember_window_size=no",
+    "--override=initial_window_width=104c",
+    "--override=initial_window_height=32c",
+];
+
 /// Best first, for a desktop without a terminal of its own.
 ///
 /// Tried with odd arguments on Ubuntu 24.04 and 26.04, only COSMIC Terminal
 /// is from its source. `-e`, `-x` and `--` take the rest of the line.
 #[rustfmt::skip]
 pub const KNOWN: &[Known] = &[
-    row("kitty", "kitty", &[], &["--"]),
+    looking(row("kitty", "kitty", &[], &["--"]), KITTY),
     row("ghostty", "Ghostty", &[], &["-e"]),
     row("alacritty", "Alacritty", &[], &["-e"]),
     row("wezterm", "WezTerm", &[], &["start", "--"]),

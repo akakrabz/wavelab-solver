@@ -234,7 +234,7 @@ fn attach(args: &[String]) -> ExitCode {
             Err(e) => return fail(2, e),
         },
     };
-    let Err(e) = client::run(&socket) else {
+    let Err(e) = client::run(&socket, install::PICTURE) else {
         return ExitCode::SUCCESS;
     };
     eprintln!("{e}");
@@ -364,7 +364,7 @@ fn draw_nowhere(ctx: &egui::Context, desk: &mut Desk, time: &mut f64) {
     let shapes = std::mem::take(&mut out.shapes);
     ctx.tessellate(shapes, 1.0);
     out.drop_without_applying_deltas();
-    desk.frames.add(begin, begin.elapsed());
+    desk.lab.pace.frames.add(begin, begin.elapsed());
 }
 
 fn window(start: StartOptions, request: &Request) -> ExitCode {
@@ -399,7 +399,7 @@ fn window(start: StartOptions, request: &Request) -> ExitCode {
     let console = terminal.map(|_| {
         let socket = hub.path().to_owned();
         std::thread::spawn(move || {
-            client::run(&socket).ok();
+            client::run(&socket, install::PICTURE).ok();
         })
     });
     let own_console = terminal.is_none() && !request.no_console;
@@ -687,7 +687,10 @@ impl log::Log for Relay {
             if known || crate::program::heard(r.target(), &text) {
                 return;
             }
-            self.hub.say(Note { kind, from, text });
+            self.hub.say(Note {
+                from,
+                ..Note::new(kind, text)
+            });
         }
     }
 

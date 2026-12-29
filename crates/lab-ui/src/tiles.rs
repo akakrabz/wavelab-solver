@@ -158,6 +158,7 @@ impl Tiles {
 
     /// Take what the threads have finished; tell them what is seen now.
     pub fn update(&mut self, ctx: &egui::Context, view: View, scale: Scale) {
+        profiling::scope!("tiles: choose");
         let mut w = self.shared.lock();
         w.look(view, scale);
         let news = std::mem::take(&mut w.news);

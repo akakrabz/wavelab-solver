@@ -55,6 +55,7 @@ pub fn integrate(
     done: &(dyn Fn(usize) + Sync),
     stop: &Stop,
 ) -> Result<Near, String> {
+    profiling::scope!("matrix: near pairs");
     let pairs = Pairs::new(k);
     let add = |s: u32, t: u32, e: [[C64; 3]; 3]| {
         for (j, &column) in shape.corners[t as usize].iter().enumerate() {

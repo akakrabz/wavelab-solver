@@ -115,6 +115,7 @@ pub fn share<T: Send>(out: &mut [T], piece: usize, work: impl Fn(usize, &mut [T]
     let parts = Mutex::new(out.chunks_mut(piece).enumerate());
     let next = || parts.lock().unwrap_or_else(PoisonError::into_inner).next();
     let run = || {
+        profiling::scope!("one thread of many");
         while let Some((i, part)) = next() {
             work(i * piece, part);
         }
@@ -129,6 +130,7 @@ pub fn share<T: Send>(out: &mut [T], piece: usize, work: impl Fn(usize, &mut [T]
 
 /// Pressure at each point, Pa.
 pub fn pressures(beam: &Beam, points: &[V3]) -> Vec<C32> {
+    profiling::scope!("sound at points");
     let disc = beam.disc();
     let mut out = vec![C32::default(); points.len()];
     share(&mut out, BLOCK, |start, out| {
@@ -144,6 +146,7 @@ pub fn pressures(beam: &Beam, points: &[V3]) -> Vec<C32> {
 
 /// Far-field strengths towards unit vectors, Pa·m, as `Beam::far`.
 pub fn strengths(beam: &Beam, towards: &[V3]) -> Vec<C32> {
+    profiling::scope!("far field");
     let turns = beam.k / std::f64::consts::TAU;
     let mut out = vec![C32::default(); towards.len()];
     share(&mut out, BLOCK, |start, out| {
@@ -231,6 +234,7 @@ impl Grid {
 
 /// Mean of |p|² in every dot, by `samples` of each. Returns when done.
 pub fn power(beam: &Beam, grid: &Grid, samples: usize) -> Vec<f32> {
+    profiling::scope!("beam map");
     let disc = beam.disc();
     let mut out = vec![0.0; grid.nu * grid.nv];
     share(&mut out, grid.nu.max(1), |start, out| {
@@ -332,6 +336,7 @@ impl Shared {
     }
 
     fn work(&self, beam: &Beam, grid: &Grid, samples: usize) {
+        profiling::scope!("beam map");
         let (disc, n) = (beam.disc(), grid.nu);
         let mut row = vec![C32::default(); n];
         // rows far apart come after each other: the whole picture sharpens at once

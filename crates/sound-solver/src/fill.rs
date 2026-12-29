@@ -351,6 +351,7 @@ pub(crate) fn matrix(
     stop: &Stop,
     done: &mut dyn FnMut(usize),
 ) -> Result<(), String> {
+    profiling::scope!("matrix on the card");
     fine(shape, k)?;
     let n = shape.nodes;
     let mut tables = Tables::new(shape, near);

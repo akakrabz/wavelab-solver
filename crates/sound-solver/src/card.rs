@@ -442,6 +442,7 @@ impl Card {
     ///
     /// On an error `work` holds its finished columns and the untouched rest.
     pub fn factor(&self, work: &mut Work, watch: &Watch) -> Result<(), String> {
+        profiling::scope!("factorise on the card");
         let n = work.n;
         let wide = block(n).min(n);
         let buffers = [self.driver.pinned(n * wide)?, self.driver.pinned(n * wide)?];

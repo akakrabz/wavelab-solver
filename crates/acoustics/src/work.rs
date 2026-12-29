@@ -307,6 +307,7 @@ pub(crate) fn solve(
     tell: &(dyn Fn(Progress) + Sync),
     stop: &Stop,
 ) -> Result<Solved, String> {
+    profiling::scope!("solve");
     let begun = Instant::now();
     let step = |step, done| tell(Progress { step, done });
     let scene = &inputs.scene;
@@ -314,7 +315,10 @@ pub(crate) fn solve(
         return Err("There is no microphone to solve for. Add one first.".into());
     }
     step(Step::Mesh, 0.0);
-    let mesh = Arc::new(parts::mesh(scene, &inputs.detail)?);
+    let mesh = {
+        profiling::scope!("mesh");
+        Arc::new(parts::mesh(scene, &inputs.detail)?)
+    };
     stop.check()?;
     let options = Options {
         method: inputs.method,

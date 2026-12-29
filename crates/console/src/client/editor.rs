@@ -49,7 +49,7 @@ impl Editor {
 
     pub fn prompt(&self) -> String {
         match &self.search {
-            None => "> ".into(),
+            None => "❯ ".into(),
             Some(search) if search.hit.is_none() && !search.text.is_empty() => {
                 format!("not found \"{}\": ", search.text)
             }
@@ -132,7 +132,12 @@ impl Editor {
             }
             Key::Up | Key::Ctrl('p') => self.older(),
             Key::Down | Key::Ctrl('n') => self.newer(),
-            Key::Ctrl(_) | Key::Alt(_) | Key::Esc => {}
+            Key::Ctrl(_)
+            | Key::Alt(_)
+            | Key::Esc
+            | Key::Ground(_)
+            | Key::Row(_)
+            | Key::Kitty(_) => {}
         }
         Act::Edited
     }
@@ -409,7 +414,7 @@ mod tests {
         editor.press(Key::Esc);
         assert_eq!(
             (editor.prompt(), shown(&editor)),
-            ("> ".into(), "dr|".into())
+            ("❯ ".into(), "dr|".into())
         );
 
         editor.press(Key::Ctrl('r'));
@@ -418,7 +423,7 @@ mod tests {
         editor.press(Key::End);
         assert_eq!(
             (editor.prompt(), shown(&editor)),
-            ("> ".into(), "set line.z0 75|".into())
+            ("❯ ".into(), "set line.z0 75|".into())
         );
         editor.press(Key::Ctrl('r'));
         typed(&mut editor, "sav");

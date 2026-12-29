@@ -19,7 +19,7 @@ use super::{plain, session};
 use crate::complete::tests::ASLEEP;
 use crate::table::tests::TABLE;
 use crate::wire::{encode, Tell};
-use crate::{Hub, Job, Kind, Note};
+use crate::{Hub, Job, Kind, Load, Note};
 
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -128,6 +128,8 @@ impl Window {
                 output: own.as_fd(),
                 look,
                 history,
+                logo: &[],
+                patience: Duration::ZERO,
                 inside,
             };
             session::run(&socket, setup)
@@ -149,6 +151,7 @@ impl Window {
             .env("CONSOLE_TEST_SOCKET", socket)
             .env("XDG_STATE_HOME", &state)
             .env("TERM", "xterm")
+            .env("LANG", "C.UTF-8")
             .env("PS1", "$ ")
             .stdin(end())
             .stdout(end())
@@ -168,12 +171,44 @@ impl Window {
         }
     }
 
-    /// Rows without blank ends.
+    /// Rows as they are, without blank ends, and whether the last one is the bar.
+    fn raw(&self) -> (Vec<String>, bool) {
+        let screen = self.screen.lock().unwrap();
+        let screen = screen.screen();
+        let (_, columns) = screen.size();
+        let rows = screen.rows(0, columns).map(|row| row.trim_end().to_owned());
+        let mut rows: Vec<String> = rows.collect();
+        while rows.last().is_some_and(String::is_empty) {
+            rows.pop();
+        }
+        // it begins with a name on a ground of its own
+        let first = rows
+            .len()
+            .checked_sub(1)
+            .and_then(|at| screen.cell(at as u16, 0));
+        let bar = first.is_some_and(|cell| cell.bgcolor() != vt100::Color::Default);
+        (rows, bar)
+    }
+
+    /// The words: without the bar, blank rows and the signs in front, but for that of a command.
     fn rows(&self) -> Vec<String> {
-        let text = self.screen.lock().unwrap().screen().contents();
-        text.lines()
-            .map(|line| line.trim_end().to_owned())
-            .collect()
+        let (mut rows, bar) = self.raw();
+        if bar {
+            rows.pop();
+        }
+        let plain = |row: String| match row.chars().next() {
+            Some('❯' | '›') => row.replacen(['❯', '›'], ">", 1),
+            Some('▎' | '✔' | '▲' | '✖' | '◆' | '⋯') => row.chars().skip(2).collect(),
+            Some(' ') => row.strip_prefix("  ").unwrap_or(&row).to_owned(),
+            _ => row,
+        };
+        let rows = rows.into_iter().filter(|row| !row.is_empty());
+        rows.map(plain).collect()
+    }
+
+    fn bar(&self) -> Option<String> {
+        let (mut rows, bar) = self.raw();
+        rows.pop().filter(|_| bar)
     }
 
     fn written(&self) -> String {
@@ -211,7 +246,9 @@ impl Window {
         }
     }
 
+    /// Wait for these words in a row of their own. Commands lose the signs around them.
     fn see(&self, row: &str) -> Vec<String> {
+        let row = &row.replace('`', "");
         self.until(row, |rows| rows.iter().any(|line| line == row))
     }
 
@@ -299,7 +336,7 @@ fn a_line_and_its_answer() {
         window.rows(),
         [
             "Wavelab Solver 0.1.0",
-            "`help` lists the commands, Tab completes names and files.",
+            "help lists the commands, Tab completes names",
             "Ready.",
             ">"
         ]
@@ -307,11 +344,10 @@ fn a_line_and_its_answer() {
     window.press("load a.s2p\r");
     let job = job(&hub);
     assert_eq!(job.line, "load a.s2p");
-    // no prompt while it runs
     window.see("> load a.s2p");
     hub.say(palace(Kind::Out, "one\ntwo\n"));
     let rows = window.see("palace │ two");
-    assert_eq!(rows.last().unwrap(), "palace │ two");
+    assert_eq!(rows[rows.len() - 2..], ["palace │ two", ">"]);
     job.done(true);
     window.prompt("");
     assert_eq!(count(&window.rows(), "> load a.s2p"), 1);
@@ -319,6 +355,123 @@ fn a_line_and_its_answer() {
     window.press("\r  \r# note\r");
     window.see("> # note");
     assert!(hub.next().is_none());
+}
+
+/// What a person sees, signs, bar and all.
+#[test]
+fn the_whole_window() {
+    let hub = hub();
+    hub.set_open("line");
+    hub.set_title("filter");
+    hub.set_meter(|| Load {
+        cpu: 37.4,
+        gpu: None,
+        memory: 3 << 30,
+        ahead: 0,
+    });
+    let Some(window) = Window::open(hub.path(), 60, None) else {
+        return;
+    };
+    window.prompt("");
+    let until = |what: &str| {
+        let has = |_: &[String]| window.bar().is_some_and(|bar| bar.contains(what));
+        window.until(what, has);
+        window.bar().unwrap()
+    };
+    let bar = until("cpu 37 %");
+    assert!(bar.starts_with(" line   filter  "), "{bar}");
+    let clock = bar.rsplit_once("3.0 GB  ").unwrap().1;
+    assert_eq!((clock.len(), clock.find(':')), (5, Some(2)), "{bar}");
+
+    window.press("solve\r");
+    let solve = job(&hub);
+    hub.say(Note::new(Kind::Progress, "Solving: matrix 40 %"));
+    let bar = until("0:00  40 %");
+    assert!(bar.contains(" solve  "), "{bar}");
+    assert!(window.raw().0.contains(&"⋯ Solving: matrix".to_owned()));
+    // a slider is dragged, and somebody looks at another tab
+    for z0 in 50..90 {
+        hub.push(format!("set line.z0 {z0}"));
+        hub.next().unwrap().done(true);
+    }
+    hub.set_open("smith");
+    hub.say(Note::new(Kind::Warn, "It is hot."));
+    hub.say(Note::new(Kind::Good, "Solved."));
+    solve.done(true);
+    until("smith");
+    let (rows, _) = window.raw();
+    let end = [
+        "",
+        "❯ solve",
+        "› set line.z0 89",
+        "▲ It is hot.",
+        "✔ Solved.",
+        "❯",
+    ];
+    assert_eq!(rows[rows.len() - 7..rows.len() - 1], end);
+
+    // what matters less goes first
+    window.resize(24);
+    let bar = until("cpu 37 %  ");
+    assert!(!bar.contains("filter"), "{bar}");
+}
+
+/// The answers of a terminal that has some.
+#[test]
+fn what_the_terminal_tells() {
+    let hub = hub();
+    let Some(window) = Window::open(hub.path(), 60, None) else {
+        return;
+    };
+    window.prompt("");
+    let asked = |what: &str| window.written().matches(what).count();
+    assert_eq!(asked("\x1b]11;?"), 1);
+    window.until("the question", |_| asked("\x1b[6n") > 0);
+    // light, and the prompt is in the third row of 24
+    window.press("\x1b]11;rgb:ffff/ffff/ffff\x1b\\\x1b[3;3R");
+    window.until("the last row", |_| window.raw().0.len() == 24);
+    let band = |row: u16| {
+        let screen = window.screen.lock().unwrap();
+        let cell = screen.screen().cell(row, 59).unwrap();
+        cell.bgcolor()
+    };
+    window.until("the ground of the prompt", |_| {
+        ![band(22), band(23)].contains(&vt100::Color::Default)
+    });
+    window.press("a\r");
+    let a = job(&hub);
+    window.until("a hint", |rows| rows.last().unwrap() == "> Ctrl+C stops it");
+    a.done(true);
+    window.prompt("");
+}
+
+#[test]
+fn a_text_to_read() {
+    let hub = hub();
+    let Some(window) = Window::open(hub.path(), 40, None) else {
+        return;
+    };
+    window.prompt("");
+    let text =
+        "TITLE · 1 of 2\nHeading\n\n  See  A line that is too long for one row.\n\n  `demo next`";
+    hub.say(Note::new(Kind::Guide, text));
+    hub.say(Note::new(Kind::Out, "Then"));
+    window.see("Then");
+    let (rows, _) = window.raw();
+    let shown = [
+        "",
+        "◆ TITLE · 1 of 2",
+        "  Heading",
+        "",
+        "  See  A line that is too long for one",
+        "       row.",
+        "",
+        "  demo next",
+        "",
+        "▎ Then",
+        "❯",
+    ];
+    assert_eq!(rows[3..rows.len() - 1], shown);
 }
 
 #[test]
@@ -435,9 +588,6 @@ fn echoes_go_to_the_others() {
         assert_eq!(count(&rows, "> save"), 1, "{rows:?}");
         assert_eq!(count(&rows, "> bench quick"), 1, "{rows:?}");
     }
-    // the one that waits has no prompt, the other has
-    assert_eq!(one.last(), "end");
-    assert_eq!(two.last(), ">");
     from_button.done(true);
     from_one.done(true);
     one.prompt("");
@@ -461,7 +611,7 @@ fn progress_stays_in_one_place() {
     window.see("palace │ step 60");
     // above the prompt, below the output
     window.until("the end", |rows| {
-        rows.ends_with(&["Solving 60 %".into(), "> ab".into()])
+        rows.ends_with(&["Solving".into(), "> ab".into()])
     });
     assert_eq!(
         window
@@ -503,12 +653,12 @@ fn progress_of_others_fades() {
     let hub = hub();
     hub.push("bench");
     let job = job(&hub);
-    hub.say(Note::new(Kind::Progress, "Testing 10 %"));
+    hub.say(Note::new(Kind::Progress, "Testing 10 of 90"));
     let Some(window) = Window::open(hub.path(), 80, None) else {
         return;
     };
     window.prompt("");
-    window.see("Testing 10 %");
+    window.see("Testing 10 of 90");
     hub.say(Note::new(Kind::Warn, "Stopped."));
     job.done(false);
     window.see("Stopped.");
@@ -536,7 +686,7 @@ fn progress_leaves_nothing_behind() {
     one.press("usage live\r");
     let live = job(&hub);
     let report = |n: usize| {
-        let text = format!("Processor {n} %");
+        let text = format!("Processor {n} of 90");
         hub.say(Note::new(Kind::Progress, text.clone()));
         one.see(&text);
         two.see(&text);
@@ -783,7 +933,7 @@ fn many_lines_pasted() {
         job.done(true);
     }
     window.until("nothing but lines", |rows| {
-        rows.len() == 24 && rows.iter().all(|row| row.starts_with("> set"))
+        rows.len() == 23 && rows.iter().all(|row| row.starts_with("> set"))
     });
     window.prompt(last);
 
@@ -794,7 +944,7 @@ fn many_lines_pasted() {
         rows.iter().any(|row| row.starts_with("199 waiting"))
     });
     window.press("\x03");
-    window.see("Stopping… The 199 lines that waited will");
+    window.see("Stopping… The 199 lines that waited");
     first.done(false);
     window.prompt("");
     assert!(hub.next().is_none());
@@ -884,16 +1034,16 @@ fn a_locale_without_utf8() {
         return;
     };
     window.prompt("");
-    window.see("50 Ohm -> 75 Ohm, ###=.. 60 % of 10^-3");
+    window.see("x 50 Ohm -> 75 Ohm, ###=.. 60 % of 10^-3");
     window.press("bench\r");
     let long = job(&hub);
     hub.say(palace(Kind::Progress, &"Ω ".repeat(40)));
     window.until("a short row", |rows| {
-        rows.last()
-            .is_some_and(|row| row.starts_with("palace | Ohm Ohm") && row.ends_with("..."))
+        rows.iter()
+            .any(|row| row.starts_with(". palace | Ohm Ohm") && row.ends_with("..."))
     });
     window.press("a\rb\r\x03");
-    window.see("Stopping... The 2 lines that waited will");
+    window.see("| Stopping... The 2 lines that waited");
     long.done(false);
     window.prompt("");
     window.press(&"0123456789".repeat(100));
@@ -924,7 +1074,7 @@ fn what_was_said_before_can_be_read() {
     for text in ["Could not open a.wavelab", "50 ohm", "warning: hot"] {
         let line = |text: &str, part: &str| {
             let line = text.lines().rfind(|line| line.contains(part)).unwrap();
-            line.rsplit_once("\x1b[J")
+            line.rsplit_once(['\x07', 'J'])
                 .map_or(line, |(_, line)| line)
                 .trim_end()
                 .to_owned()
@@ -938,7 +1088,8 @@ fn what_was_said_before_can_be_read() {
         if codes.contains(|c: char| !c.is_ascii_digit() && c != ';') {
             continue;
         }
-        let fixed = codes.trim_start_matches("1;").starts_with("38;5;");
+        let codes = codes.trim_start_matches("1;");
+        let fixed = codes.starts_with("38;5;") || codes.starts_with("48;5;");
         assert!(fixed || ["0", "1"].contains(&codes), "{codes}");
     }
 }
@@ -1405,7 +1556,7 @@ fn a_script_and_a_crash() {
     assert_eq!(out, b"last words\n");
     dying.join().unwrap();
     fs::remove_file(&path).unwrap();
-    let error = super::run(&path).unwrap_err();
+    let error = super::run(&path, &[]).unwrap_err();
     assert!(
         error.to_string().contains("Start the app first."),
         "{error}"
@@ -1484,7 +1635,7 @@ fn a_pipe_that_is_no_text() {
 #[ignore = "run by other tests as a process with a terminal of its own"]
 fn child() {
     if let Some(socket) = std::env::var_os("CONSOLE_TEST_SOCKET") {
-        super::run(Path::new(&socket)).unwrap();
+        super::run(Path::new(&socket), &[]).unwrap();
     }
 }
 

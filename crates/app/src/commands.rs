@@ -72,16 +72,17 @@ const COMMANDS: &[Command] = &[
         &[TAB, Arg::Free("NUMBER")],
         "Uses the open tab if none is named. A part of the title works too.\n\
          Examples: example 2, example line short"),
-    command("demo", &["demos"], LAB, "demo [NAME|TAB|next|back|random|end]", "Open a ready scene, or list them all",
+    command("demo", &["demos"], LAB, "demo [NAME|TAB|next|back|random|commands|end]", "Open a ready scene, or list them all",
         &[Arg::List("demo")],
         "Alone: all demos by tab. With a tab: those of that tab. A part of the title works too.\n\
-         The lines above the scene say what to see, why it is so, and what to try.\n\
+         The console says what to see, why it is so, and what to try.\n\
+         `demo commands` lists what the scene is made of.\n\
          `demo end` brings back what was open before the demos, and your own theme and look.\n\
          Examples: demo line, demo next, demo random"),
     command("lesson", &["lessons", "guide"], LAB, "lesson [NAME|TAB|next|back|show|end]", "Open a lesson of the guide, or list them all",
         &[Arg::List("lesson")],
         "Alone: all lessons by tab. With a tab: its first lesson. A part of the title works too.\n\
-         The lines above the scene say what to do; `lesson show` does it for you.\n\
+         The console says what to do; `lesson show` does it for you.\n\
          `lesson end` brings back what was open before, and your own theme and look.\n\
          Examples: lesson smith, lesson smith/2, lesson next"),
     command("get", &["show"], LAB, "get [SETTING]", "Print settings",
@@ -134,9 +135,13 @@ const COMMANDS: &[Command] = &[
     command("usage", &["top"], MACHINE, "usage [live [SECONDS]]", "What this app uses: processor, memory, graphics card",
         &[Arg::One(&["live"]), Arg::Free("SECONDS")],
         "`usage live` keeps reading until Ctrl+C."),
-    command("performance", &["perf"], MACHINE, "performance [SECONDS]", "Time the drawing: frames per second and the longest pause",
-        &[Arg::Free("SECONDS")],
-        "Draws as fast as the screen allows for 2 seconds, or for SECONDS, and measures the open tab."),
+    command("performance", &["perf"], MACHINE, "performance [SECONDS [FILE] | start | stop [FILE]]", "Time the drawing, and record what every thread does",
+        &[Arg::One(&["start", "stop"]), Arg::File(&["pftrace"]), Arg::One(&["--replace"])],
+        "Alone or with SECONDS: draws as fast as the screen allows, and tells what took the time.\n\
+         With FILE it also saves a trace of all threads and the graphics card, for https://ui.perfetto.dev.\n\
+         `performance start` records until `performance stop`, for example during a solve.\n\
+         A trace that exists is kept unless you add --replace.\n\
+         Examples: performance 5, performance 5 beam.pftrace, performance stop solve.pftrace"),
     command("system", &["sys"], MACHINE, "system", "What this computer has: processor, memory, graphics card",
         &[], ""),
     command("benchmark", &["bench"], MACHINE, "benchmark [quick|normal|full] [cpu|gpu]", "Time the field solver on processor and graphics card",

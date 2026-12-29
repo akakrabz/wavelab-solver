@@ -62,6 +62,7 @@ impl Dense {
     ) -> Result<Factor, String> {
         static BUSY: Mutex<()> = Mutex::new(());
         let _one = stop.turn(&BUSY)?;
+        profiling::scope!("factorise");
         pool().install(|| self.run(options, progress, stop))
     }
 
@@ -243,6 +244,7 @@ impl Work {
 
     /// Factorise the next `width` columns, which are up to date.
     pub fn block(&mut self, width: usize) -> Result<(), String> {
+        profiling::scope!("factorise: columns");
         let (n, from) = (self.n, self.done());
         let to = from + width;
         let columns = &mut self.a[from * n..to * n];
@@ -263,6 +265,7 @@ impl Work {
 
     /// Bring everything right of the finished columns up to date with columns `from..done`.
     fn update(&mut self, from: usize, watch: &Watch) -> Result<(), String> {
+        profiling::scope!("factorise: update");
         let (n, to) = (self.n, self.done());
         let (width, below) = (to - from, n - to);
         let (left, mut right) = self.a.split_at_mut(to * n);

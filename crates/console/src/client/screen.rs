@@ -1,4 +1,4 @@
-//! What a terminal shows: output above, progress and prompt below.
+//! What a terminal shows: output above; the newest line, progress, prompt and bar below.
 
 use std::io;
 use std::os::fd::BorrowedFd;
@@ -7,16 +7,50 @@ use std::time::{Duration, Instant};
 use rustix::event::{poll, PollFd, PollFlags};
 use rustix::io::Errno;
 
-use super::look::{Look, Palette, Resize};
+use super::bar::{self, Status};
+use super::look::{Look, Resize};
+use super::picture::Picture;
+use super::style::{command, Ground, Ink, Rgb, Row, Theme};
 use crate::text::{cell, cells, clean, fit, shared, shorten, wrap};
 use crate::{Kind, Note};
 
 pub struct Screen<'a> {
     out: BorrowedFd<'a>,
     look: Look,
+    /// Of `look`, or one whose colours are not used.
+    theme: Theme,
     buf: String,
+    /// The last line of the output. It stands out until the next one comes.
+    newest: Option<Line>,
+    /// What the row above it is.
+    before: Before,
     progress: Option<Progress>,
     live: Option<Live>,
+    /// Can this terminal show pictures? And how many it was shown.
+    pictures: bool,
+    shown: u32,
+    /// A command was marked, but not where its output begins.
+    marked: bool,
+    /// Is the bar where it belongs, in the last row of the window?
+    settled: Place,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Before {
+    /// Nothing, or a row left free.
+    Air,
+    Command,
+    Output,
+    /// A text that wants room below it.
+    Guide,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    Unknown,
+    /// The terminal was asked where the cursor is, and nothing has moved since.
+    Asked,
+    Known,
 }
 
 struct Progress {
@@ -27,31 +61,77 @@ struct Progress {
     mixed: bool,
 }
 
+/// A line of the output, before it is fitted to the window.
+#[derive(Clone)]
+struct Line {
+    /// In the first two columns.
+    mark: String,
+    tone: Ink,
+    ink: Ink,
+    text: String,
+    shape: Shape,
+    link: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Shape {
+    /// Words between backticks are commands.
+    Text,
+    Title,
+    /// `guide`: of a text to read.
+    Head {
+        guide: bool,
+    },
+    /// Two columns: a name, then a number or words about it.
+    Number,
+    Words,
+    /// Of a [`Kind::Guide`]; a word in front may say what the line is about.
+    Guide,
+    /// Of a program: left as it is. Holds the length of its name in front.
+    Program(usize),
+    /// `own`: typed here.
+    Command {
+        own: bool,
+    },
+}
+
 /// The rows below the output, which are drawn again and again.
 #[derive(PartialEq)]
 struct Live {
-    /// One row each: progress, and lines that wait.
-    above: Vec<String>,
+    /// One row each, with its columns.
+    above: Vec<(String, usize)>,
+    /// How many of them are the newest line of the output.
+    newest: usize,
+    /// Prompt and what is typed, or what stands in for it.
     line: String,
-    /// Cursor in bytes.
+    /// The same with colours.
+    painted: String,
+    /// Cursor in bytes of `line`.
     at: usize,
-    /// Beginning of `line` in the prompt's colour.
-    prompt: usize,
-    /// Columns when it was drawn.
-    width: usize,
+    bar: Option<String>,
+    /// Columns and rows of the window when it was drawn.
+    size: (usize, usize),
 }
 
-/// What a text is, for its colour.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Tone {
-    Plain,
-    Bold,
-    Prompt,
-    Dim,
-    Good,
-    Warn,
-    Error,
+/// What is to stand below the output.
+#[derive(Default)]
+pub struct Below<'a> {
+    /// The lines that wait.
+    pub queue: Option<String>,
+    /// Its sign, the line and the cursor in bytes.
+    pub prompt: Option<(&'a str, &'a str, usize)>,
+    /// In an empty prompt.
+    pub hint: &'a str,
+    pub bar: Option<Status<'a>>,
 }
+
+/// Columns of a text that is read with ease.
+const READ: usize = 92;
+/// Stands for a backtick, and has no width.
+const MARK: char = '\u{200b}';
+/// In front of output.
+const BLANK: &str = "  ";
+const TAB: usize = 8;
 
 /// Keeps the title there was; terminals without a pile of titles ignore it.
 const TITLE_KEEP: &str = "\x1b[22;2t";
@@ -59,6 +139,13 @@ const TITLE_KEEP: &str = "\x1b[22;2t";
 pub const TITLE_BACK: &str = "\x1b]2;\x07\x1b[23;2t";
 /// Longest title in columns.
 const TITLE: usize = 80;
+/// Asks for the colour of the background, for the version, and for the place of the cursor.
+const ASK_GROUND: &str = "\x1b]11;?\x1b\\";
+const ASK_VERSION: &str = "\x1b[>q";
+/// Marks of a shell: here begins a line to type in, or what it says.
+const MARK_LINE: &str = "\x1b]133;A\x07";
+const MARK_OUTPUT: &str = "\x1b]133;C\x07";
+const ASK_PLACE: &str = "\x1b[6n";
 
 /// Prefix of a program's lines.
 pub fn source(note: &Note) -> String {
@@ -73,6 +160,180 @@ pub fn lines(note: &Note) -> Vec<String> {
     let text = clean(&note.text);
     let text = text.strip_suffix('\n').unwrap_or(&text);
     text.split('\n').map(str::to_owned).collect()
+}
+
+/// Tabs as blanks.
+fn expand(text: &str) -> String {
+    if !text.contains('\t') {
+        return text.to_owned();
+    }
+    let mut out = String::new();
+    let mut column = 0;
+    for c in text.chars() {
+        let wide = match c {
+            '\t' => TAB - column % TAB,
+            c => cell(c),
+        };
+        match c {
+            '\t' => out += &" ".repeat(wide),
+            c => out.push(c),
+        }
+        column += wide;
+    }
+    out
+}
+
+/// A text that ends with the share that is done, `Solving: matrix 44 %`, in its two parts.
+///
+/// A bar in it goes: the last row has one.
+fn percent(text: &str) -> Option<(String, f32)> {
+    let front = text.trim_end().strip_suffix('%')?.trim_end();
+    let digits = |c: char| c.is_ascii_digit() || c == '.';
+    let (rest, number) = front.split_at(front.trim_end_matches(digits).len());
+    let number: f32 = number.parse().ok()?;
+    let blocks = |c: char| "█▉▊▋▌▍▎▏░".contains(c);
+    let words = rest.split_whitespace();
+    let words: Vec<&str> = words.filter(|it| !it.chars().all(blocks)).collect();
+    (number <= 100.0).then(|| (words.join(" "), number))
+}
+
+/// Where the second of two columns begins.
+fn columns(line: &str) -> Option<usize> {
+    let lead = line.len() - line.trim_start_matches(' ').len();
+    let gap = lead + line[lead..].find(BLANK)?;
+    let rest = line[gap..].trim_start_matches(' ');
+    (!rest.is_empty()).then(|| line.len() - rest.len())
+}
+
+/// How the lines of a longer output are meant.
+fn shapes(lines: &[String]) -> Vec<Shape> {
+    let number = |line: &&String| {
+        let digits = |c: char| c.is_ascii_digit() || "-−+±∞".contains(c);
+        columns(line).is_some_and(|at| line[at..].starts_with(digits))
+    };
+    let pairs = lines.iter().filter(|line| columns(line).is_some()).count();
+    let shape = match 2 * lines.iter().filter(number).count() >= pairs {
+        true => Shape::Number,
+        false => Shape::Words,
+    };
+    let inner = |line: &String| line.starts_with(BLANK);
+    let lead = |line: &String| line.len() - line.trim_start_matches(' ').len();
+    // a name too long for its column has a line of its own
+    let long = |n: usize| {
+        let next = lines.get(n + 1).map_or(0, lead);
+        next > lead(&lines[n]) + 8
+    };
+    let shapes = lines
+        .iter()
+        .enumerate()
+        .map(|(n, line)| match columns(line) {
+            Some(_) if pairs > 1 => shape,
+            None if pairs > 1 && long(n) => shape,
+            None if !inner(line) && lines.get(n + 1).is_some_and(inner) => {
+                Shape::Head { guide: false }
+            }
+            _ => Shape::Text,
+        });
+    shapes.collect()
+}
+
+impl Line {
+    fn new(ink: Ink, text: impl Into<String>) -> Self {
+        Self {
+            mark: BLANK.into(),
+            tone: Ink::Accent,
+            ink,
+            text: text.into(),
+            shape: Shape::Text,
+            link: None,
+        }
+    }
+
+    fn mark(mut self, tone: Ink, mark: &str) -> Self {
+        (self.tone, self.mark) = (tone, format!("{mark} "));
+        self
+    }
+
+    fn shape(mut self, shape: Shape) -> Self {
+        self.shape = shape;
+        self
+    }
+
+    fn is_typed(&self) -> bool {
+        self.shape == Shape::Command { own: true }
+    }
+
+    /// The setting that a command changes.
+    fn setting(&self) -> Option<&str> {
+        let own = matches!(self.shape, Shape::Command { own: false });
+        let rest = self.text.strip_prefix("set ").filter(|_| own)?;
+        rest.split(' ').next()
+    }
+
+    /// Rows for a window with `width` columns. A program's line and a command may be longer.
+    fn rows(&self, width: usize, colours: bool) -> Vec<Row> {
+        let mark = || Row::new(self.tone, self.mark.clone());
+        let front = |row: usize| match row {
+            0 => mark(),
+            _ => Row::new(Ink::Text, " ".repeat(cells(&self.mark))),
+        };
+        let mut rows = match self.shape {
+            Shape::Command { own } => vec![Row::default()
+                .bold(self.tone, self.mark.clone())
+                .join(command(&self.text, own))],
+            Shape::Program(name) => {
+                let (name, text) = self.text.split_at(name);
+                vec![mark().add(Ink::Dim, name).add(self.ink, text)]
+            }
+            _ => self.prose(width, colours, front),
+        };
+        for row in &mut rows {
+            row.link.clone_from(&self.link);
+        }
+        rows
+    }
+
+    fn prose(&self, width: usize, colours: bool, front: impl Fn(usize) -> Row) -> Vec<Row> {
+        let width = match self.shape {
+            Shape::Guide => width.min(READ),
+            _ => width,
+        };
+        let room = width.saturating_sub(cells(&self.mark)).max(1);
+        // a sign without its partner is only a sign
+        let pairs = colours && self.text.matches('`').count().is_multiple_of(2);
+        let marked = match pairs {
+            // these take no room, so the lines end where they would without them
+            true => self.text.replace('`', &MARK.to_string()),
+            false => self.text.clone(),
+        };
+        let head = match self.shape {
+            Shape::Guide => columns(&marked).unwrap_or(0),
+            Shape::Number | Shape::Words => columns(&marked).unwrap_or(marked.len()),
+            _ => 0,
+        };
+        let mut inside = false;
+        let mut rows = Vec::new();
+        for (at, line) in wrap(&marked, room).iter().enumerate() {
+            let mut row = front(at);
+            let (head, rest) = line.split_at(if at == 0 { head } else { 0 });
+            row = match self.shape {
+                Shape::Number => row.add(Ink::Dim, head),
+                Shape::Words => row.add(Ink::Accent, head),
+                _ => row.bold(Ink::Text, head),
+            };
+            for (n, part) in rest.split(MARK).enumerate() {
+                inside ^= n > 0;
+                row = match self.shape {
+                    _ if inside => row.add(Ink::Accent, part),
+                    Shape::Title => row.bold(Ink::Accent, part),
+                    Shape::Head { .. } => row.bold(Ink::Text, part),
+                    _ => row.add(self.ink, part),
+                };
+            }
+            rows.push(row);
+        }
+        rows
+    }
 }
 
 /// Cursor and end as row and column, for text that starts at the left edge.
@@ -113,16 +374,34 @@ fn clip(line: &str, at: usize, room: usize, cut: &str) -> (String, usize) {
 }
 
 impl Live {
+    /// Rows from the cursor to the last.
+    fn below(&self) -> usize {
+        let (cursor, end) = place(&self.line, self.at, self.size.0);
+        end.0 - cursor.0 + usize::from(self.bar.is_some())
+    }
+
+    /// Everything but the bar.
+    fn stands(&self, other: &Self) -> bool {
+        (&self.above, &self.painted, self.at, self.size)
+            == (&other.above, &other.painted, other.at, other.size)
+            && self.bar.is_some() == other.bar.is_some()
+    }
+
     /// Rows from its first to the cursor, in a window that may have changed since.
     fn height(&self, width: usize, resize: Resize) -> usize {
         let above = |width: usize| -> usize {
-            let rows = self.above.iter().map(|row| cells(row).max(1));
+            let rows = self.above.iter().map(|row| row.1.max(1));
             rows.map(|cells| cells.div_ceil(width)).sum()
         };
         let line = |width: usize| place(&self.line, self.at, width);
-        let old = line(self.width);
-        if width == self.width || resize == Resize::Cuts {
-            return above(self.width) + old.0 .0;
+        let old = line(self.size.0);
+        if resize == Resize::Marked {
+            let newest = self.above[..self.newest].iter();
+            let newest: usize = newest.map(|row| row.1.max(1).div_ceil(width)).sum();
+            return newest + self.above.len() - self.newest + old.0 .0;
+        }
+        if width == self.size.0 || resize == Resize::Cuts {
+            return above(self.size.0) + old.0 .0;
         }
         // the last row was full, and the cursor went on with a newline
         let below = old.1 .1 == 0 && !self.line.is_empty() && self.at == self.line.len();
@@ -133,8 +412,8 @@ impl Live {
             Resize::Wraps => above(width) + line(width).0 .0,
             Resize::Folds => above(width),
             // rows may stay that should go, but no output is lost
-            _ if below => above(self.width) + whole.min(old.0 .0),
-            _ => above(self.width),
+            _ if below => above(self.size.0) + whole.min(old.0 .0),
+            _ => above(self.size.0),
         }
     }
 }
@@ -143,10 +422,17 @@ impl<'a> Screen<'a> {
     pub fn new(out: BorrowedFd<'a>, look: Look) -> Self {
         Self {
             out,
+            theme: look.theme.clone().unwrap_or(Theme::guess(None, false)),
             look,
             buf: String::new(),
+            newest: None,
+            before: Before::Air,
             progress: None,
             live: None,
+            pictures: false,
+            shown: 0,
+            marked: false,
+            settled: Place::Unknown,
         }
     }
 
@@ -159,28 +445,26 @@ impl<'a> Screen<'a> {
         })
     }
 
-    fn paint(&self, tone: Tone, text: &str) -> String {
-        let Some(palette) = self.look.palette else {
-            return text.to_owned();
+    fn colours(&self) -> bool {
+        self.look.theme.is_some()
+    }
+
+    /// The same in letters that the terminal has.
+    fn letters(&self, mut row: Row) -> Row {
+        for piece in &mut row.pieces {
+            piece.text = self.look.show(&piece.text).into_owned();
+        }
+        row
+    }
+
+    /// The bytes for a row, and its columns.
+    fn paint(&self, row: &Row, ground: Ground, width: usize) -> (String, usize) {
+        let row = self.letters(row.clone());
+        let painted = match self.colours() {
+            true => self.theme.paint(&row, ground, width),
+            false => row.text(),
         };
-        let Palette {
-            prompt,
-            dim,
-            good,
-            warn,
-            error,
-        } = *palette;
-        let codes = match tone {
-            _ if text.is_empty() => return String::new(),
-            Tone::Plain => return text.to_owned(),
-            Tone::Bold => "1".to_owned(),
-            Tone::Prompt => format!("1;38;5;{prompt}"),
-            Tone::Dim => format!("38;5;{dim}"),
-            Tone::Good => format!("38;5;{good}"),
-            Tone::Warn => format!("38;5;{warn}"),
-            Tone::Error => format!("38;5;{error}"),
-        };
-        format!("\x1b[{codes}m{text}\x1b[0m")
+        (painted, row.cells())
     }
 
     /// Set the title; `first`: the one there was is wanted back.
@@ -204,6 +488,29 @@ impl<'a> Screen<'a> {
         self.buf += codes;
     }
 
+    /// The terminal is ours, perhaps again: what does it look like? True if it may answer.
+    pub fn meet(&mut self) -> bool {
+        self.settled = Place::Unknown;
+        // those without a title might print the question
+        let asks = self.look.title && self.colours();
+        if asks {
+            // the version first, so that both are here once the colour is
+            self.buf += if self.look.kitty { ASK_VERSION } else { "" };
+            self.buf += ASK_GROUND;
+        }
+        asks
+    }
+
+    /// What the terminal said about its version.
+    pub fn version(&mut self, version: [u32; 2]) {
+        self.pictures = self.look.kitty && version >= [0, 28];
+    }
+
+    /// What the terminal said about its background.
+    pub fn ground(&mut self, ground: Rgb) {
+        self.theme = self.theme.on(ground);
+    }
+
     /// Take the live rows away, so that output can go there.
     pub fn erase(&mut self) {
         let Some(live) = self.live.take() else {
@@ -215,56 +522,142 @@ impl<'a> Screen<'a> {
             self.buf += &format!("\x1b[{up}A");
         }
         self.buf += "\x1b[J";
+        if self.look.kitty {
+            // a new line in its place, without the mark
+            self.buf += "\x1b[M";
+        }
+        self.settled = Place::Unknown;
     }
 
-    /// Text that fits in `width` columns of this terminal.
-    fn row(&self, text: &str, width: usize) -> String {
-        shorten(&self.look.show(text), width, &self.look.show("…"))
-    }
-
-    /// The same with an end that stays readable, if there is room for it.
+    /// A text for one row, with an end that stays readable if there is room for it.
     pub fn with_end(&self, text: &str, end: &str) -> String {
         let (width, _) = self.size();
-        match (width - 1).checked_sub(cells(end)) {
-            Some(room) if room >= 24 => self.row(text, room) + end,
+        match (width - 1).checked_sub(cells(end) + 2) {
+            Some(room) if room >= 24 => fit(text, room) + end,
             _ => text.to_owned(),
         }
     }
 
     /// The rows were lost, for example to a shell.
     pub fn forget(&mut self) {
-        self.live = None;
+        if self.live.take().is_some() {
+            self.newest = None;
+        }
     }
 
-    fn put(&mut self, line: &str) {
+    /// The newest line becomes one like the others.
+    pub fn commit(&mut self) {
+        let Some(line) = self.newest.take() else {
+            return;
+        };
         self.erase();
-        self.buf += line;
-        self.buf += "\n";
+        let (width, _) = self.size();
+        // kitty can jump from one to the next, and show what the last one said
+        let typed = line.is_typed();
+        if self.look.kitty && (typed || self.marked) {
+            self.buf += if typed { MARK_LINE } else { MARK_OUTPUT };
+            self.marked = typed;
+        }
+        for row in line.rows(width, self.colours()) {
+            self.print(&row);
+        }
     }
 
-    /// Something was typed, so that a new width shows.
-    pub fn typing(&self) -> bool {
-        let live = self.live.as_ref();
-        live.is_some_and(|live| live.line.len() > live.prompt)
+    fn put(&mut self, line: Line) {
+        // somebody drags a slider: only the last value counts
+        let same = self.newest.as_ref().and_then(Line::setting);
+        if same.is_some() && same == line.setting() {
+            self.newest = Some(line);
+            return;
+        }
+        let typed = line.is_typed();
+        let kind = match line.shape {
+            Shape::Command { .. } => Before::Command,
+            Shape::Guide | Shape::Title | Shape::Head { guide: true } => Before::Guide,
+            _ => Before::Output,
+        };
+        let apart = match (self.before, kind) {
+            (Before::Air, _) | (Before::Command, Before::Command) => false,
+            (Before::Guide, new) => new != Before::Guide,
+            (_, Before::Command) => typed,
+            (_, new) => new == Before::Guide,
+        };
+        self.commit();
+        if apart {
+            self.erase();
+            self.buf += "\n";
+        }
+        self.before = kind;
+        self.newest = Some(line);
     }
 
     /// The console's own words.
-    pub fn say(&mut self, tone: Tone, text: &str) {
-        let (width, _) = self.size();
-        let text = self.look.show(text).into_owned();
-        for line in text.split('\n').flat_map(|line| wrap(line, width)) {
-            self.put(&self.paint(tone, &line));
+    pub fn say(&mut self, ink: Ink, text: &str) {
+        for text in self.look.show(text).split('\n') {
+            self.put(Line::new(ink, text));
         }
     }
 
     pub fn hint(&mut self, text: &str) {
-        self.say(Tone::Dim, text);
+        self.say(Ink::Dim, text);
+    }
+
+    /// Something went wrong here, not in the app.
+    pub fn fail(&mut self, text: &str) {
+        self.put(Line::new(Ink::Error, self.look.show(text)).mark(Ink::Error, "✖"));
+    }
+
+    /// The first lines. `logo`: a square PNG.
+    pub fn greet(&mut self, app: &str, logo: &[u8]) {
+        const ROWS: usize = 5;
+        let app = clean(app).replace(['\n', '\t'], " ");
+        let (name, version) = match app.rsplit_once(' ') {
+            Some((name, last)) if last.starts_with(|c: char| c.is_ascii_digit()) => (name, last),
+            _ => (app.as_str(), ""),
+        };
+        let title = Row::default()
+            .fade(name, self.theme.accent, self.theme.far)
+            .add(Ink::Dim, if version.is_empty() { "" } else { " " })
+            .add(Ink::Dim, version);
+        let help = ["`help` lists the commands", "Tab completes names"];
+        self.erase();
+        self.before = Before::Output;
+        let (width, height) = self.size();
+        let room = width >= 40 && height >= 2 * ROWS;
+        let Some(logo) = room.then(|| self.picture(logo, ROWS)).flatten() else {
+            self.print(&Row::new(Ink::Text, BLANK).join(title));
+            return self.hint(&help.join(", "));
+        };
+        self.buf += &logo.codes;
+        let mut texts = vec![Row::default(), title];
+        for text in help {
+            let line = Line {
+                mark: String::new(),
+                ..Line::new(Ink::Dim, text)
+            };
+            texts.extend(line.rows(width, true));
+        }
+        texts.resize(ROWS, Row::default());
+        for (part, text) in logo.rows.into_iter().zip(texts) {
+            self.print(&part.add(Ink::Text, BLANK).join(text));
+        }
+        self.before = Before::Guide;
+    }
+
+    /// A row that is output at once.
+    fn print(&mut self, row: &Row) {
+        let (width, _) = self.size();
+        self.buf += &self.paint(row, Ground::None, width).0;
+        self.buf += "\n";
     }
 
     /// A line that was typed, now part of the output.
     pub fn typed(&mut self, prompt: &str, line: &str) {
-        let (prompt, line) = (self.look.show(prompt), self.look.show(line));
-        self.put(&format!("{}{line}", self.paint(Tone::Prompt, &prompt)));
+        let line = Line {
+            mark: prompt.to_owned(),
+            ..Line::new(Ink::Text, self.look.show(line))
+        };
+        self.put(line.shape(Shape::Command { own: true }));
     }
 
     pub fn note(&mut self, note: &Note) {
@@ -303,33 +696,92 @@ impl<'a> Screen<'a> {
     }
 
     fn write(&mut self, note: &Note) {
-        let tone = match note.kind {
-            Kind::Echo | Kind::Out | Kind::Progress => Tone::Plain,
-            Kind::Good => Tone::Good,
-            Kind::Warn => Tone::Warn,
-            Kind::Error => Tone::Error,
-        };
+        self.show(note);
+        // before the lines are broken: some letters become words
         let source = self.look.show(&source(note)).into_owned();
-        let (width, _) = self.size();
-        for line in lines(note) {
-            let line = self.look.show(&line).into_owned();
-            if note.kind == Kind::Echo {
-                self.typed("> ", &line);
-            } else if source.is_empty() {
-                for line in wrap(&line, width) {
-                    self.put(&self.paint(tone, &line));
-                }
-            } else {
-                let source = self.paint(Tone::Dim, &source);
-                self.put(&format!("{source}{}", self.paint(tone, &line)));
-            }
+        let texts = lines(note);
+        let texts = texts.iter().map(|line| expand(&self.look.show(line)));
+        let texts: Vec<String> = texts.collect();
+        let shapes = shapes(&texts);
+        for (n, text) in texts.iter().enumerate() {
+            let line = |ink| Line::new(ink, format!("{source}{text}"));
+            // the sign stands before the first line only
+            let mark = |tone: Ink, ink: Ink, mark: &str| match n {
+                0 => line(ink).mark(tone, mark),
+                _ => line(ink),
+            };
+            let line = match note.kind {
+                Kind::Echo => line(Ink::Dim)
+                    .mark(Ink::Dim, "›")
+                    .shape(Shape::Command { own: false }),
+                Kind::Guide => match text.strip_prefix(BLANK) {
+                    Some(text) => Line::new(Ink::Text, text).shape(Shape::Guide),
+                    None if n == 0 => mark(Ink::Accent, Ink::Accent, "◆").shape(Shape::Title),
+                    None if text.is_empty() => line(Ink::Text).shape(Shape::Guide),
+                    None => line(Ink::Text).shape(Shape::Head { guide: true }),
+                },
+                Kind::Out => line(Ink::Text).shape(shapes[n]),
+                Kind::Progress => line(Ink::Dim),
+                Kind::Good => mark(Ink::Good, Ink::Text, "✔"),
+                Kind::Warn => mark(Ink::Warn, Ink::Warn, "▲"),
+                Kind::Error => mark(Ink::Error, Ink::Error, "✖"),
+            };
+            self.put(match source.len() {
+                0 => Line {
+                    link: note.file.as_deref().map(address),
+                    ..line
+                },
+                name => line.shape(Shape::Program(name)),
+            });
         }
+    }
+
+    /// The picture that a note is about, where the terminal can show it.
+    fn show(&mut self, note: &Note) {
+        const LEAST: usize = 6;
+        const MOST: usize = 14;
+        let rows = (self.size().1 / 2).min(MOST);
+        let file = note.file.as_ref().filter(|it| it.ends_with(".png"));
+        let png = file.filter(|_| self.pictures && rows >= LEAST);
+        let png = png.and_then(|file| std::fs::read(file).ok());
+        let Some(picture) = png.and_then(|png| self.picture(&png, rows)) else {
+            return;
+        };
+        self.commit();
+        self.erase();
+        self.buf += &picture.codes;
+        self.buf += "\n";
+        for part in picture.rows {
+            self.print(&Row::new(Ink::Text, BLANK).join(part));
+        }
+        self.before = Before::Output;
+    }
+
+    /// A PNG for this terminal, if it can show one.
+    fn picture(&mut self, png: &[u8], rows: usize) -> Option<Picture> {
+        if !self.pictures {
+            return None;
+        }
+        // others in the same terminal have numbers too
+        self.shown += 1;
+        let id = (std::process::id() << 8) + self.shown;
+        let (width, _) = self.size();
+        let size = rustix::termios::tcgetwinsize(self.out).ok()?;
+        let cell = |pixels: u16, count: u16, usual: f64| match f64::from(pixels) / f64::from(count)
+        {
+            size if size.is_finite() && size > 1.0 => size,
+            _ => usual,
+        };
+        let cell = [
+            cell(size.ws_xpixel, size.ws_col, 10.0),
+            cell(size.ws_ypixel, size.ws_row, 20.0),
+        ];
+        Picture::new(png, id, rows, width - 2, cell)
     }
 
     /// Progress is over: leave its last state, unless output has followed it or it may be another job's.
     pub fn settle(&mut self) {
         if let Some(progress) = self.progress.take() {
-            self.erase();
             if progress.overtaken.is_none() && !progress.mixed {
                 self.write(&progress.note);
             }
@@ -350,10 +802,24 @@ impl<'a> Screen<'a> {
         left
     }
 
+    /// Does the terminal draw round ends by itself, whatever its font has?
+    pub fn round(&self) -> bool {
+        self.look.kitty && self.look.unicode
+    }
+
+    /// How much is done, if the last progress says so.
+    pub fn percent(&self) -> Option<f32> {
+        let note = &self.progress.as_ref()?.note;
+        percent(lines(note).last()?).map(|it| it.1)
+    }
+
     /// Empty the screen; what has scrolled off it goes only if asked for.
     pub fn clear(&mut self, all: bool) {
-        self.live = None;
-        self.buf += "\x1b[H\x1b[2J";
+        (self.live, self.newest) = (None, None);
+        self.before = Before::Air;
+        // on from the last row, where the bar has its place
+        let (_, height) = self.size();
+        self.buf += &format!("\x1b[H\x1b[2J\x1b[{height};1H");
         if all {
             self.buf += "\x1b[3J";
         }
@@ -362,6 +828,7 @@ impl<'a> Screen<'a> {
     /// Words to choose from, in columns.
     pub fn choices(&mut self, words: &[String]) {
         let (width, height) = self.size();
+        let width = width - cells(BLANK).min(width - 1);
         // the directory is on the line already
         let folder = shared(words).rfind('/').map_or(0, |slash| slash + 1);
         let words: Vec<&str> = words.iter().map(|word| &word[folder..]).collect();
@@ -383,84 +850,252 @@ impl<'a> Screen<'a> {
         }
     }
 
-    /// Draw progress, lines that wait and, if there is one, the prompt; the cursor goes to `at`.
-    pub fn draw(&mut self, waiting: Option<String>, prompt: Option<(&str, &str, usize)>) {
-        let (width, height) = self.size();
-        let progress = self.progress.as_ref().map(|progress| {
+    /// The rows above the prompt, at most `room`, and how many of them are the newest line.
+    /// If there is no room for that, it goes up to the others.
+    fn above(
+        &mut self,
+        queue: Option<String>,
+        room: usize,
+        bar: bool,
+    ) -> (Vec<(String, usize)>, usize) {
+        let (width, _) = self.size();
+        let progress = self.progress.as_ref().and_then(|progress| {
             let last = lines(&progress.note)
                 .into_iter()
                 .rfind(|line| !line.is_empty());
             let line = last.unwrap_or_default().replace('\t', " ");
-            format!("{}{line}", source(&progress.note))
+            let line = match percent(&line).filter(|_| bar) {
+                Some((rest, _)) => rest,
+                None => line,
+            };
+            let row = Row::new(Ink::Accent, "⋯ ").add(Ink::Dim, source(&progress.note));
+            (!line.is_empty()).then(|| row.add(Ink::Text, line))
         });
-        let mut above: Vec<String> = progress
-            .into_iter()
-            .chain(waiting)
-            .map(|row| self.row(&row, width - 1))
+        let queue = queue.map(|text| Row::new(Ink::Dim, format!("⋯ {text}")));
+        let own = progress.into_iter().chain(queue);
+        let own: Vec<_> = own
+            .map(|row| self.letters(row).fit(width - 1, &self.look.show("…")))
+            .map(|row| self.paint(&row, Ground::None, width))
             .collect();
-        let live = if let Some((prompt, line, at)) = prompt {
-            let prompt = self.look.show(prompt);
-            let at = self.look.show(&line[..at]).len();
-            let line = self.look.show(line);
-            let mut text = format!("{prompt}{line}");
-            let mut at = prompt.len() + at;
-            let rows = place(&text, at, width).1 .0 + 1;
-            let spare = height.saturating_sub(rows);
-            above.drain(..above.len().saturating_sub(spare));
-            if rows > height {
+        let rows = self.newest.as_ref().map(|line| {
+            let rows = line.rows(width, self.colours());
+            let blank = line.mark == BLANK && !matches!(line.shape, Shape::Program(_));
+            // elsewhere a ground up to the edge counts as text when the window gets thinner
+            let edge = matches!(self.look.resize, Resize::Cuts | Resize::Marked);
+            let wide = if edge { width } else { 1 };
+            let rows = rows.into_iter().map(|mut row| {
+                // a line at the edge where there is no sign
+                let first = row.pieces.first_mut().filter(|_| blank);
+                if let Some(rest) =
+                    first.and_then(|it| it.text.strip_prefix(' ').map(str::to_owned))
+                {
+                    row.pieces[0].text = rest;
+                    let edge = Row::new(Ink::Accent, "▎");
+                    row = Row {
+                        link: row.link.take(),
+                        ..edge.join(row)
+                    };
+                }
+                self.paint(&row, Ground::Last, wide)
+            });
+            rows.collect::<Vec<_>>()
+        });
+        let mut rows = rows.unwrap_or_default();
+        let tall: usize = rows.iter().map(|row| row.1.div_ceil(width).max(1)).sum();
+        if tall + own.len() > room {
+            self.commit();
+            rows.clear();
+        }
+        let newest = rows.len();
+        rows.extend(own);
+        // without a newest line there may still be too many
+        rows.drain(..rows.len().saturating_sub(room));
+        (rows, newest)
+    }
+
+    /// Draw everything below the output; the cursor goes to its place in the prompt.
+    pub fn draw(&mut self, below: Below) {
+        let size @ (width, height) = self.size();
+        let runs = below.bar.as_ref().is_some_and(|bar| bar.job.is_some());
+        let alone = height == 1 && runs && below.prompt.is_some_and(|it| it.1.is_empty());
+        let bar = below.bar.filter(|_| height > 1 || alone);
+        let bar = bar.map(|status| {
+            let status = Status {
+                unicode: self.look.unicode,
+                ..status
+            };
+            let row = bar::row(&status, &self.theme, width - usize::from(alone));
+            self.paint(&row, Ground::Bar, width)
+        });
+        if let Some(row) = bar.clone().filter(|_| alone) {
+            // a window of one row: what runs is worth more than an empty prompt
+            self.commit();
+            return self.stand(([row].into(), 0), size);
+        }
+        let bar = bar.map(|(painted, _)| painted);
+        let spare = height - usize::from(bar.is_some());
+        let live = if let Some((prompt, line, at)) = below.prompt {
+            let prompt = self.look.show(prompt).into_owned();
+            let mut at = self.look.show(&line[..at]).len();
+            let mut line = self.look.show(line).into_owned();
+            let mut rows = place(&format!("{prompt}{line}"), prompt.len() + at, width)
+                .1
+                 .0
+                + 1;
+            if rows > spare {
                 let room = width.saturating_sub(cells(&prompt));
-                let mark = self.look.show("…");
-                let (line, place) = clip(&line, at - prompt.len(), room, &mark);
-                text = format!("{prompt}{line}");
-                at = prompt.len() + place;
+                (line, at) = clip(&line, at, room, &self.look.show("…"));
+                rows = 1;
             }
+            let hint = match line.is_empty() && self.theme.sure() && self.colours() {
+                true => fit(below.hint, width.saturating_sub(cells(&prompt) + 1)),
+                false => String::new(),
+            };
+            let room = spare.saturating_sub(rows);
+            let (above, newest) = self.above(below.queue, room, bar.is_some());
+            let row = Row::default()
+                .bold(Ink::Accent, prompt.clone())
+                .join(command(&line, true))
+                .add(Ink::Dim, self.look.show(&hint));
             Live {
                 above,
-                line: text,
-                at,
-                prompt: prompt.len(),
-                width,
-            }
-        } else if let Some(line) = above.pop() {
-            Live {
-                above,
-                at: line.len(),
-                prompt: 0,
-                line,
-                width,
+                newest,
+                painted: self.paint(&row, Ground::Prompt, width).0,
+                line: row.text(),
+                at: prompt.len() + at,
+                bar,
+                size,
             }
         } else {
+            let above = self.above(below.queue, spare.max(1), false);
+            return self.stand(above, size);
+        };
+        self.replace(live);
+    }
+
+    /// Rows without a prompt; the cursor goes behind the last.
+    fn stand(&mut self, (mut above, newest): (Vec<(String, usize)>, usize), size: (usize, usize)) {
+        let Some((painted, wide)) = above.pop() else {
             return self.erase();
         };
-        if self.live.as_ref() == Some(&live) {
-            return;
+        let line = " ".repeat(wide);
+        self.replace(Live {
+            newest: newest.min(above.len()),
+            above,
+            painted,
+            at: line.len(),
+            line,
+            bar: None,
+            size,
+        });
+    }
+
+    fn replace(&mut self, live: Live) {
+        match &self.live {
+            Some(old) if *old == live => {}
+            Some(old) if old.stands(&live) => self.tick(live),
+            _ => self.lay(live),
         }
+        if self.settled == Place::Unknown && self.look.title {
+            self.buf += ASK_PLACE;
+            self.settled = Place::Asked;
+        }
+    }
+
+    /// Only the bar is new.
+    fn tick(&mut self, live: Live) {
+        let down = live.below();
+        self.buf += &format!("\x1b[{down}B\r{}", live.bar.as_deref().unwrap_or_default());
+        self.back(&live);
+        self.live = Some(live);
+    }
+
+    fn lay(&mut self, live: Live) {
         self.erase();
-        for row in &live.above {
+        let typed = self.newest.as_ref().is_some_and(Line::is_typed);
+        for (n, (row, _)) in live.above.iter().enumerate() {
+            if self.look.kitty && n == 0 && live.newest > 0 && (typed || self.marked) {
+                self.buf += if typed { MARK_LINE } else { MARK_OUTPUT };
+            }
+            if self.look.kitty && n == live.newest {
+                self.buf += MARK_LINE;
+            }
             self.buf += row;
             self.buf += "\n";
         }
-        self.buf += &self.paint(Tone::Prompt, &live.line[..live.prompt]);
-        self.buf += &live.line[live.prompt..];
-        let ((row, column), end) = place(&live.line, live.at, width);
+        // from this mark on kitty leaves the rows to us when the window changes
+        if self.look.kitty && live.newest == live.above.len() {
+            self.buf += MARK_LINE;
+        }
+        self.buf += &live.painted;
+        let (_, end) = place(&live.line, live.at, live.size.0);
         if end.1 == 0 && end.0 > 0 {
             // a full row: the cursor only moves on with the next letter
             self.buf += "\n";
         }
-        if (row, column) != end {
-            if end.0 > row {
-                self.buf += &format!("\x1b[{}A", end.0 - row);
-            }
-            self.buf += "\r";
-            if column > 0 {
-                self.buf += &format!("\x1b[{column}C");
-            }
+        if let Some(bar) = &live.bar {
+            self.buf += "\n";
+            self.buf += bar;
         }
+        self.back(&live);
         self.live = Some(live);
+        self.settled = Place::Unknown;
+    }
+
+    /// From the last row to the cursor's place in the prompt.
+    fn back(&mut self, live: &Live) {
+        let (cursor, end) = place(&live.line, live.at, live.size.0);
+        if live.bar.is_none() && cursor == end {
+            return;
+        }
+        let up = live.below();
+        if up > 0 {
+            self.buf += &format!("\x1b[{up}A");
+        }
+        self.buf += "\r";
+        if cursor.1 > 0 {
+            self.buf += &format!("\x1b[{}C", cursor.1);
+        }
+    }
+
+    /// The cursor is in this row, from 1: push everything down so that the bar is in the last one.
+    pub fn found(&mut self, row: usize) {
+        let live = self.live.as_ref().filter(|_| self.settled == Place::Asked);
+        let Some(live) = live else {
+            return;
+        };
+        let (_, height) = self.size();
+        if live.size.1 != height {
+            return;
+        }
+        let down = height.saturating_sub(row + live.below());
+        if down > 0 {
+            let column = place(&live.line, live.at, live.size.0).0 .1 + 1;
+            // kitty takes back what has scrolled away
+            self.buf += &match self.look.kitty {
+                true => format!("\x1b[{down}+T"),
+                false => format!("\x1b[H\x1b[{down}L"),
+            };
+            self.buf += &format!("\x1b[{};{column}H", row + down);
+        }
+        self.settled = Place::Known;
+    }
+
+    /// Tell the desktop, if nobody looks at this window.
+    pub fn notify(&mut self, title: &str, text: &str) {
+        if self.look.kitty {
+            let (title, text) = (clean(title), clean(text));
+            self.buf += &format!("\x1b]99;i=wavelab:d=0:o=unfocused;{title}\x1b\\");
+            self.buf += &format!("\x1b]99;i=wavelab:d=1:o=unfocused:p=body;{text}\x1b\\");
+        }
     }
 
     /// Send what has gathered, in one go.
     pub fn flush(&mut self) -> io::Result<()> {
+        // the other end draws it in one go too
+        if self.look.kitty && !self.buf.is_empty() {
+            self.buf = format!("\x1b[?2026h{}\x1b[?2026l", self.buf);
+        }
         let mut bytes = self.buf.as_bytes();
         while !bytes.is_empty() {
             match rustix::io::write(self.out, bytes) {
@@ -476,6 +1111,19 @@ impl<'a> Screen<'a> {
         self.buf.clear();
         Ok(())
     }
+}
+
+/// Of a file, for a link.
+fn address(file: &str) -> String {
+    let mut out = String::from("file://");
+    for byte in file.bytes() {
+        match byte {
+            b'/' | b'.' | b'-' | b'_' | b'~' => out.push(byte.into()),
+            b if b.is_ascii_alphanumeric() => out.push(b.into()),
+            b => out += &format!("%{b:02X}"),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -495,11 +1143,13 @@ mod tests {
     #[test]
     fn rows_in_a_window_that_changed() {
         let live = |line: &str, at: usize| Live {
-            above: vec!["x".repeat(30)],
+            above: vec![(String::new(), 30)],
+            newest: 1,
             line: line.into(),
             at,
-            prompt: 2,
-            width: 40,
+            painted: String::new(),
+            bar: Some(String::new()),
+            size: (40, 24),
         };
         // 100 letters, then exactly two rows with the cursor on a third
         let (long, full) = ("a".repeat(100), "a".repeat(80));
@@ -510,6 +1160,7 @@ mod tests {
             (Resize::Folds, 40, 2, 3, 3),
             (Resize::Folds, 25, 2, 2, 2 + 4),
             (Resize::Folds, 200, 1, 1, 1 + 1),
+            (Resize::Marked, 25, 2 + 1, 2 + 2, 2 + 2),
             (Resize::Cuts, 25, 2, 3, 3),
             (Resize::Cuts, 200, 2, 3, 3),
             (Resize::Unknown, 40, 2, 3, 3),
@@ -520,6 +1171,30 @@ mod tests {
                 .map(|live| live.height(width, resize));
             assert_eq!(found, [middle, end, below], "{resize:?} {width}");
         }
+    }
+
+    #[test]
+    fn how_much_is_done() {
+        for (text, rest, done) in [
+            ("Solving 42 %", "Solving", 42.0),
+            ("Solving: matrix  ███▌░░░░ 44.5%", "Solving: matrix", 44.5),
+            ("100 % ", "", 100.0),
+        ] {
+            assert_eq!(percent(text), Some((rest.to_owned(), done)));
+        }
+        for text in ["3 of 9", "150 %", "40 % of a thread", "%", ""] {
+            assert_eq!(percent(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn tabs_become_blanks() {
+        assert_eq!(expand("a\tbc\t日\td"), "a       bc      日      d");
+    }
+
+    #[test]
+    fn names_of_files_in_links() {
+        assert_eq!(address("/home/a b/λ.png"), "file:///home/a%20b/%CE%BB.png");
     }
 
     #[test]

@@ -15,7 +15,6 @@ use crate::app::{WavelabApp, Wish};
 use crate::commands::TABLE;
 use crate::demos::{self, Demo};
 use crate::echo::{Act, Hand};
-use crate::frames::Frames;
 use crate::lessons::{self, Way};
 use crate::module::Module;
 use crate::sessions::{self, Session, Sessions};
@@ -35,8 +34,6 @@ const COPYING: Duration = Duration::from_millis(500);
 const RETITLE: Duration = Duration::from_secs(1);
 /// Lines shown of what one action changed.
 const ECHOED: usize = 8;
-/// Letters shown of a line of a demo.
-const LONG_ECHO: usize = 160;
 /// Endings of a project file, the usual one first.
 const PROJECTS: &[&str] = &[project::ENDING, "toml"];
 
@@ -61,6 +58,8 @@ enum Work {
     Measure {
         begin: Instant,
         end: Instant,
+        /// For what was recorded.
+        file: Option<PathBuf>,
     },
     /// A run of the Acoustics tab.
     Sound {
@@ -188,7 +187,6 @@ impl Task {
 
 pub struct Desk {
     pub lab: WavelabApp,
-    pub frames: Frames,
     /// Shown in the window when no terminal could show it.
     pub notice: Arc<Mutex<Option<String>>>,
     /// A notice of ours, and the command that makes it out of date once it works.
@@ -248,7 +246,6 @@ impl Desk {
         let kept = project::state_dir().filter(|_| window);
         let mut desk = Self {
             lab,
-            frames: Frames::default(),
             notice: Arc::default(),
             complaint: None,
             ctx: ctx.clone(),
@@ -288,6 +285,13 @@ impl Desk {
         desk.hub.set_words("demo", demos::words());
         desk.hub.set_words("lesson", lessons::words());
         desk.offer_settings();
+        let mut meter = vitals::Meter::new();
+        desk.hub.set_meter(move || {
+            let load = load(&meter.read());
+            profile::count("processor", profile::Unit::Percent, f64::from(load.cpu));
+            profile::count("memory", profile::Unit::Bytes, load.memory as f64);
+            load
+        });
         // the second app and later ones have a number in their title from the start
         desk.touched = desk.hub.number() > 1;
         if desk.sessions.as_ref().is_some_and(Sessions::crashed) {
@@ -394,6 +398,25 @@ impl Desk {
         self.tasks.is_empty()
     }
 
+    fn save_trace(&self, recording: &profile::Recording, file: &Path) -> Result<(), String> {
+        let name = file.display();
+        let saved = recording.save(file, "Wavelab Solver");
+        saved.map_err(|e| format!("Could not write {name}: {}", project::reason(e)))?;
+        let threads = match recording.threads() {
+            1 => "1 thread".to_owned(),
+            n => format!("{n} threads"),
+        };
+        let mut text = format!(
+            "Saved {name}: {:.1} s of {threads}. To see it, drop it on https://ui.perfetto.dev",
+            recording.seconds(),
+        );
+        if recording.full {
+            text += ". It became too long and ended before you stopped it";
+        }
+        self.hub.say(Note::new(Kind::Good, text).about(file));
+        Ok(())
+    }
+
     /// Drawing at full speed is wanted.
     pub fn measuring(&self) -> bool {
         let measure = |t: &Task| matches!(t.work, Some(Work::Measure { .. }));
@@ -402,6 +425,7 @@ impl Desk {
 
     /// Run what was typed. Call often; never blocks for long.
     pub fn tick(&mut self) {
+        profiling::scope!("commands");
         while let Some(job) = self.hub.next() {
             self.tasks.push(Task::new(job));
         }
@@ -444,6 +468,7 @@ impl Desk {
             self.tasks.iter_mut().for_each(Task::stop);
         }
         self.hub.set_open(self.on_show().name());
+        self.lab.read = self.hub.terminals() > 0;
         self.autosave();
         self.retitle();
         self.wake();
@@ -547,11 +572,9 @@ impl Desk {
                 if line.trim().is_empty() || line.trim_start().starts_with('#') {
                     continue;
                 }
-                // a demo may set a hundred points at once
-                let cut = line.char_indices().nth(LONG_ECHO).map(|(at, _)| at);
-                match cut.filter(|_| script.demo.is_some()) {
-                    Some(at) => self.say(Kind::Echo, format!("{} …", &line[..at])),
-                    None => self.say(Kind::Echo, line.trim()),
+                // a scene is there to be looked at; `demo commands` tells how it was set
+                if script.demo.is_none() {
+                    self.say(Kind::Echo, line.trim());
                 }
                 line
             };
@@ -694,20 +717,32 @@ impl Desk {
                     }
                 }
             }
-            Work::Measure { begin, end } => {
+            Work::Measure { begin, end, file } => {
                 if !stopped && now < *end {
                     return None;
                 }
                 let title = self.on_show().title();
-                match self.frames.since(*begin) {
+                // the user's own recording goes on
+                let own = self.lab.pace.recording.is_none();
+                let recording = own.then(profile::stop).flatten();
+                match self.lab.pace.frames.since(*begin) {
                     Some(speed) => {
                         let window = if self.window {
                             ""
                         } else {
                             ", without a window"
                         };
-                        self.out(format!("{title}{window}\n{speed}"));
-                        Some(true)
+                        let more = recording.as_ref();
+                        let more = more.map(|it| crate::pace::report(it, speed.frames));
+                        let more = more.unwrap_or_default();
+                        self.out(format!("{title}{window}\n{speed}\n{more}"));
+                        match (file, recording) {
+                            (Some(file), Some(recording)) => {
+                                let saved = self.save_trace(&recording, file);
+                                Some(saved.map_err(|e| self.complain(&e)).is_ok())
+                            }
+                            _ => Some(true),
+                        }
                     }
                     None if stopped => Some(false),
                     None => {
@@ -773,12 +808,19 @@ impl Desk {
             ("tab", [name]) => {
                 let i = self.find_tab(name)?;
                 self.lab.go(i);
-                self.out(self.lab.tabs()[i].title());
+                // a demo has a title of its own
+                if !own {
+                    self.out(self.lab.tabs()[i].title());
+                }
             }
             ("examples", rest @ ([] | [_])) => self.list_examples(rest)?,
             ("example", [_, ..]) => self.example(&args)?,
             ("demo", []) => self.list_demos(None),
             ("demo", ["end"]) => self.end_demos("demo")?,
+            ("demo", ["commands"]) => {
+                let lines = self.lab.shelf.commands();
+                self.out(lines.ok_or("No demo is open.")?);
+            }
             ("demo", args) => {
                 let word = args.join(" ");
                 if let Some(tab) = demos::folder(&word) {
@@ -832,14 +874,56 @@ impl Desk {
                     end,
                 }));
             }
-            ("performance", rest @ ([] | [_])) => {
-                let span = rest
-                    .first()
-                    .map_or(Ok(Duration::from_secs(2)), |s| seconds(s))?;
+            ("performance", ["start"]) => {
+                if self.lab.pace.recording.is_some() {
+                    return Err(
+                        "A recording is already running. `performance stop` saves it.".into(),
+                    );
+                }
+                self.lab.pace.recording = Some(Instant::now());
+                profile::start();
+                self.say(Kind::Good, "Recording. `performance stop` saves it.");
+            }
+            ("performance", ["stop", rest @ ..]) => {
+                let (replace, rest) = flag(rest, "--replace");
+                let file = match rest.as_slice() {
+                    [] => free_name("trace", TRACE),
+                    [file] => new_trace(file, replace)?,
+                    _ => return Err(usage()),
+                };
+                let begin = self.lab.pace.recording;
+                let begin = begin.ok_or("Nothing is recorded. Start with: performance start")?;
+                self.lab.pace.recording = None;
+                let recording = profile::stop().ok_or("Nothing was recorded.")?;
+                let frames = self.lab.pace.frames.count(begin);
+                let report = crate::pace::report(&recording, frames);
+                let drawn = match frames {
+                    0 => String::new(),
+                    n => format!("{n} frames\n"),
+                };
+                self.out(format!("{drawn}{report}").trim_start().to_owned());
+                self.save_trace(&recording, &file)?;
+            }
+            ("performance", args) => {
+                let (replace, args) = flag(args, "--replace");
+                let (span, file) = match args.as_slice() {
+                    [] => (Duration::from_secs(2), None),
+                    [span] => (seconds(span)?, None),
+                    [span, file] => (seconds(span)?, Some(new_trace(file, replace)?)),
+                    _ => return Err(usage()),
+                };
+                if self.lab.pace.recording.is_none() {
+                    profile::start();
+                } else if file.is_some() {
+                    return Err(
+                        "A recording is already running. `performance stop FILE` saves it.".into(),
+                    );
+                }
                 let begin = Instant::now();
                 return Ok(Outcome::Work(Work::Measure {
                     begin,
                     end: begin + span,
+                    file,
                 }));
             }
             ("system", []) => {
@@ -1341,7 +1425,7 @@ impl Desk {
             let [w, h] = shot::picture(state, dark, &file, size, scale, stop)
                 .map_err(|e| format!("Could not make the picture: {e}"))?;
             let text = format!("Saved {} ({w} × {h} pixels)", file.display());
-            hub.say(Note::new(Kind::Good, text));
+            hub.say(Note::new(Kind::Good, text).about(&file));
             Ok(())
         })
     }
@@ -1631,7 +1715,7 @@ impl Desk {
     fn explain(&self) {
         let words = self.lab.shelf.words().or_else(|| self.lab.guide.words());
         if let Some(words) = words {
-            self.say(Kind::Good, words);
+            self.say(Kind::Guide, words);
         }
     }
 
@@ -1767,7 +1851,7 @@ impl Desk {
             return Err(exists(&file, "export"));
         }
         let text = self.sound()?.export(&file, study)?;
-        self.say(Kind::Good, text);
+        self.hub.say(Note::new(Kind::Good, text).about(&file));
         Ok(())
     }
 
@@ -1889,7 +1973,7 @@ impl Desk {
                 Kind::Echo => "> ",
                 Kind::Warn => "Warning: ",
                 Kind::Error => "Error: ",
-                Kind::Out | Kind::Good => "",
+                Kind::Out | Kind::Guide | Kind::Good => "",
             };
             for line in n.text.lines() {
                 if !n.from.is_empty() {
@@ -1900,7 +1984,8 @@ impl Desk {
         }
         project::replace(file, text.as_bytes())
             .map_err(|e| format!("Could not save {}: {e}", file.display()))?;
-        self.say(Kind::Good, format!("Saved {}", file.display()));
+        let text = format!("Saved {}", file.display());
+        self.hub.say(Note::new(Kind::Good, text).about(file));
         Ok(())
     }
 
@@ -2064,6 +2149,7 @@ impl Desk {
                 }
                 Wish::Line(line) => self.hub.push(line),
                 Wish::Console => self.hub.push("console"),
+                Wish::Praise => self.say(Kind::Good, "Goal reached. `lesson next` goes on."),
                 other => self.ask_file(other),
             }
         }
@@ -2198,6 +2284,16 @@ impl Drop for OnDrop {
     }
 }
 
+/// For the last row of the consoles.
+fn load(u: &vitals::Usage) -> console::Load {
+    console::Load {
+        cpu: (u.cpu / u.machine_threads.max(1) as f32).min(100.0),
+        gpu: u.gpu,
+        memory: u.memory,
+        ahead: vitals::ahead(),
+    }
+}
+
 fn usage_line(u: &vitals::Usage) -> String {
     let mut text = format!(
         "Processor {} {:>5.1} % of a thread   memory {}",
@@ -2205,11 +2301,15 @@ fn usage_line(u: &vitals::Usage) -> String {
         u.cpu,
         vitals::bytes(u.memory)
     );
-    if let Some(m) = u.gpu_memory {
-        text += &format!("   card {}", vitals::bytes(m));
-    }
+    // not at the end, where a percentage would say how much is done
     if let Some(g) = u.gpu {
-        text += &format!(" {g:.0} %");
+        text += &format!("   card {g:.0} %");
+    }
+    if let Some(m) = u.gpu_memory {
+        let front = if u.gpu.is_some() { " " } else { "   card " };
+        text += &format!("{front}{}", vitals::bytes(m));
+    } else if u.gpu.is_some() {
+        text += " busy";
     }
     text
 }
@@ -2320,6 +2420,27 @@ fn exists(file: &Path, command: &str) -> String {
 fn stamp(file: &Path) -> Option<Stamp> {
     let m = std::fs::metadata(file).ok()?;
     Some((m.modified().ok()?, m.len()))
+}
+
+/// Ending of a recording for Perfetto.
+const TRACE: &str = "pftrace";
+
+fn new_trace(word: &str, replace: bool) -> Result<PathBuf, String> {
+    let file = named(new_file(word)?, &[TRACE, "perfetto-trace"]);
+    match file.exists() && !replace {
+        true => Err(exists(&file, "performance stop")),
+        false => Ok(file),
+    }
+}
+
+/// `trace.pftrace`, or the first of `trace-2.pftrace` and so on that is free.
+fn free_name(name: &str, ending: &str) -> PathBuf {
+    let names = (2..).map(|n| format!("{name}-{n}.{ending}"));
+    let mut names = std::iter::once(format!("{name}.{ending}")).chain(names);
+    names
+        .find(|name| !Path::new(name).exists())
+        .unwrap_or_default()
+        .into()
 }
 
 /// A file to write: `a/` is no name.
@@ -3218,6 +3339,22 @@ mod tests {
         r.ok("usage live 0.2");
         // nobody draws in this test
         assert!(r.fails("performance 0.05").contains("Nothing was drawn"));
+        assert!(r.fails("performance stop").contains("performance start"));
+        r.ok("performance start");
+        assert!(r.fails("performance start").contains("already"));
+        assert!(r.fails("performance 1 DIR/t").contains("already"));
+        r.ok("example line 1");
+        assert!(r.ok("performance stop DIR/t").contains("t.pftrace: "));
+        let trace = std::fs::read(r.dir.join("t.pftrace")).unwrap();
+        let has = |word: &str| {
+            trace
+                .windows(word.len())
+                .any(|part| part == word.as_bytes())
+        };
+        assert!(has("Wavelab Solver") && has("commands"));
+        r.ok("performance start");
+        assert!(r.fails("performance stop DIR/t").contains("--replace"));
+        r.ok("performance stop DIR/t --replace");
         r.ok("example line 2");
         assert!(r.ok("picture DIR/p 300x200 1").contains("300 × 200"));
         assert!(r.dir.join("p.png").exists());

@@ -215,9 +215,9 @@ mod tests {
         let lab = Lab::new().terminal("kitty", "");
         let used = open(&lab.env(), "My lab", &os(&ODD)).unwrap();
         assert_eq!(used.name, "kitty");
-        let mut want = vec!["--"];
-        want.extend(ODD);
-        assert_eq!(lab.given("kitty"), want);
+        let given = lab.given("kitty");
+        let command = given.iter().position(|word| word == "--").unwrap();
+        assert_eq!(given[command + 1..], ODD);
     }
 
     #[test]
@@ -388,7 +388,9 @@ mod tests {
         };
         let run = |lab: Lab, command: &[&str]| {
             open(&lab.env(), "", &os(command)).unwrap();
-            lab.given("kitty")[1..].to_vec()
+            let given = lab.given("kitty");
+            let command = given.iter().position(|word| word == "--").unwrap();
+            given[command + 1..].to_vec()
         };
         let ours = ["/opt/Wavelab.AppImage", "--console"];
         assert_eq!(run(lab("/tmp/.mount_a"), &ours), ours);

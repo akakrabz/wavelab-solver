@@ -501,6 +501,7 @@ pub(crate) fn assemble(
     progress: &(dyn Fn(Progress) + Sync),
     stop: &Stop,
 ) -> Result<Filled, String> {
+    profiling::scope!("matrix");
     let n = shape.nodes;
     // written by all threads: `vec!` takes 0.3 to 0.7 s for 19,000 points
     let mut a: Vec<Complex32> = rayon::iter::repeat_n(Complex32::default(), n * n).collect();
@@ -580,6 +581,7 @@ fn far_columns(
     columns: &[Mutex<&mut [Complex32]>],
     stop: &Stop,
 ) -> Result<(), String> {
+    profiling::scope!("matrix: far pairs");
     // the nodes this block touches
     let mut touched: Vec<u32> = from
         .triangles

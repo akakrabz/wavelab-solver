@@ -108,7 +108,11 @@ impl Plain<'_> {
                                 return Ok(false);
                             }
                         }
-                        Tell::Words { .. } | Tell::Clear | Tell::Title { .. } => {}
+                        Tell::Words { .. }
+                        | Tell::Clear
+                        | Tell::Title { .. }
+                        | Tell::State { .. }
+                        | Tell::Ended { .. } => {}
                         Tell::Bye => return self.closed(well, sent, waiting.front()),
                     }
                 }

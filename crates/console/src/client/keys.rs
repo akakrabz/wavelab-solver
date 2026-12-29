@@ -3,6 +3,8 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use super::style::Rgb;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Key {
     Char(char),
@@ -24,10 +26,16 @@ pub enum Key {
     Ctrl(char),
     Alt(char),
     Esc,
+    /// No key: the terminal tells its background, or the cursor's row from 1.
+    Ground(Rgb),
+    Row(usize),
+    /// It is kitty, of this version.
+    Kitty([u32; 2]),
 }
 
 /// Longest escape sequence worth waiting for.
 const SEQUENCE: usize = 32;
+const ANSWER: usize = 80;
 const PASTE_END: &[u8] = b"\x1b[201~";
 /// After the Esc key alone nothing more comes for this long.
 const ESCAPE: Duration = Duration::from_millis(50);
@@ -140,6 +148,23 @@ fn escape(bytes: &[u8], pasting: &mut bool) -> Option<(usize, Option<Key>)> {
             Some((end + 1, sequence(numbers, bytes[end])))
         }
         b'O' => bytes.get(2).map(|&last| (3, sequence("", last))),
+        kind @ (b']' | b'P') => {
+            // an answer ends with a bell or Esc and a backslash
+            let end = bytes.iter().position(|b| *b == 7);
+            let other = bytes[2..].windows(2).position(|two| two == b"\x1b\\");
+            let Some((text, used)) = end
+                .map(|at| (2..at, at + 1))
+                .or(other.map(|at| (2..at + 2, at + 4)))
+            else {
+                return (bytes.len() > ANSWER).then_some((bytes.len(), None));
+            };
+            let text = std::str::from_utf8(&bytes[text]).unwrap_or_default();
+            let key = match kind {
+                b']' => ground(text).map(Key::Ground),
+                _ => kitty(text).map(Key::Kitty),
+            };
+            Some((used, key))
+        }
         0x1b => Some((1, Some(Key::Esc))),
         0x08 | 0x7f => Some((2, Some(Key::Ctrl('w')))),
         _ => letter(&bytes[1..]).map(|(used, key)| {
@@ -150,6 +175,25 @@ fn escape(bytes: &[u8], pasting: &mut bool) -> Option<(usize, Option<Key>)> {
             (used + 1, alt)
         }),
     }
+}
+
+/// From `11;rgb:1e1e/1e1e/2e2e`.
+fn ground(text: &str) -> Option<Rgb> {
+    let colour = text.strip_prefix("11;")?.split_once(':')?.1;
+    let mut parts = colour.split('/').map(|part| {
+        let most = (1u32 << (4 * part.len().min(4))) - 1;
+        let value = u32::from_str_radix(part, 16).ok()?;
+        u8::try_from(value * 255 / most.max(1)).ok()
+    });
+    let mut next = || parts.next().flatten();
+    Some(Rgb(next()?, next()?, next()?))
+}
+
+/// From `>|kitty(0.32.2)`.
+fn kitty(text: &str) -> Option<[u32; 2]> {
+    let version = text.strip_prefix(">|kitty(")?.strip_suffix(')')?;
+    let mut parts = version.split('.').map(|part| part.parse().ok());
+    Some([parts.next()??, parts.next()??])
 }
 
 /// Arrows and the like, with Ctrl or Alt as `1;5` in front.
@@ -167,6 +211,7 @@ fn sequence(numbers: &str, last: u8) -> Option<Key> {
         (b'F', _) | (b'~', "4" | "8") => Key::End,
         (b'~', "3") if word => Key::Alt('d'),
         (b'~', "3") => Key::Delete,
+        (b'R', _) if !modifier.is_empty() => Key::Row(first.parse().ok()?),
         _ => return None,
     })
 }
@@ -186,6 +231,26 @@ mod tests {
         }
         assert_eq!(found, slow);
         found.into()
+    }
+
+    #[test]
+    fn answers_are_no_keys() {
+        use Key::*;
+        assert_eq!(
+            keys(b"a\x1b]11;rgb:1e1e/0000/ffff\x1b\\b"),
+            [Char('a'), Ground(Rgb(30, 0, 255)), Char('b')]
+        );
+        assert_eq!(
+            keys(b"\x1b]11;rgb:ff/80/00\x07"),
+            [Ground(Rgb(255, 128, 0))]
+        );
+        assert_eq!(keys(b"\x1b]4;1;red\x07x"), [Char('x')]);
+        assert_eq!(
+            keys(b"\x1bP>|kitty(0.32.2)\x1b\\x"),
+            [Kitty([0, 32]), Char('x')]
+        );
+        assert_eq!(keys(b"\x1bP>|XTerm(390)\x1b\\"), []);
+        assert_eq!(keys(b"\x1b[24;3Rx"), [Row(24), Char('x')]);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-# Wavelab Solver
+# <img src="packaging/wavelab-solver.svg" width="64" align="top" alt=""> Wavelab Solver
 
 A Linux app that computes and draws transmission lines, waves, antennas and sound. Change a value in the window, or type
 it in the console beside it.
@@ -44,19 +44,27 @@ chmod +x Wavelab_Solver-x86_64.AppImage
 
 If that page lists no release yet, [build it from source](#build-from-source).
 
-Two windows open: the app, and a console in your default terminal. It runs on x86-64 Linux from 2018 on, without a
-graphics card. `--install` puts it into your menu and opens `.wavelab` files with a double click, `--uninstall` undoes
-that, `--help` lists the other options.
+Two windows open: the app, and a console. It runs on x86-64 Linux from 2018 on, without a graphics card. `--install` puts
+it into your menu and opens `.wavelab` files with a double click, `--uninstall` undoes that, `--help` lists the other
+options.
+
+**Recommended:** install [kitty](https://sw.kovidgoyal.net/kitty/) as well. The console works in any terminal, but takes
+kitty if it is there, and can do more in it: pictures between the lines, a message on the desktop when a long solve is
+over, and a jump from one command to the next.
+
+```sh
+sudo pacman -S kitty    # Arch, CachyOS; apt install kitty on Debian and Ubuntu, dnf install kitty on Fedora
+```
 
 This is version 0.0.1-alpha: [what it can do and where its limits are](CHANGELOG.md).
 
 ## First ten minutes
 
-1. **Open a demo.** Click **Demos** beside the File menu and choose a picture. The lines above the scene say what you
-   see, why it is so, and what to try. **Next** opens the one after it, **End demos** brings back your own work.
-2. **Take a lesson.** Click **Guide** beside Demos. There are 19 lessons of about five minutes. A lesson goes in steps: a
-   ring marks the control that a step is about, and some steps set a goal that you reach by changing something in the
-   window. **Show me** does it for you. In the console, `lesson` lists them all.
+1. **Open a demo.** Click **Demos** beside the File menu and choose a picture. The console says what you see,
+   why it is so, and what to try. **Next** opens the one after it, **End demos** brings back your own work.
+2. **Take a lesson.** Click **Guide** beside Demos. There are 19 lessons of about five minutes. You read
+   it in the console, step by step. A ring in the window marks the control that a step is about, and some steps set a goal
+   that you reach by changing something there. **Show me** does it for you.
 3. **Change a value.** Open the **Transmission line** tab. Set the load to R = 50 Ω and X = 0 Ω: the SWR falls from 2.618
    to 1, and the standing wave is gone. You can drag a number, or click it and type.
 4. **Type a command.** Enter `set line.z0 75` in the console. The window follows, and the SWR is 1.5. It also works the
@@ -65,10 +73,10 @@ This is version 0.0.1-alpha: [what it can do and where its limits are](CHANGELOG
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/guide-dark.png">
-  <img alt="Step 5 of a lesson: its text above the map of a focused beam, a ring round the near-field length" src="docs/img/guide-light.png">
+  <img alt="Step 5 of a lesson: its text in the console, and beside it the map of a focused beam, with a ring round the near-field length" src="docs/img/guide-light.png">
 </picture>
 
-A lesson on arrays: the text stands above the map, and the ring marks the number it speaks of.
+A lesson on arrays: the text is in the console, and the ring marks the number it speaks of.
 
 ## The console
 
@@ -80,8 +88,16 @@ report                        # prints the numbers of the open tab
 picture line.png 900x600 3    # saves the open tab as a sharp picture
 ```
 
-Tab completes commands, settings and file names. Ctrl+C stops what is running. A file of such lines runs without a
-window: `wavelab-solver --run steps.txt`.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/console-dark.png">
+  <img alt="Four rows of the console: solve, what it works on, the line to type in, and a bar with 37 % after 35 seconds" src="docs/img/console-light.png">
+</picture>
+
+Tab completes commands, settings and file names. The last row shows what runs, for how long and how much of it is done, how
+busy the computer is, and the time. What matters less leaves it first when the window gets thin, so the console can be a
+strip of one or two rows beside your work. Ctrl+C stops what is running.
+
+A file of such lines runs without a window: `wavelab-solver --run steps.txt`.
 
 ## Documents
 
@@ -89,7 +105,7 @@ window: `wavelab-solver --run steps.txt`.
 |---|---|
 | [The tabs](docs/lab.md) | what each tab shows, how it computes it, and how far to trust it |
 | [Demos](docs/demos.md) | every ready scene with its picture |
-| [The console](docs/console.md) | commands, units, command files, options, graphics card |
+| [The console](docs/console.md) | commands, units, command files, options, graphics card, recordings for [Perfetto](https://ui.perfetto.dev) |
 | [Settings](docs/settings.md) | every setting with its meaning, limits and default |
 | [The code](docs/code.md) | the crates, and how to add a tab, a demo or a lesson |
 | [Plan](docs/plan.md) | not built yet: line parameters, eye diagrams, 3-D fields with [Palace](https://awslabs.github.io/palace/stable/) |

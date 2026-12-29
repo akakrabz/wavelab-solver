@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use rustix::event::{PollFd, PollFlags};
 
 use crate::text::fit;
-use crate::wire::{encode, Ask, Lines, Tell, ASK_LIMIT};
+use crate::wire::{encode, Ask, Lines, Load, Running, Tell, ASK_LIMIT};
 use crate::{complete, sockets, Kind, Note, Table};
 
 /// Notes kept.
@@ -32,6 +32,11 @@ const SHOWN: usize = 200;
 const CHUNK: usize = 64 << 10;
 /// For the goodbye to reach slow terminals.
 const GOODBYE: Duration = Duration::from_millis(500);
+/// How often terminals hear how busy the computer is, while something runs and else.
+const BUSY: Duration = Duration::from_secs(1);
+const IDLE: Duration = Duration::from_secs(3);
+/// A command that took longer is worth a word at its end.
+const LONG: Duration = Duration::from_secs(2);
 
 /// Shared by the window and its worker threads; clones are the same hub.
 #[derive(Clone)]
@@ -71,6 +76,9 @@ struct State {
     /// See [`Hub::set_open`].
     open: String,
     values: HashMap<String, Vec<String>>,
+    /// See [`Hub::set_meter`], and what it said last.
+    meter: Option<Box<dyn FnMut() -> Load + Send>>,
+    load: Option<Load>,
     terminals: Vec<Terminal>,
     /// Last number given to a job or terminal.
     last: u64,
@@ -83,6 +91,8 @@ struct Entry {
     terminal: Option<u64>,
     /// Somebody wants it to end.
     stopped: bool,
+    /// When it came, then when it began.
+    since: Instant,
 }
 
 impl Hub {
@@ -161,7 +171,8 @@ impl Hub {
     pub fn next(&self) -> Option<Job> {
         let shared = &self.owner.shared;
         let mut state = shared.state();
-        let entry = state.waiting.pop_front()?;
+        let mut entry = state.waiting.pop_front()?;
+        entry.since = Instant::now();
         state.tell(&Note::new(Kind::Echo, &entry.line), entry.terminal);
         let job = Job {
             line: entry.line.clone(),
@@ -173,6 +184,7 @@ impl Hub {
             },
         };
         state.running.push(entry);
+        state.tell_state();
         drop(state);
         shared.ring();
         Some(job)
@@ -216,6 +228,7 @@ impl Hub {
         for terminal in &mut state.terminals {
             terminal.clear();
         }
+        state.tell_state();
         drop(state);
         shared.ring();
     }
@@ -247,10 +260,21 @@ impl Hub {
 
     /// Names in the lists that begin with `part` and a dot may be typed without both. Cheap to repeat.
     pub fn set_open(&self, part: &str) {
-        let mut state = self.owner.shared.state();
+        let shared = &self.owner.shared;
+        let mut state = shared.state();
         if state.open != part {
             state.open = part.to_owned();
+            state.tell_state();
+            drop(state);
+            shared.ring();
         }
+    }
+
+    /// What tells the terminals how busy the computer is; called about once a second on another thread
+    /// while there are any.
+    pub fn set_meter(&self, read: impl FnMut() -> Load + Send + 'static) {
+        self.owner.shared.state().meter = Some(Box::new(read));
+        self.owner.shared.ring();
     }
 
     /// Words offered for an `Arg::Free` behind one of these names.
@@ -351,6 +375,18 @@ impl Drop for Ticket {
         let mut state = self.shared.state();
         if let Some(at) = state.running.iter().position(|job| job.id == self.id) {
             let job = state.running.remove(at);
+            let spent = job.since.elapsed();
+            if spent >= LONG {
+                let item = Item::keep(&Tell::Ended {
+                    line: fit(&job.line, SHOWN),
+                    seconds: spent.as_secs_f32(),
+                    ok: self.ok == Some(true),
+                });
+                for terminal in &mut state.terminals {
+                    terminal.push(item.clone());
+                }
+            }
+            state.tell_state();
             if let Some(terminal) = state.terminal(job.terminal) {
                 match self.ok {
                     Some(ok) => terminal.push(Item::keep(&Tell::Done { ok })),
@@ -400,7 +436,35 @@ impl State {
             line,
             terminal,
             stopped: false,
+            since: Instant::now(),
         });
+    }
+
+    /// What the last row of every terminal needs.
+    fn standing(&self) -> Item {
+        let running = self.running.iter().map(|job| Running {
+            line: fit(&job.line, SHOWN),
+            seconds: job.since.elapsed().as_secs_f32(),
+        });
+        Item {
+            class: Class::State,
+            lines: 0,
+            data: encode(&Tell::State {
+                place: self.open.clone(),
+                running: running.collect(),
+                load: self.load.clone(),
+            })
+            .into(),
+        }
+    }
+
+    fn tell_state(&mut self) {
+        if !self.terminals.is_empty() {
+            let item = self.standing();
+            for terminal in &mut self.terminals {
+                terminal.push(item.clone());
+            }
+        }
     }
 
     /// One that runs.
@@ -553,7 +617,9 @@ enum Class {
     /// Must arrive.
     Keep,
     Output,
+    /// Of these only the newest is of use.
     Progress,
+    State,
 }
 
 impl Item {
@@ -589,8 +655,8 @@ impl Terminal {
     }
 
     fn push(&mut self, item: Item) {
-        let progress = |item: &Item| item.class == Class::Progress;
-        if progress(&item) && self.items.back().is_some_and(progress) {
+        let brief = [Class::Progress, Class::State].contains(&item.class);
+        if brief && self.items.back().is_some_and(|old| old.class == item.class) {
             if let Some(old) = self.items.pop_back() {
                 self.forget(&old);
             }
@@ -688,11 +754,13 @@ struct Peer {
 impl Server {
     fn run(mut self) {
         let mut deadline: Option<Instant> = None;
+        let mut measured: Option<Instant> = None;
         loop {
             let closed = self.shared.state().closed;
             if closed && deadline.is_none() {
                 deadline = Some(Instant::now() + GOODBYE);
             }
+            let measure = self.measure(&mut measured).filter(|_| !closed);
             let more = self.write();
             self.sweep();
             let left = deadline.map(|end| end.saturating_duration_since(Instant::now()));
@@ -700,7 +768,11 @@ impl Server {
             if closed && (idle || left == Some(Duration::ZERO)) {
                 break;
             }
-            let wait = if more { Some(Duration::ZERO) } else { left };
+            let wait = if more {
+                Some(Duration::ZERO)
+            } else {
+                left.or(measure)
+            };
             let Ok((ring, accept, ready)) = self.poll(wait) else {
                 break;
             };
@@ -719,6 +791,31 @@ impl Server {
             self.sweep();
         }
         self.shared.state().terminals.clear();
+    }
+
+    /// Read the meter if it is time to; returns when it is time again.
+    fn measure(&self, last: &mut Option<Instant>) -> Option<Duration> {
+        let mut state = self.shared.state();
+        if state.terminals.is_empty() {
+            return None;
+        }
+        let busy = state.running.iter().any(|job| job.since.elapsed() >= BUSY);
+        let pause = if busy { BUSY } else { IDLE };
+        let past = last.map_or(pause, |last| last.elapsed());
+        if past < pause {
+            // something may begin in between
+            return Some((pause - past).min(BUSY));
+        }
+        // it takes a moment, so not under the lock
+        let mut meter = state.meter.take()?;
+        drop(state);
+        let load = meter();
+        *last = Some(Instant::now());
+        let mut state = self.shared.state();
+        state.meter.get_or_insert(meter);
+        state.load = Some(load);
+        state.tell_state();
+        Some(BUSY)
     }
 
     /// Bell, new terminal, and which peers have something to read.
@@ -761,6 +858,7 @@ impl Server {
             title: state.title.clone(),
             log: state.recent(),
         }));
+        terminal.push(state.standing());
         if state.closed {
             terminal.push(Item::keep(&Tell::Bye));
         }

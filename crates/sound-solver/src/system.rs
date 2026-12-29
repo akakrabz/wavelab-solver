@@ -328,6 +328,7 @@ impl System {
 
     /// Surface pressures for many sources, one solve each.
     pub fn solve(&self, sources: &[Source], stop: &Stop) -> Result<Vec<Surface>, String> {
+        profiling::scope!("solve the sources");
         stop.check()?;
         let n = self.mesh.nodes.len();
         let known: Vec<Known> = sources
@@ -423,6 +424,7 @@ impl System {
     /// integrals over the triangles close to x. 0 at points inside a body; on the surface, the value just
     /// outside.
     pub fn field(&self, on: &Surface, points: &[V3]) -> Vec<C64> {
+        profiling::scope!("field");
         let Some(on) = self.blend(&[(C64::new(1.0, 0.0), on)]) else {
             return vec![ZERO; points.len()];
         };
@@ -436,6 +438,7 @@ impl System {
     /// For a plane wave, only what the bodies scatter. One list per source, faster than one source after
     /// the other.
     pub fn far_many(&self, on: &[&Surface], to: &[V3]) -> Vec<Vec<C64>> {
+        profiling::scope!("far field");
         let sheet = |s: &&Surface| {
             let (known, corners) = self.parted(s)?;
             let known = vec![(C64::new(1.0, 0.0), known)];

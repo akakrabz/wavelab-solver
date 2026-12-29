@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 /// Our own variable, for users who want another terminal here.
 pub const OWN: &str = "$WAVELAB_TERMINAL";
+/// Shows pictures, and what else the console can do.
+const BEST: &str = "kitty";
 const DESKTOP: &str = "desktop setting";
 const XDG_LIST: &str = "xdg-terminals.list";
 
@@ -46,6 +48,10 @@ pub fn search(env: &Env) -> Search {
     };
     let variable = |name| env.text(name).map(Setting::new);
     named(OWN, variable(&OWN[1..]));
+    // the console looks best in this one
+    if env.program(BEST).is_some() {
+        named("installed", Some(Setting::new(BEST)));
+    }
     named(XDG_LIST, xdg_choice(env, &env.config_dirs()));
     // distributions ship lists too: GNOME goes by them, for others the user comes first
     let data = env.data_dirs().into_iter();
@@ -94,6 +100,10 @@ impl Search {
             None => setting.command.clone(),
         };
         let mut before = extra.to_vec();
+        if extra.is_empty() {
+            let look = known.map_or(&[][..], |k| k.look);
+            before.extend(look.iter().map(|w| w.to_string()));
+        }
         // the user may have written `xterm -e`, or `wezterm start --class lab`
         let complete = extra
             .last()
@@ -334,7 +344,11 @@ mod tests {
                 .set("WAVELAB_TERMINAL", line)
         };
         let found = |line: &str| first(&lab(line));
-        assert_eq!(found("kitty"), "kitty: -- ($WAVELAB_TERMINAL)");
+        let look = known("kitty".as_ref()).unwrap().look.join(" ");
+        assert_eq!(
+            found("kitty"),
+            format!("kitty: {look} -- ($WAVELAB_TERMINAL)")
+        );
         assert_eq!(
             found("kitty -o 'font_size=20'"),
             "kitty: -o font_size=20 -- ($WAVELAB_TERMINAL)"
@@ -348,7 +362,7 @@ mod tests {
             found("'odd term' -z"),
             "odd term: -z -e ($WAVELAB_TERMINAL)"
         );
-        assert_eq!(found(" "), "Konsole: --separate -e (desktop setting)");
+        assert_eq!(found(" "), format!("kitty: {look} -- (installed)"));
     }
 
     #[test]
@@ -373,7 +387,7 @@ mod tests {
     fn kde_service_then_application_then_konsole() {
         let lab = || {
             Lab::new()
-                .programs(&["konsole", "alacritty", "kitty"])
+                .programs(&["konsole", "alacritty", "ghostty"])
                 .set("XDG_CURRENT_DESKTOP", "KDE")
         };
         assert_eq!(first(&lab()), "Konsole: --separate -e (desktop setting)");
@@ -388,13 +402,16 @@ mod tests {
         let own = system
             .file(
                 "home/.config/kdeglobals",
-                "[KDE]\nTerminalService=no.desktop\n[General]\nTerminalService=kitty.desktop\n",
+                "[KDE]\nTerminalService=no.desktop\n[General]\nTerminalService=ghostty.desktop\n",
             )
             .file(
-                "share/applications/kitty.desktop",
-                "[Desktop Entry]\nExec=kitty --single-instance %U\n[Desktop Action new]\nExec=no\n",
+                "share/applications/ghostty.desktop",
+                "[Desktop Entry]\nExec=ghostty --single-instance %U\n[Desktop Action new]\nExec=no\n",
             );
-        assert_eq!(first(&own), "kitty: --single-instance -- (desktop setting)");
+        assert_eq!(
+            first(&own),
+            "Ghostty: --single-instance -e (desktop setting)"
+        );
     }
 
     #[test]
@@ -562,7 +579,7 @@ mod tests {
     fn a_shipped_list_comes_after_the_users_own_choice() {
         let lab = |desktop: &str| {
             Lab::new()
-                .programs(&["kitty", "alacritty", "xdg-terminal-exec"])
+                .programs(&["ghostty", "alacritty", "xdg-terminal-exec"])
                 .set("XDG_CURRENT_DESKTOP", desktop)
                 .set("TERMINAL", "alacritty")
                 .file(
@@ -579,26 +596,39 @@ mod tests {
     #[test]
     fn xdg_list_works_without_its_program() {
         let lab = Lab::new()
-            .programs(&["konsole", "kitty"])
+            .programs(&["konsole", "ghostty"])
             .set("XDG_CURRENT_DESKTOP", "KDE")
             .file(
                 "home/.config/xdg-terminals.list",
-                "-konsole.desktop\ngone.desktop\nfoot.desktop\nkitty.desktop:new\n",
+                "-konsole.desktop\ngone.desktop\nfoot.desktop\nghostty.desktop:new\n",
             )
             .file(
                 "share/applications/foot.desktop",
                 "[Desktop Entry]\nExec=foot\n",
             )
             .file(
-                "share/applications/kitty.desktop",
-                "[Desktop Entry]\nExec=kitty\n",
+                "share/applications/ghostty.desktop",
+                "[Desktop Entry]\nExec=ghostty\n",
             );
-        assert_eq!(first(&lab), "kitty: -- (xdg-terminals.list)");
+        assert_eq!(first(&lab), "Ghostty: -e (xdg-terminals.list)");
+    }
+
+    #[test]
+    fn kitty_comes_before_what_the_desktop_uses() {
+        let lab = || {
+            Lab::new()
+                .programs(&["konsole", "kitty", "xterm"])
+                .set("XDG_CURRENT_DESKTOP", "KDE")
+                .set("TERMINAL", "xterm")
+        };
+        assert_eq!(names(&lab())[0], "kitty");
+        let own = lab().set("WAVELAB_TERMINAL", "konsole");
+        assert_eq!(names(&own)[0], "Konsole");
     }
 
     #[test]
     fn installed_ones_follow_the_desktop() {
-        let all = ["xterm", "foot", "kitty", "konsole", "qterminal"];
+        let all = ["xterm", "foot", "ghostty", "konsole", "qterminal"];
         let lab = |desktop: &str| {
             Lab::new()
                 .programs(&all)
@@ -606,8 +636,8 @@ mod tests {
                 .set("DISPLAY", ":0")
         };
         assert_eq!(names(&lab("LXQt"))[0], "QTerminal");
-        assert_eq!(names(&lab("Hyprland"))[0], "kitty");
-        assert_eq!(names(&lab("sway"))[0], "kitty");
+        assert_eq!(names(&lab("Hyprland"))[0], "Ghostty");
+        assert_eq!(names(&lab("sway"))[0], "Ghostty");
         assert_eq!(names(&lab("sway").set("WAYLAND_DISPLAY", "w"))[0], "foot");
         assert_eq!(names(&lab("")).last().unwrap(), "xterm");
         assert_eq!(names(&lab("")).len(), 4);

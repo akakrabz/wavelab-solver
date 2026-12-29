@@ -3,8 +3,8 @@
 new
 
 ## What is where
-# The top row has the menu File, the buttons Demos and Guide, and seven tabs, each a tool for one kind of problem. Click Transmission line: it shows a generator, a line and a load.
-# In every tab the left panel sets the values and the right one shows the results. Controls and Readout in the second row hide and show them. The text at the bottom says what is on the screen.
+# You read this in the console. The command “lesson next” goes on, and so does the button Next in the window.
+# The top row of the window has seven tabs, each a tool for one kind of problem. Click Transmission line: it shows a generator, a line and a load. The left panel sets the values, the right one shows the results. Controls and Readout in the second row hide and show them.
 # Point: Transmission line
 # Goal: open line
 # Answer: tab line
@@ -27,8 +27,8 @@ set line.load_r 50
 
 ## The same in the console
 set line.load_x 50
-# The console is the second window, in your terminal. What you just did stands there as commands, such as `set line.load_x 50`. It also works the other way round. Type `set line.load short` there, or click it here: the load becomes a short, and the voltage at the right end of the line is zero.
-# Without a console window, press F12 or the button Console at the top right.
+# What you just did stands here as a command. It also works the other way round. Type `set line.load short`: the voltage at the right end of the line becomes zero.
+# The last row says which tab is open, how busy the computer is and what time it is. While a command runs, it shows for how long, and Ctrl+C stops it. F12, or the button Console, opens one more.
 # Point: Console
 # Goal: line.load short
 # Answer: set line.load short
@@ -36,7 +36,7 @@ set line.load_x 50
 ## Names and the Tab key
 set line.load short
 # Every setting has a name: the tab, a dot, the setting. `get` lists those of the open tab, `report` prints the numbers of the right panel, `help` lists all commands.
-# You need not type names in full. Type “set line.le” in the console and press the Tab key: it becomes “set line.length_wl”. Tab also completes commands, tabs, demos and file names. The arrow up brings back earlier lines.
+# You need not type names in full. Type “set line.le” and press the Tab key: it becomes “set line.length_wl”. Tab also completes commands, tabs, demos and file names. The arrow up brings back earlier lines.
 
 ## The way back
 # There is no undo, but there are three ways back. `reset line` gives this tab its first values again. The command “restore” brings back what was open before the last New or Open, or before the app closed. And the button Examples, at the left of the second row, loads a ready set-up. Open it and choose the first one, 100 + j50 Ω on a 50 Ω line.
@@ -45,4 +45,4 @@ set line.load short
 # Answer: example line 1
 
 ## What you know now
-# You can set a value by hand, by typing and by name, and you know the ways back. The button Demos in the top row opens ready scenes; each says what to see, why it is so, and what to try. Go on with `demo end-resistor` or `demo short-that-is-not-there`. End demos brings back what you had open.
+# You can set a value by hand, by typing and by name, and you know the ways back. The button Demos in the top row opens ready scenes; the console says what to see in each, why it is so, and what to try. Go on with `demo end-resistor` or `demo short-that-is-not-there`. End demos brings back what you had open.

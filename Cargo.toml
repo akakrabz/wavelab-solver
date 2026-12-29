@@ -33,6 +33,9 @@ gpu-bench = { path = "crates/gpu-bench" }
 parts = { path = "crates/parts" }
 sound-solver = { path = "crates/sound-solver" }
 mic-array = { path = "crates/mic-array" }
+profile = { path = "crates/profile" }
+# egui marks its own parts with it
+profiling = { version = "1", features = ["profile-with-tracing"] }
 
 [profile.dev]
 opt-level = 1

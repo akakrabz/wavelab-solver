@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use console::wire::{Ask, Tell};
-use console::{client, Arg, Command, Hub, Job, Kind, Note, Table};
+use console::{client, Arg, Command, Hub, Job, Kind, Load, Note, Table};
 
 const TABLE: Table = Table {
     commands: &[Command {
@@ -64,14 +64,40 @@ impl Terminal {
         self.ask(&Ask::Run { line: line.into() });
     }
 
-    /// None at the end.
+    /// None at the end. How things stand can come at any time, and is left out.
     fn next(&mut self) -> Option<Tell> {
+        loop {
+            match self.any() {
+                Some(Tell::State { .. }) => {}
+                other => return other,
+            }
+        }
+    }
+
+    fn any(&mut self) -> Option<Tell> {
         let mut line = String::new();
         match self.lines.read_line(&mut line) {
             Ok(0) => None,
             Ok(_) => Some(serde_json::from_str(&line).unwrap()),
             Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => None,
             Err(error) => panic!("{error}"),
+        }
+    }
+
+    /// Wait until things stand like this: open tab, running commands, load.
+    fn state(&mut self, like: impl Fn(&str, &[String], Option<f32>) -> bool) {
+        loop {
+            if let Some(Tell::State {
+                place,
+                running,
+                load,
+            }) = self.any()
+            {
+                let lines: Vec<String> = running.into_iter().map(|job| job.line).collect();
+                if like(&place, &lines, load.map(|load| load.cpu)) {
+                    return;
+                }
+            }
         }
     }
 
@@ -99,6 +125,42 @@ fn until<T>(what: &str, mut find: impl FnMut() -> Option<T>) -> T {
 
 fn job(hub: &Hub) -> Job {
     until("a line", || hub.next())
+}
+
+/// The running commands, and the load, as every terminal hears of them.
+#[test]
+fn how_things_stand() {
+    let hub = hub();
+    hub.set_open("line");
+    let mut early = Terminal::new(hub.path());
+    early.state(|place, lines, _| place == "line" && lines.is_empty());
+    hub.push("solve");
+    let solve = job(&hub);
+    early.state(|_, lines, _| lines == ["solve"]);
+    hub.set_meter(|| Load {
+        cpu: 12.5,
+        ..Load::default()
+    });
+    early.state(|_, lines, load| lines == ["solve"] && load == Some(12.5));
+    thread::sleep(Duration::from_millis(2100));
+    // one that comes later knows how long it has run
+    let mut late = Terminal::new(hub.path());
+    let Some(Tell::State { running, .. }) = late.any() else {
+        panic!("no state");
+    };
+    assert!((2.0..5.0).contains(&running[0].seconds), "{running:?}");
+    solve.done(true);
+    let Some(Tell::Ended { line, seconds, ok }) = late.next() else {
+        panic!("no end");
+    };
+    assert!(line == "solve" && seconds > 2.0 && ok);
+    early.state(|_, lines, _| lines.is_empty());
+    // a short one goes without a word
+    hub.push("save");
+    job(&hub).done(true);
+    hub.say(out("end"));
+    assert!(matches!(late.next(), Some(Tell::Note(note)) if note.kind == Kind::Echo));
+    assert_eq!(late.note(), out("end"));
 }
 
 #[test]

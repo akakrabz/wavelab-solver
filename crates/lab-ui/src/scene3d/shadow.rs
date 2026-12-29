@@ -118,6 +118,7 @@ impl Shadow {
     ///
     /// `soft`: world units.
     pub fn done(&mut self, darkness: f32, soft: f32) {
+        profiling::scope!("shadow");
         let r = (soft / self.texel).round().max(1.0) as usize;
         // three boxes: nearly a Gaussian
         for _ in 0..3 {

@@ -4,9 +4,9 @@
 
 122 ready scenes, one picture each. Click a picture for its commands.
 
-- In the window: **Demos**, beside the File menu. The lines above the scene say what to see, why it is so, and
+- In the window: **Demos**, beside the File menu. The console says what to see, why it is so, and
   what to try; **Next** and **Back** walk through all of them, **End demos** brings back what was open before.
-- In the console: `demo` lists them, `demo NAME` opens one, `demo next`, `demo random`, `demo end`.
+- In the console: `demo` lists them, `demo NAME` opens one, `demo next`, `demo random`, `demo commands`, `demo end`.
 - From the start: `wavelab-solver --demo NAME`.
 
 [Smith chart](#smith-chart) (15) · [Waves in media](#waves-in-media) (14) · [Transmission line](#transmission-line) (18) · [Antennas](#antennas) (21) · [Field 3-D](#field-3-d) (15) · [Ultrasound](#ultrasound) (26) · [Acoustics](#acoustics) (13)

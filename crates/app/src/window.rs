@@ -50,7 +50,8 @@ impl eframe::App for Window {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let spent = frame.info().cpu_usage.unwrap_or(0.0);
         let spent = Duration::from_secs_f32(spent.max(0.0));
-        self.desk.frames.add(Instant::now(), spent);
+        self.desk.lab.pace.frames.add(Instant::now(), spent);
+        self.desk.lab.pace.begin(ui);
         if ui.input(|i| !i.events.is_empty()) {
             self.desk.touch();
         }
@@ -60,6 +61,7 @@ impl eframe::App for Window {
         wishes.extend(self.desk.lab.show(ui));
         self.desk.after_frame();
         self.desk.grant(wishes);
+        self.desk.lab.pace.end(ui);
         if self.desk.measuring() {
             ui.ctx().request_repaint();
         }

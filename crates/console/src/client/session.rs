@@ -5,7 +5,7 @@ use std::io;
 use std::os::fd::BorrowedFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use rustix::event::{PollFd, PollFlags};
 use rustix::io::Errno;
@@ -15,14 +15,17 @@ use rustix::termios::{
     Termios,
 };
 
+use super::bar::{self, Status};
 use super::editor::{Act, Editor};
 use super::history::History;
 use super::keys::{Decoder, Key};
 use super::look::Look;
-use super::screen::{Screen, Tone, TITLE_BACK};
+use super::screen::{Below, Screen, TITLE_BACK};
+use super::style::Ink;
 use super::{foreground, own_command, Link};
 use crate::sockets::wait;
-use crate::wire::{Ask, Tell};
+use crate::text::clean;
+use crate::wire::{Ask, Load, Tell};
 use crate::words;
 
 /// An app that has not greeted by now hangs.
@@ -33,8 +36,18 @@ const COMPLETE: Duration = Duration::from_secs(1);
 const FADE: Duration = Duration::from_secs(2);
 /// How often to look whether the terminal is ours again.
 const BACKGROUND: Duration = Duration::from_millis(500);
-/// How often to look for a new width while a line is on the screen.
+/// How often to look for a new width.
 const RESIZE: Duration = Duration::from_millis(250);
+/// A step of the wheel that turns while something runs.
+const TURN: Duration = Duration::from_millis(125);
+/// What takes less is not worth a mention.
+const BRIEF: Duration = Duration::from_millis(300);
+/// Who waited this long may be doing something else.
+const LONG: f32 = 10.0;
+/// Readings of the load that are shown.
+const LOADS: usize = 8;
+/// In front of a line.
+pub const PROMPT: &str = "❯ ";
 const PASTE_ON: &str = "\x1b[?2004h";
 const PASTE_OFF: &str = "\x1b[?2004l";
 
@@ -53,6 +66,10 @@ pub struct Setup<'a> {
     pub output: BorrowedFd<'a>,
     pub look: Look,
     pub history: Option<PathBuf>,
+    /// A square PNG.
+    pub logo: &'a [u8],
+    /// How long a terminal may take to say what it looks like.
+    pub patience: Duration,
     /// This is a thread of the app itself, in the terminal that the app was started from.
     pub inside: bool,
 }
@@ -62,6 +79,8 @@ pub fn run(socket: &Path, setup: Setup) -> io::Result<()> {
         link: Link::open(socket)?,
         input: setup.input,
         inside: setup.inside,
+        logo: setup.logo,
+        patience: setup.patience,
         screen: Screen::new(setup.output, setup.look),
         editor: Editor::new(History::open(setup.history)),
         decoder: Decoder::default(),
@@ -72,6 +91,11 @@ pub fn run(socket: &Path, setup: Setup) -> io::Result<()> {
         answers: 0,
         app: String::new(),
         title: String::new(),
+        place: String::new(),
+        running: Vec::new(),
+        ended: None,
+        load: None,
+        loads: Vec::new(),
         hinted: false,
         began: Instant::now(),
         read: Instant::now(),
@@ -108,6 +132,8 @@ struct Session<'a> {
     input: BorrowedFd<'a>,
     /// See [`Setup::inside`].
     inside: bool,
+    logo: &'a [u8],
+    patience: Duration,
     screen: Screen<'a>,
     editor: Editor,
     decoder: Decoder,
@@ -124,6 +150,15 @@ struct Session<'a> {
     app: String,
     /// Of the open project; may be empty.
     title: String,
+    /// The open tab.
+    place: String,
+    /// Commands at work in the app, and when they began.
+    running: Vec<(String, Instant)>,
+    /// The last that took a while, how long, and whether it went well.
+    ended: Option<(String, Duration, bool)>,
+    load: Option<Load>,
+    /// Percent, oldest first.
+    loads: Vec<f32>,
     hinted: bool,
     began: Instant,
     /// Last time keys came.
@@ -142,6 +177,18 @@ enum State {
         /// Lines that the app has not finished; more than one after `quit`.
         left: usize,
     },
+}
+
+/// What has run for longest, unless it is hardly worth a mention.
+fn job(running: &[(String, Instant)]) -> Option<(&str, Duration)> {
+    let (line, since) = running.first()?;
+    let spent = since.elapsed();
+    (spent >= BRIEF).then_some((line, spent))
+}
+
+/// A name for the bar, where nothing may steer the terminal.
+fn tidy(name: &str) -> String {
+    clean(name).replace(['\n', '\t'], " ")
 }
 
 enum End {
@@ -187,6 +234,8 @@ impl Session<'_> {
             };
             if front {
                 self.draw();
+            } else {
+                self.screen.commit();
             }
             self.screen.flush()?;
 
@@ -232,12 +281,16 @@ impl Session<'_> {
         let answer = self
             .completing
             .map(|end| end.saturating_duration_since(Instant::now()));
-        let width = self.screen.typing().then_some(RESIZE);
+        let look = match job(&self.running) {
+            Some(_) => TURN,
+            None => RESIZE,
+        };
         let rest = self.decoder.patience();
         let rest = rest.map(|time| time.saturating_sub(self.read.elapsed()));
         let greeting = (self.state == State::Greeting && !self.late())
             .then(|| LATE.saturating_sub(self.began.elapsed()));
-        [answer, width, rest, greeting].into_iter().flatten().min()
+        let look = Some(look);
+        [answer, look, rest, greeting].into_iter().flatten().min()
     }
 
     fn late(&self) -> bool {
@@ -287,6 +340,14 @@ impl Session<'_> {
             HELD.store(true, Ordering::Relaxed);
             self.screen.control(PASTE_ON);
             self.name(true);
+            if self.screen.meet() {
+                self.screen.flush()?;
+                // the first lines should have the right colours
+                let input = PollFd::new(&self.input, PollFlags::IN);
+                if wait(&mut [input], Some(self.patience))?[0] {
+                    self.read()?;
+                }
+            }
         }
         Ok(())
     }
@@ -317,21 +378,56 @@ impl Session<'_> {
         self.screen.title(&title, first);
     }
 
+    /// Hour and minute.
+    fn clock(&self) -> Option<(u32, u32)> {
+        let ahead = self.load.as_ref()?.ahead;
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .ok()?;
+        let minutes = now.as_secs().checked_add_signed(ahead.into())? / 60;
+        Some(((minutes / 60 % 24) as u32, (minutes % 60) as u32))
+    }
+
     fn draw(&mut self) {
-        let typing = match self.state {
-            State::Greeting => false,
-            State::Ready => true,
-            // the row stays free for output until somebody types
-            State::Running { .. } => self.editor.busy() || !self.waiting.is_empty(),
-        };
-        if !typing {
+        if self.state == State::Greeting {
             let text = "The app has not answered yet. Ctrl+C closes this console.";
-            let late = self.late().then(|| text.to_owned());
-            return self.screen.draw(late, None);
+            let queue = self.late().then(|| text.to_owned());
+            return self.screen.draw(Below {
+                queue,
+                ..Below::default()
+            });
         }
+        let mine = matches!(self.state, State::Running { .. });
+        let job = job(&self.running);
+        let hint = match (mine, job) {
+            (true, Some(_)) => "Ctrl+C stops it",
+            (false, Some(_)) => "`stop` ends it",
+            _ => "",
+        };
+        let ended = self.ended.as_ref();
+        let status = Status {
+            job,
+            percent: self.screen.percent(),
+            ended: ended.map(|(line, spent, ok)| (line.as_str(), *spent, *ok)),
+            place: &self.place,
+            title: &self.title,
+            load: self.load.as_ref(),
+            loads: &self.loads,
+            clock: self.clock(),
+            tick: job.map_or(0, |(_, spent)| {
+                (spent.as_millis() / TURN.as_millis()) as usize
+            }),
+            round: self.screen.round(),
+            unicode: true,
+        };
         let prompt = self.editor.prompt();
-        let line = (prompt.as_str(), self.editor.line.as_str(), self.editor.at);
-        self.screen.draw(self.queue(), Some(line));
+        let below = Below {
+            queue: self.queue(),
+            prompt: Some((&prompt, &self.editor.line, self.editor.at)),
+            hint,
+            bar: Some(status),
+        };
+        self.screen.draw(below);
     }
 
     /// The lines that wait, as one row.
@@ -362,6 +458,16 @@ impl Session<'_> {
             Ok(n) => {
                 self.read = Instant::now();
                 self.decoder.feed(&bytes[..n], &mut self.keys);
+                let screen = &mut self.screen;
+                self.keys.retain(|key| {
+                    match *key {
+                        Key::Ground(ground) => screen.ground(ground),
+                        Key::Row(row) => screen.found(row),
+                        Key::Kitty(version) => screen.version(version),
+                        _ => return true,
+                    }
+                    false
+                });
             }
             Err(Errno::INTR | Errno::AGAIN) => {}
             Err(error) => return Err(error.into()),
@@ -428,7 +534,7 @@ impl Session<'_> {
         if self.state == State::Ready && self.waiting.is_empty() {
             self.start(line);
         } else if is_stop(&line) {
-            self.screen.typed("> ", &line);
+            self.screen.typed(PROMPT, &line);
             self.stop();
         } else if !line.trim().is_empty() {
             // what runs may never end; pasted lines are meant to run one after the other
@@ -444,12 +550,12 @@ impl Session<'_> {
 
     fn start(&mut self, line: String) {
         self.screen.mix();
-        self.screen.typed("> ", &line);
+        self.screen.typed(PROMPT, &line);
         if words::split(&line).is_ok_and(|words| words.is_empty()) {
             return;
         }
         if let Some(text) = own_command(&line, || &self.editor.history.lines) {
-            self.screen.say(Tone::Plain, &text);
+            self.screen.say(Ink::Text, &text);
             return;
         }
         self.link.ask(&Ask::Run { line });
@@ -489,6 +595,7 @@ impl Session<'_> {
 
     /// Like any program that gets Ctrl+Z; without a shell nothing happens.
     fn suspend(&mut self) -> io::Result<()> {
+        self.screen.commit();
         self.screen.erase();
         self.release();
         rustix::process::kill_current_process_group(Signal::TSTP)?;
@@ -505,9 +612,7 @@ impl Session<'_> {
                 title,
                 log,
             } => {
-                self.screen.say(Tone::Bold, &crate::text::clean(&app));
-                let text = "`help` lists the commands, Tab completes names and files.";
-                self.screen.say(Tone::Plain, text);
+                self.screen.greet(&app, self.logo);
                 for note in &log {
                     self.screen.note(note);
                 }
@@ -521,13 +626,44 @@ impl Session<'_> {
                 if number > 1 {
                     self.app += &format!(" {number}");
                 }
-                self.title = title;
+                self.title = tidy(&title);
                 self.retitle();
                 self.screen.fade(Duration::ZERO);
                 self.state = State::Ready;
             }
+            Tell::State {
+                place,
+                running,
+                load,
+            } => {
+                self.place = tidy(&place);
+                let now = Instant::now();
+                let since = |seconds: f32| {
+                    let spent = Duration::try_from_secs_f32(seconds).unwrap_or_default();
+                    now.checked_sub(spent).unwrap_or(now)
+                };
+                let running = running.into_iter();
+                self.running = running
+                    .map(|job| (tidy(&job.line), since(job.seconds)))
+                    .collect();
+                if load.is_some() && load != self.load {
+                    self.loads.extend(load.as_ref().map(|load| load.cpu));
+                    let old = self.loads.len().saturating_sub(LOADS);
+                    self.loads.drain(..old);
+                    self.load = load;
+                }
+            }
+            Tell::Ended { line, seconds, ok } => {
+                let spent = Duration::try_from_secs_f32(seconds).unwrap_or_default();
+                if seconds >= LONG {
+                    let how = if ok { "Done after" } else { "Ended after" };
+                    self.screen
+                        .notify(&line, &format!("{how} {}", bar::time(spent)));
+                }
+                self.ended = Some((tidy(&line), spent, ok));
+            }
             Tell::Title { title } => {
-                self.title = title;
+                self.title = tidy(&title);
                 self.retitle();
             }
             Tell::Note(note) => self.screen.note(&note),
@@ -581,26 +717,28 @@ impl Session<'_> {
             }
         }
         match end {
-            End::Bye => self.screen.say(Tone::Plain, "The app has closed."),
+            End::Bye => self.screen.say(Ink::Text, "The app has closed."),
             End::Left => {
                 let text = "The app is still open. Its Console button opens a new console.";
-                self.screen.say(Tone::Plain, text);
+                self.screen.say(Ink::Text, text);
             }
             End::Unanswered => {
                 let text = "The app did not answer. If its window does not react either, \
                             end the app and start it again.";
-                self.screen.say(Tone::Plain, text);
+                self.screen.say(Ink::Text, text);
             }
             End::Crashed => {
                 let text = "The app stopped unexpectedly, probably a crash. \
                             The lines above are the last it sent.";
-                self.screen.say(Tone::Error, text);
+                self.screen.fail(text);
                 self.screen
-                    .say(Tone::Plain, "Press Enter to close this window.");
+                    .say(Ink::Text, "Press Enter to close this window.");
+                self.screen.commit();
                 self.screen.flush()?;
                 self.wait_for_enter()?;
             }
         }
+        self.screen.commit();
         self.screen.flush()
     }
 

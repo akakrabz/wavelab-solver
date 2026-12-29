@@ -15,6 +15,17 @@ pub use show::{bar, bytes};
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+/// Seconds that local time is ahead of UTC.
+pub fn ahead() -> i32 {
+    // SAFETY: both write to a live local, whose zero is a valid value.
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut time: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut time);
+        i32::try_from(time.tm_gmtoff).unwrap_or(0)
+    }
+}
+
 /// The computer.
 #[derive(Clone, Debug, Default)]
 pub struct System {

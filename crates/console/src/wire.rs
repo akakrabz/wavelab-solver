@@ -9,6 +9,8 @@ pub enum Kind {
     /// A command, as typed or as a button ran it.
     Echo,
     Out,
+    /// A text to read. What is not indented is a heading, and what stands between backticks a command.
+    Guide,
     Good,
     Warn,
     Error,
@@ -24,6 +26,9 @@ pub struct Note {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub from: String,
     pub text: String,
+    /// Whole path of a file that the text is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
 }
 
 impl Note {
@@ -32,8 +37,38 @@ impl Note {
             kind,
             from: String::new(),
             text: text.into(),
+            file: None,
         }
     }
+
+    /// The same about a file: a click on it opens that, and a picture may be shown.
+    pub fn about(self, file: &std::path::Path) -> Self {
+        let whole = std::path::absolute(file).ok();
+        let file = whole.and_then(|file| file.to_str().map(str::to_owned));
+        Self { file, ..self }
+    }
+}
+
+/// How busy the computer is with the app, and what a clock on the wall shows.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Load {
+    /// Percent of all processor threads.
+    pub cpu: f32,
+    /// Percent of the graphics card.
+    #[serde(default)]
+    pub gpu: Option<f32>,
+    /// Bytes.
+    pub memory: u64,
+    /// Seconds that local time is ahead of UTC.
+    pub ahead: i32,
+}
+
+/// A command that runs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Running {
+    pub line: String,
+    /// Since it began.
+    pub seconds: f32,
 }
 
 /// Terminal to app.
@@ -68,6 +103,20 @@ pub enum Tell {
     Note(Note),
     /// The line this terminal asked for has finished.
     Done {
+        ok: bool,
+    },
+    /// What goes on, for the last row. Comes with every change, and now and then.
+    State {
+        /// The open tab.
+        place: String,
+        /// Oldest first.
+        running: Vec<Running>,
+        load: Option<Load>,
+    },
+    /// A command that took a while is over, whoever began it.
+    Ended {
+        line: String,
+        seconds: f32,
         ok: bool,
     },
     /// Another project is open.

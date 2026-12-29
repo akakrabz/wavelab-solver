@@ -349,6 +349,7 @@ impl Canvas {
 
     /// Colour what has changed and hand it to the graphics card.
     pub fn paint(&mut self, ctx: &egui::Context, name: &str, tone: &Tone) {
+        profiling::scope!("tiles: colour");
         let [w, h] = self.grid.size;
         if w * h == 0 {
             return;

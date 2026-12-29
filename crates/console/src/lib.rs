@@ -14,4 +14,4 @@ pub mod words;
 
 pub use hub::{Hub, Job};
 pub use table::{Arg, Command, Table};
-pub use wire::{Kind, Note};
+pub use wire::{Kind, Load, Note};

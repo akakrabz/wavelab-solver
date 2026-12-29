@@ -1,7 +1,7 @@
 //! Demos: ready scenes with a few words on what to see, why it is so, and what to try.
 //!
 //! Each is a file demos/TAB/NAME.txt with a picture docs/img/demos/TAB-NAME.png; `build.rs` puts both into the program.
-//! What the lessons of [`crate::lessons`] need too is here: files, names, windows, and the lines over a tab.
+//! What the lessons of [`crate::lessons`] need too is here: files, names, windows, and the line over a tab.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -9,12 +9,11 @@ use std::sync::{Arc, LazyLock};
 
 use egui::text::LayoutJob;
 use egui::{
-    pos2, vec2, Align, ColorImage, CornerRadius, Id, Rect, RichText, ScrollArea, Sense, Stroke,
-    TextStyle, TextureHandle, TextureOptions, Ui, Vec2, WidgetInfo,
+    pos2, vec2, Align, ColorImage, CornerRadius, Id, Rect, ScrollArea, Sense, Stroke, TextStyle,
+    TextureHandle, TextureOptions, Ui, Vec2, WidgetInfo,
 };
 
 use crate::app::Wish;
-use crate::commands::TABLE;
 
 /// One file, as `build.rs` found it.
 #[derive(Clone)]
@@ -39,7 +38,7 @@ pub const FOLDERS: [(&str, &str); 7] = [
 ];
 
 /// Words after `demo` that are no names.
-pub const WORDS: [&str; 4] = ["next", "back", "random", "end"];
+pub const WORDS: [&str; 5] = ["next", "back", "random", "commands", "end"];
 
 #[derive(Debug, PartialEq)]
 pub struct Demo {
@@ -251,8 +250,6 @@ pub struct Shelf {
     /// Only the demos of this tab.
     only: Option<usize>,
     now: Option<usize>,
-    /// The pane was closed; the demo stays.
-    hidden: bool,
     /// Pictures on the graphics card; `None`: there is none, or it cannot be read.
     pictures: HashMap<usize, Option<TextureHandle>>,
 }
@@ -267,7 +264,6 @@ impl Shelf {
     /// The demo on show, or none any more.
     pub fn show(&mut self, demo: Option<usize>) {
         self.now = demo;
-        self.hidden = false;
         self.open &= demo.is_none();
     }
 
@@ -277,9 +273,26 @@ impl Shelf {
 
     /// The demo on show, for the console.
     pub fn words(&self) -> Option<String> {
-        let demo = &all()[self.now?];
-        let texts = texts(demo).map(|(head, text)| format!("\n  {head}  {text}"));
-        Some(format!("{}{}", demo.title, texts.concat()))
+        let at = self.now?;
+        let demo = &all()[at];
+        let mut text = format!("{} · demo {} of {}\n", demo.title, at + 1, all().len());
+        for (head, words) in [("See", demo.see), ("Why", demo.why), ("Try", demo.change)] {
+            text += &format!("\n  {head}  {words}\n");
+        }
+        Some(text + "\n  `demo next` · `demo back` · `demo commands` · `demo end`")
+    }
+
+    /// What the demo on show is made of.
+    pub fn commands(&self) -> Option<String> {
+        /// Some set a hundred points at once.
+        const LONG: usize = 160;
+        let lines = all()[self.now?].text.lines().map(str::trim);
+        let lines = lines.filter(|line| !line.is_empty() && !line.starts_with('#'));
+        let short = lines.map(|line| match line.char_indices().nth(LONG) {
+            Some((at, _)) => format!("{} …", &line[..at]),
+            None => line.to_owned(),
+        });
+        Some(short.collect::<Vec<_>>().join("\n"))
     }
 
     /// The window. `titles`: of the tabs.
@@ -419,12 +432,7 @@ impl Shelf {
         }
         ui.painter()
             .rect_stroke(frame, round, edge, egui::StrokeKind::Inside);
-        let card = card.on_hover_ui(|ui| {
-            ui.set_max_width(460.0);
-            for (head, text) in texts(demo) {
-                paragraph(ui, head, text, None);
-            }
-        });
+        let card = card.on_hover_text(demo.see);
         card.clicked()
     }
 
@@ -437,33 +445,22 @@ impl Shelf {
         self.pictures.entry(i).or_insert_with(load).clone()
     }
 
-    /// The words of the demo on show, over the tab that is `open`.
-    pub fn pane(&mut self, ui: &mut Ui, open: &str, wishes: &mut Vec<Wish>) {
-        let Some(i) = self.now.filter(|_| !self.hidden) else {
+    /// One line over the tab for the demo on show. Its texts are in the console.
+    ///
+    /// `read`: a console is open.
+    pub fn bar(&self, ui: &mut Ui, read: bool, wishes: &mut Vec<Wish>) {
+        let Some(i) = self.now else {
             return;
         };
-        let demo = &all()[i];
-        let mut run = Vec::new();
-        pane(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                button(ui, wishes, "Back", "The demo before this one", "demo back");
-                button(ui, wishes, "Next", "The demo after this one", "demo next");
-                ui.strong(demo.title);
-                ui.weak(format!("{} of {}", i + 1, all().len()));
-                if ui.button("All demos").clicked() {
-                    self.open = true;
-                }
-                let tip = "Bring back what was open before the demos";
-                button(ui, wishes, "End demos", tip, "demo end");
-                let tip = "Close these lines; the demo stays";
-                if ui.button("Hide").on_hover_text(tip).clicked() {
-                    self.hidden = true;
-                }
-            });
-            scrolled(ui, ("demo", i), |ui| columns(ui, demo, &mut run));
+        bar(ui, |ui| {
+            button(ui, wishes, "Back", "The demo before this one", "demo back");
+            button(ui, wishes, "Next", "The demo after this one", "demo next");
+            ui.strong(all()[i].title);
+            ui.weak(format!("{} of {}", i + 1, all().len()));
+            to_read(ui, read, wishes);
+            let tip = "Bring back what was open before the demos";
+            button(ui, wishes, "End demos", tip, "demo end");
         });
-        go_first(FOLDERS[demo.tab].1, open, &run, wishes);
-        wishes.append(&mut run);
     }
 }
 
@@ -482,27 +479,20 @@ pub fn window(ui: &Ui, name: &str, id: Id, size: Vec2, add: impl FnOnce(&mut Ui)
     open
 }
 
-/// The lines over the tab, at the top, so that Next stays under the mouse however long the texts are.
-pub fn pane(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> Rect {
-    let pane = egui::Panel::top("scene pane").show(ui, |ui| {
-        ui.add_space(2.0);
-        add(ui);
-        ui.add_space(2.0);
+/// A line over the tab, at the top, so that Next stays under the mouse. Returns where it is.
+pub fn bar(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> Rect {
+    let bar = egui::Panel::top("scene bar").show(ui, |ui| {
+        ui.horizontal_wrapped(add);
     });
-    pane.response.rect
+    bar.response.rect
 }
 
-/// Texts of the pane. They scroll if it would take more than a quarter of the window.
-///
-/// `id`: other texts begin at their first line again.
-pub fn scrolled(ui: &mut Ui, id: impl egui::AsIdSalt, texts: impl FnOnce(&mut Ui)) {
-    let rows = 2.0 * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y);
-    let most = 0.25 * ui.ctx().content_rect().height() - rows;
-    ScrollArea::vertical()
-        .id_salt(id)
-        .max_height(most)
-        .auto_shrink([false, true])
-        .show(ui, texts);
+/// The way to the texts if no console is open.
+pub fn to_read(ui: &mut Ui, read: bool, wishes: &mut Vec<Wish>) {
+    if !read {
+        let tip = "What to see and do here is written in the console";
+        button(ui, wishes, "Open the console to read", tip, "console");
+    }
 }
 
 /// A button that runs a line in the console.
@@ -510,30 +500,6 @@ pub fn button(ui: &mut Ui, wishes: &mut Vec<Wish>, text: &str, tip: &str, line: 
     if ui.button(text).on_hover_text(tip).clicked() {
         wishes.push(Wish::Line(line.to_owned()));
     }
-}
-
-/// Short names of settings mean the open tab: go to `tab` before the lines of `run`, unless it is `open`.
-pub fn go_first(tab: &str, open: &str, run: &[Wish], wishes: &mut Vec<Wish>) {
-    if !run.is_empty() && open != tab {
-        wishes.push(Wish::Line(format!("tab {tab}")));
-    }
-}
-
-/// What to see, why, and what to try, side by side.
-fn columns(ui: &mut Ui, demo: &Demo, run: &mut Vec<Wish>) {
-    let room = ui.available_width() - 10.0;
-    let gap = ui.spacing().item_spacing.x;
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = 18.0;
-        // as their usual lengths are
-        for ((head, text), share) in texts(demo).into_iter().zip([0.30, 0.46, 0.24]) {
-            ui.vertical(|ui| {
-                ui.set_width(((room - 36.0) * share).min(READ));
-                ui.spacing_mut().item_spacing.x = gap;
-                paragraph(ui, head, text, Some(&mut *run));
-            });
-        }
-    });
 }
 
 /// The title in two lines at most.
@@ -544,53 +510,6 @@ fn heading(ui: &Ui, demo: &Demo, width: f32, center: bool) -> Arc<egui::Galley> 
     job.wrap.max_rows = 2;
     job.halign = if center { Align::Center } else { Align::Min };
     ui.fonts_mut(|f| f.layout_job(job))
-}
-
-fn texts(demo: &Demo) -> [(&'static str, &'static str); 3] {
-    [("See", demo.see), ("Why", demo.why), ("Try", demo.change)]
-}
-
-/// Width of a text that is read with ease, about 110 letters.
-pub const READ: f32 = 680.0;
-
-/// A text after a word that says what it is about; `run` takes the commands in it that are clicked.
-pub fn paragraph(ui: &mut Ui, head: &str, text: &str, mut run: Option<&mut Vec<Wish>>) {
-    ui.horizontal_wrapped(|ui| {
-        if !head.is_empty() {
-            ui.strong(head);
-        }
-        ui.spacing_mut().item_spacing.x = 0.0;
-        for (code, part) in parts(text) {
-            let command = code && command(part);
-            match run.as_deref_mut().filter(|_| command) {
-                Some(run) => {
-                    let link = ui.link(RichText::new(part).monospace());
-                    if link.on_hover_text("Click to run this command").clicked() {
-                        run.push(Wish::Line(part.to_owned()));
-                    }
-                }
-                None if code => {
-                    ui.monospace(part);
-                }
-                None => {
-                    ui.label(part);
-                }
-            }
-        }
-    });
-}
-
-/// The pieces of a text, and whether they stood between backticks.
-pub fn parts(text: &str) -> impl Iterator<Item = (bool, &str)> {
-    let pieces = text.split('`').enumerate();
-    let pieces = pieces.map(|(i, part)| (i % 2 == 1, part));
-    pieces.filter(|(_, part)| !part.is_empty())
-}
-
-/// Is this a line for the console?
-pub fn command(text: &str) -> bool {
-    let words = console::words::split(text).unwrap_or_default();
-    words.first().is_some_and(|w| TABLE.find(w).is_ok())
 }
 
 /// Every word that is searched for is somewhere in the demo's texts.
@@ -617,6 +536,7 @@ fn decode(bytes: &[u8]) -> Option<ColorImage> {
 pub mod tests {
     use super::*;
     use crate::app::WavelabApp;
+    use crate::commands::TABLE;
 
     /// These need a file of the user's, or have no place in a demo or a lesson.
     pub const APART: [&str; 21] = [
@@ -642,6 +562,19 @@ pub mod tests {
         "help",
         "quit",
     ];
+
+    /// The pieces of a text, and whether they stood between backticks.
+    pub fn parts(text: &str) -> impl Iterator<Item = (bool, &str)> {
+        let pieces = text.split('`').enumerate();
+        let pieces = pieces.map(|(i, part)| (i % 2 == 1, part));
+        pieces.filter(|(_, part)| !part.is_empty())
+    }
+
+    /// Is this a line for the console?
+    pub fn command(text: &str) -> bool {
+        let words = console::words::split(text).unwrap_or_default();
+        words.first().is_some_and(|w| TABLE.find(w).is_ok())
+    }
 
     fn file(folder: &'static str, name: &'static str, text: &'static str) -> File {
         File {

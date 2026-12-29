@@ -833,6 +833,7 @@ impl Scene {
 
     /// Depth-sort and paint everything.
     pub fn paint(&mut self, painter: &Painter) {
+        profiling::scope!("3-D scene");
         if self.items.is_empty() {
             return;
         }
